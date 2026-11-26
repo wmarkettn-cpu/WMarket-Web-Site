@@ -60,7 +60,9 @@
 .section-title { font-family: var(--display); font-weight: 700; font-size: clamp(30px, 3.6vw, 44px); text-transform: uppercase; margin: 8px 0 32px; line-height: 1; }
 
 /* Category cards */
-.cat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.cat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+.cat-wide { grid-column: span 2; }
+.pill-sm { font-size: 11.5px; padding: 6px 12px; }
 .cat-card { background: var(--noir-2); border: 1px solid var(--ligne); border-radius: 4px; padding: 30px 28px 22px; position: relative; cursor: pointer; transition: border-color .25s, transform .25s; text-align: left; color: var(--blanc); }
 .cat-card:hover, .cat-card.active { border-color: var(--jaune); transform: translateY(-3px); }
 .cat-card .dot { position: absolute; top: 18px; right: 18px; width: 12px; height: 12px; border-radius: 50%; border: 1px solid #555; transition: background-color .2s, border-color .2s; }
@@ -206,6 +208,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
     .hero { padding: 56px 0 48px; }
     .hero-cta { flex-direction: column; align-items: flex-start; }
     .cat-grid, .steps, .foot-cols { grid-template-columns: 1fr; }
+    .cat-wide { grid-column: auto; }
     .grid-products { grid-template-columns: repeat(2, 1fr); gap: 12px; }
     .pdp { grid-template-columns: 1fr; gap: 28px; padding-top: 28px; }
     .promo { flex-direction: column; align-items: flex-start; padding: 28px 24px; }

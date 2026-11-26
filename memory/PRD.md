@@ -18,6 +18,8 @@ General e-commerce store WMARKET (wmarket.tn, Tunisia, TND), slogan « Ça y est
 - Admin: stats, product CRUD with image upload (soft delete), orders with status changes, users & roles
 - Fixes: atomic stock decrement (no overselling), regex-escaped search, return to checkout after sign-in
 
+- 2026-11-27: "Chaussures" category + "Toutes les paires" section (filters: état Tous/Jamais porté/Occasion, pointure, marque), 8 sample shoes, product `condition` field, admin form État/Pointures
+
 ## Backlog
 - P1: French Clerk localisation; restore stock when an order is cancelled; image type allowlist (no SVG)
 - P1: unique order numbers; validate the chosen option

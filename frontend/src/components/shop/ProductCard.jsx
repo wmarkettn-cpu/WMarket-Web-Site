@@ -6,7 +6,7 @@ import { useCart } from "@/context/CartContext";
 import { imgUrl, tnd } from "@/lib/api";
 
 export const Stamp = ({ product }) => (
-  <div className="stamp">{product.old_price ? <>Promo<br />تخفيض</> : <>Neuf<br />جديد</>}</div>
+  <div className="stamp">{product.category === "chaussures" ? (product.condition === "occasion" ? <>Occasion<br />فريب</> : <>Jamais<br />porté</>) : product.old_price ? <>Promo<br />تخفيض</> : <>Neuf<br />جديد</>}</div>
 );
 
 export default function ProductCard({ product, index = 0 }) {

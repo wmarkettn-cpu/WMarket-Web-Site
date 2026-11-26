@@ -64,6 +64,7 @@ DELIVERY_FEE = 8.0
 FREE_DELIVERY_FROM = 300.0
 ORDER_STATUSES = ["en_attente", "confirmee", "expediee", "livree", "annulee"]
 CATEGORIES = [
+    {"slug": "chaussures", "name": "Chaussures", "ar": "أحذية", "icon": "Footprints"},
     {"slug": "electronique", "name": "Électronique", "ar": "إلكترونيك", "icon": "Headphones"},
     {"slug": "mode", "name": "Mode & Accessoires", "ar": "موضة", "icon": "Shirt"},
     {"slug": "maison", "name": "Maison & Cuisine", "ar": "دار", "icon": "Sofa"},
@@ -142,6 +143,7 @@ class ProductIn(BaseModel):
     stock: int = Field(ge=0, default=10)
     options: List[str] = []
     featured: bool = False
+    condition: str = Field(default="neuf", pattern="^(neuf|occasion)$")
 
 
 class Product(ProductIn):
@@ -197,12 +199,19 @@ async def categories():
 
 @api_router.get("/products", response_model=List[Product])
 async def list_products(category: Optional[str] = None, q: Optional[str] = None, sort: str = "new",
-                        featured: Optional[bool] = None, limit: int = Query(100, ge=1, le=200)):
+                        featured: Optional[bool] = None, condition: Optional[str] = None,
+                        size: Optional[str] = None, brand: Optional[str] = None, limit: int = Query(100, ge=1, le=200)):
     query: dict = dict(ACTIVE)
     if category:
         query["category"] = category
     if featured is not None:
         query["featured"] = featured
+    if condition:
+        query["condition"] = "occasion" if condition == "occasion" else {"$ne": "occasion"}
+    if size:
+        query["options"] = size
+    if brand:
+        query["brand"] = {"$regex": f"^{re.escape(brand.strip())}$", "$options": "i"}
     if q:
         rx = re.escape(q)
         query["$or"] = [{"name": {"$regex": rx, "$options": "i"}}, {"brand": {"$regex": rx, "$options": "i"}}]
@@ -378,8 +387,39 @@ SEED = [
 ]
 
 
+SHOES = [
+    ("Air Runner 90", "Nike", 320, None, "1600185365483-26d7a4cc7519", ["40", "41", "42"], "neuf"),
+    ("Continental Low", "Adidas", 280, 340, "flagged/photo-1556637640-2c80d3201be8", ["38", "39"], "neuf"),
+    ("Air Force Classic", "Nike", 350, None, "1695073621086-aa692bc32a3d", ["42", "43", "44"], "neuf"),
+    ("Court Leather", "Lacoste", 260, None, "1587563871167-1ee9c731aefb", ["41"], "occasion"),
+    ("Free Run Red", "Nike", 290, 360, "1542291026-7eec264c27ff", ["43"], "neuf"),
+    ("Gel Kayano Silver", "Asics", 380, None, "1709258228137-19a8c193be39", ["40.5", "42.5"], "neuf"),
+    ("Air Max Sunset", "Nike", 310, None, "1600185365926-3a2ce3cdb9eb", ["39", "40"], "occasion"),
+    ("Zoom Shadow", "Nike", 330, None, "1491553895911-0055eca6402d", ["44", "45"], "neuf"),
+]
+
+
+def _img(ref: str) -> str:
+    if ref.startswith("flagged/"):
+        return f"https://images.unsplash.com/{ref}?crop=entropy&cs=srgb&fm=jpg&w=900&q=80"
+    return U.format(ref)
+
+
+async def seed_shoes():
+    if await db.products.count_documents({"category": "chaussures"}) > 0:
+        return
+    docs = [{"id": str(uuid.uuid4()), "name": n, "brand": b, "category": "chaussures", "price": float(pr),
+             "old_price": float(old) if old else None, "images": [_img(img)], "condition": cond,
+             "description": f"{b} {n}. {'Paire jamais portée, vérifiée avant envoi.' if cond == 'neuf' else 'Occasion en bon état, contrôlée une à une.'} Livraison partout en Tunisie, paiement à la livraison.",
+             "stock": 3, "options": sizes, "featured": False,
+             "created_at": datetime.fromtimestamp(1790100000 + i * 60, timezone.utc).isoformat()}
+            for i, (n, b, pr, old, img, sizes, cond) in enumerate(SHOES)]
+    await db.products.insert_many(docs)
+
+
 async def seed_products():
-    if await db.products.count_documents({}) > 0:
+    await seed_shoes()
+    if await db.products.count_documents({"category": {"$ne": "chaussures"}}) > 0:
         return
     docs = []
     for i, (name, brand, cat, price, old, img, opts, feat) in enumerate(SEED):

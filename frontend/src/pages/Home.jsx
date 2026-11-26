@@ -6,10 +6,12 @@ import { ShoppingBag, Truck, Tag, ArrowDownUp } from "lucide-react";
 import { API } from "@/lib/api";
 import Marquee from "@/components/shop/Marquee";
 import ProductCard from "@/components/shop/ProductCard";
+import ShoesCatalogue from "@/components/shop/ShoesCatalogue";
 
 const HERO_IMG = "https://static.prod-images.emergentagent.com/jobs/fdd0a19c-5d71-4656-808a-52264f38194b/images/5ca1c48181c099ac1c4981f02722c2c07f25991f99cbbf4ddd93f32a4774c94c.jpeg";
 
 const CAT_DESC = {
+  chaussures: "Sneakers de grandes marques, jamais portées ou en occasion contrôlée.",
   electronique: "Casques, montres connectées et gadgets du quotidien, garantis.",
   mode: "Sacs, lunettes et accessoires pour compléter chaque look.",
   maison: "Cafetières, blenders et indispensables pour la cuisine.",
@@ -40,13 +42,13 @@ const Hero = () => (
 const Categories = ({ cats, active, onPick }) => (
   <section className="section" id="categories">
     <div className="wrap">
-      <span className="eyebrow">Six univers</span>
+      <span className="eyebrow">Sept univers</span>
       <h2 className="section-title">Choisis ta catégorie</h2>
       <div className="cat-grid">
         {cats.map((c, i) => {
           const Icon = Icons[c.icon] || Tag;
           return (
-            <button key={c.slug} className={`cat-card ${active === c.slug ? "active" : ""}`} onClick={() => onPick(c.slug)} data-testid={`category-card-${c.slug}`}>
+            <button key={c.slug} className={`cat-card ${c.slug === "chaussures" ? "cat-wide" : ""} ${active === c.slug ? "active" : ""}`} onClick={() => onPick(c.slug)} data-testid={`category-card-${c.slug}`}>
               <span className="dot" />
               <Icon size={40} strokeWidth={1.3} className="ico" />
               <span className="num">{String(i + 1).padStart(2, "0")}</span>
@@ -103,6 +105,7 @@ export default function Home() {
   }, [hash, q]);
 
   const pick = (slug) => {
+    if (slug === "chaussures") return document.querySelector("#chaussures")?.scrollIntoView({ behavior: "smooth" });
     setCategory(slug === category ? "" : slug);
     document.querySelector("#catalogue")?.scrollIntoView({ behavior: "smooth" });
   };
@@ -112,6 +115,7 @@ export default function Home() {
       <Hero />
       <Marquee />
       <Categories cats={cats} active={category} onPick={pick} />
+      <ShoesCatalogue />
       <section className="section" id="catalogue">
         <div className="wrap">
           <span className="eyebrow">Catalogue</span>
