@@ -2,6 +2,7 @@ import asyncio
 import os
 import logging
 import random
+import re
 import uuid
 from contextlib import suppress
 from datetime import datetime, timezone
@@ -203,7 +204,8 @@ async def list_products(category: Optional[str] = None, q: Optional[str] = None,
     if featured is not None:
         query["featured"] = featured
     if q:
-        query["$or"] = [{"name": {"$regex": q, "$options": "i"}}, {"brand": {"$regex": q, "$options": "i"}}]
+        rx = re.escape(q)
+        query["$or"] = [{"name": {"$regex": rx, "$options": "i"}}, {"brand": {"$regex": rx, "$options": "i"}}]
     order = {"new": [("created_at", -1)], "price_asc": [("price", 1)], "price_desc": [("price", -1)]}.get(sort, [("created_at", -1)])
     return await db.products.find(query, {"_id": 0}).sort(order).limit(limit).to_list(limit)
 
@@ -233,18 +235,23 @@ async def me(member: dict = Depends(current_member)):
 
 @api_router.post("/orders")
 async def create_order(body: OrderIn, member: dict = Depends(current_member)):
-    items, subtotal = [], 0.0
+    items, subtotal, totals = [], 0.0, {}
     for it in body.items:
         p = await db.products.find_one({"id": it.product_id, **ACTIVE}, {"_id": 0})
         if not p:
             raise HTTPException(status_code=400, detail="Produit introuvable")
-        if p["stock"] < it.qty:
-            raise HTTPException(status_code=400, detail=f"Stock insuffisant pour {p['name']}")
+        totals[p["id"]] = (totals.get(p["id"], (0, p["name"]))[0] + it.qty, p["name"])
         items.append({"product_id": p["id"], "name": p["name"], "brand": p.get("brand", ""), "price": p["price"],
                       "qty": it.qty, "option": it.option, "image": (p.get("images") or [""])[0]})
         subtotal += p["price"] * it.qty
-    for it in body.items:
-        await db.products.update_one({"id": it.product_id}, {"$inc": {"stock": -it.qty}})
+    taken = []
+    for pid, (qty, name) in totals.items():
+        res = await db.products.update_one({"id": pid, "stock": {"$gte": qty}}, {"$inc": {"stock": -qty}})
+        if res.matched_count == 0:
+            for tpid, tqty in taken:
+                await db.products.update_one({"id": tpid}, {"$inc": {"stock": tqty}})
+            raise HTTPException(status_code=400, detail=f"Stock insuffisant pour {name}")
+        taken.append((pid, qty))
     delivery = delivery_for(subtotal)
     order = {
         "id": str(uuid.uuid4()), "number": f"WM-{random.randint(100000, 999999)}", "user_id": member["user_id"],

@@ -1,0 +1,48 @@
+{
+  "summary": "First full run (backend + frontend). Backend: 26 of 28 pytest cases pass. Catalogue, filters, sort, 404, auth 401/403, admin product CRUD + soft delete, image upload + serving, orders (prices recomputed on the server, delivery 8 DT / free from 300 DT, stock decrement, per-user isolation), admin order status, users list/role change and the last-admin 409 all work. Two backend bugs: (1) a search query with regex special characters returns 500; (2) the same product can be oversold when an order has two lines for it (different options), which makes stock negative. A negative stock then makes GET /api/products and GET /api/products/{id} return 500, so the whole catalogue goes down. Frontend: home (hero, marquee, category cards, promo, filter/sort pills, steps, footer), header search, product card options and add to cart with toast and badge, product page, cart drawer +/- and totals, Commander redirect to /sign-in when signed out, signed-in checkout to WM-xxxxxx success and /compte listing, admin tabs (dashboard stats, create product with uploaded image, edit, delete, order status change and filter, users), non-admin 'Accès réservé', and mobile 390 (2-column grid, search, icons, mobile nav) all work.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/orders", "issue": "Stock check is done per line before any decrement, and the decrement has no condition. Two lines for the same product (e.g. options A and B, qty 2+2 with stock 2) pass the check, and stock becomes -2. Two orders at the same time can also oversell. After that, Product's response_model (stock ge=0) raises ResponseValidationError, so GET /api/products returns 500 for the WHOLE catalogue and GET /api/products/{id} also returns 500. Reproduced: TEST_Oversell had stock -2. Fix: add up qty per product_id before checking, and decrement atomically with update_one({id, stock:{$gte:qty}}, {$inc:-qty}), rolling back if matched_count==0.", "priority": "CRITICAL"},
+      {"endpoint": "GET /api/products?q=(", "issue": "The user's search text goes straight into a Mongo $regex, so an invalid regex returns 500 (OperationFailure 'missing closing parenthesis'). It is also a ReDoS / regex injection risk. Fix: re.escape(q).", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/admin/upload", "issue": "Only the client-supplied content_type is checked (startswith image/). image/svg+xml is accepted and served from the same origin via /api/files, which is a stored-XSS risk. The extension comes from the raw filename. Use an allowlist (jpeg/png/webp/gif) and set the extension from the type."},
+      {"endpoint": "POST /api/orders", "issue": "The order number is a random 6-digit WM-number with no unique index, so collisions are possible. Item option is not checked against product.options."},
+      {"endpoint": "PATCH /api/admin/orders/{id}/status", "issue": "Setting status to 'annulee' does not put the stock back."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Sign-in page", "issue": "Coming from the cart drawer (Commander) while signed out, scroll position is kept, so the Clerk card's top is hidden under the sticky header. After sign-in the user lands on '/' instead of returning to /commande (no redirect URL), so the checkout intent is lost.", "selector": "/sign-in", "priority": "MEDIUM"},
+      {"component": "Toaster (mobile)", "issue": "On 390px the bottom-center 'Ajouté au panier' toast sits over the drawer's Commander button for several seconds.", "selector": "[data-sonner-toast]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Sign-in / Sign-up", "issues": ["The Clerk widget is in English ('Continue to WMARKET', 'Email address') while the app is in French. Use the @clerk/localizations frFR localization."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_wmarket_api.py", "/app/backend/tests/clerk_helper.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "Fix oversell in POST /api/orders: add up qty per product, use a conditional atomic stock decrement with rollback; this stops negative stock from crashing GET /api/products with a 500",
+    "Escape the search text with re.escape(q) in list_products",
+    "Restrict upload types to raster images (no SVG)",
+    "Add redirect back to /commande after sign-in (forceRedirectUrl / redirect_url) and scroll to top on route change",
+    "Localize Clerk to French (frFR)",
+    "Optional: restock when an order is cancelled; unique index on orders.number"
+  ],
+  "critical_code_review_comments": [
+    "server.py create_order: check-then-act race, stock can go negative (see critical issue)",
+    "server.py list_products: regex not escaped",
+    "server.py upload: SVG/XSS risk; trusts content_type from the client",
+    "CartContext: cart lines keep a stale price/stock from localStorage. The server recomputes prices, but the UI total can differ from the order total if the admin changes the price",
+    "Checkout: full_name is set once with useState(user?.fullName), so it stays empty if the Clerk user loads after mount"
+  ],
+  "updated_files": ["/app/backend/tests/test_wmarket_api.py", "/app/backend/tests/clerk_helper.py"],
+  "success_rate": {"backend": "93% (26/28)", "frontend": "95%"},
+  "test_credentials": "Clerk test users (password Test-pass-12345!): admin+clerk_test@example.com (admin), member+clerk_test@example.com, member2+clerk_test@example.com (member); their roles are in db.users with env preview.",
+  "seed_data_creation": "Created the 3 Clerk test users above and their db.users rows (kept for regression). All TEST_ products and test orders were removed by id afterwards. The 16 seeded products are unchanged (stock 15 each). One uploaded 1x1 PNG file record stays in db.files.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run `python /app/backend/tests/clerk_helper.py` first. It writes /tmp/clerk_tokens.json (session tokens + sign-in tickets) that the pytest suite reads. Then run `pytest /app/backend/tests/test_wmarket_api.py -n 0`. For UI sign-in open /sign-in?__clerk_ticket=<ticket> (tickets are single-use). Expected failures until fixed: test_search_special_chars_no_500 and test_duplicate_lines_oversell. Not tested: the cart-drawer remove button (code reviewed only), Google OAuth, and the sign-up form (Clerk bot protection).",
+  "rca of the issue": "Oversell: create_order checks p['stock'] < it.qty separately for each line, then runs $inc without a condition, so repeated product_ids add up past stock. Negative stock fails Product(stock ge=0) response validation, and that 500s every list response that includes the product. Regex 500: q goes raw into $regex."
+}

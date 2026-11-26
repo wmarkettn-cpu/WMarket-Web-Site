@@ -1,5 +1,6 @@
+import { useEffect } from "react";
 import "@/App.css";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { Show, SignIn, SignUp } from "@clerk/react";
 import { Toaster } from "sonner";
 import ClerkAuthProvider from "@/components/auth/ClerkAuthProvider";
@@ -16,13 +17,21 @@ import Admin from "@/pages/Admin";
 const Protected = ({ children }) => (
   <>
     <Show when="signed-in">{children}</Show>
-    <Show when="signed-out"><Navigate to="/sign-in" replace /></Show>
+    <Show when="signed-out"><RedirectToLogin /></Show>
   </>
 );
 
-const AuthPage = ({ children }) => (
+const RedirectToLogin = () => {
+  const { pathname } = useLocation();
+  return <Navigate to={`/sign-in?redirect_url=${encodeURIComponent(pathname)}`} replace />;
+};
+
+const AuthPage = ({ children }) => {
+  useEffect(() => { window.scrollTo(0, 0); }, []);
+  return (
   <div className="wrap flex items-center justify-center" style={{ minHeight: "70vh", padding: "48px 16px" }}>{children}</div>
-);
+  );
+};
 
 function App() {
   return (

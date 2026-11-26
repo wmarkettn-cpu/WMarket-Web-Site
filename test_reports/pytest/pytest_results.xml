@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="0" tests="28" time="9.356" timestamp="2026-11-26T23:20:14.536553+00:00" hostname="agent-env-73f4b7b4-ffc3-4bab-b864-99a484456bf4"><testcase classname="tests.test_wmarket_api.TestPublic" name="test_categories" time="0.288" /><testcase classname="tests.test_wmarket_api.TestPublic" name="test_products_list" time="0.190" /><testcase classname="tests.test_wmarket_api.TestPublic" name="test_filter_category" time="0.190" /><testcase classname="tests.test_wmarket_api.TestPublic" name="test_search" time="0.234" /><testcase classname="tests.test_wmarket_api.TestPublic" name="test_search_special_chars_no_500" time="0.134"><failure message="AssertionError: regex injection -&gt; 500&#10;assert 500 == 200&#10; +  where 500 = &lt;Response [500]&gt;.status_code">tests/test_wmarket_api.py:69: in test_search_special_chars_no_500
+    assert r.status_code == 200, f"regex injection -&gt; {r.status_code}"
+E   AssertionError: regex injection -&gt; 500
+E   assert 500 == 200
+E    +  where 500 = &lt;Response [500]&gt;.status_code</failure></testcase><testcase classname="tests.test_wmarket_api.TestPublic" name="test_sort" time="0.293" /><testcase classname="tests.test_wmarket_api.TestPublic" name="test_product_404" time="0.197" /><testcase classname="tests.test_wmarket_api.TestAuth" name="test_me_no_token" time="0.174" /><testcase classname="tests.test_wmarket_api.TestAuth" name="test_me_bad_token" time="0.198" /><testcase classname="tests.test_wmarket_api.TestAuth" name="test_me_member" time="0.383" /><testcase classname="tests.test_wmarket_api.TestAuth" name="test_me_admin" time="0.147" /><testcase classname="tests.test_wmarket_api.TestAuth" name="test_member_forbidden_admin" time="0.567" /><testcase classname="tests.test_wmarket_api.TestAdminProducts" name="test_create_visible" time="0.278" /><testcase classname="tests.test_wmarket_api.TestAdminProducts" name="test_invalid_category" time="0.178" /><testcase classname="tests.test_wmarket_api.TestAdminProducts" name="test_update" time="0.458" /><testcase classname="tests.test_wmarket_api.TestAdminProducts" name="test_soft_delete" time="0.656" /><testcase classname="tests.test_wmarket_api.TestAdminProducts" name="test_upload_image_and_serve" time="0.593" /><testcase classname="tests.test_wmarket_api.TestAdminProducts" name="test_upload_non_image" time="0.181" /><testcase classname="tests.test_wmarket_api.TestAdminProducts" name="test_upload_member_forbidden" time="0.133" /><testcase classname="tests.test_wmarket_api.TestOrders" name="test_order_requires_auth" time="0.143" /><testcase classname="tests.test_wmarket_api.TestOrders" name="test_create_order_flow" time="1.376" /><testcase classname="tests.test_wmarket_api.TestOrders" name="test_free_delivery_and_server_price" time="0.134" /><testcase classname="tests.test_wmarket_api.TestOrders" name="test_insufficient_stock" time="0.148" /><testcase classname="tests.test_wmarket_api.TestOrders" name="test_duplicate_lines_oversell" time="0.558"><failure message="requests.exceptions.JSONDecodeError: Expecting value: line 1 column 1 (char 0)">/root/.venv/lib/python3.11/site-packages/requests/models.py:1116: in json
+    return complexjson.loads(self.text, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.11/json/__init__.py:346: in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.11/json/decoder.py:337: in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.11/json/decoder.py:355: in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+E   json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+
+During handling of the above exception, another exception occurred:
+tests/test_wmarket_api.py:202: in test_duplicate_lines_oversell
+    stock = requests.get(f"{API}/products/{pid}").json()["stock"]
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/root/.venv/lib/python3.11/site-packages/requests/models.py:1120: in json
+    raise RequestsJSONDecodeError(e.msg, e.doc, e.pos)
+E   requests.exceptions.JSONDecodeError: Expecting value: line 1 column 1 (char 0)</failure></testcase><testcase classname="tests.test_wmarket_api.TestOrders" name="test_invalid_customer" time="0.128" /><testcase classname="tests.test_wmarket_api.TestUsers" name="test_list_users" time="0.165" /><testcase classname="tests.test_wmarket_api.TestUsers" name="test_role_change_and_last_admin" time="0.819" /><testcase classname="tests.test_wmarket_api.TestUsers" name="test_stats" time="0.262" /></testsuite></testsuites>
