@@ -1,56 +1,52 @@
-import { useEffect } from "react";
 import "@/App.css";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
-import axios from "axios";
-import { HOME } from "@/constants/testIds";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { Show, SignIn, SignUp } from "@clerk/react";
+import { Toaster } from "sonner";
+import ClerkAuthProvider from "@/components/auth/ClerkAuthProvider";
+import { CartProvider } from "@/context/CartContext";
+import Header from "@/components/shop/Header";
+import Footer from "@/components/shop/Footer";
+import CartDrawer from "@/components/shop/CartDrawer";
+import Home from "@/pages/Home";
+import ProductPage from "@/pages/ProductPage";
+import Checkout from "@/pages/Checkout";
+import Account from "@/pages/Account";
+import Admin from "@/pages/Admin";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
-const API = `${BACKEND_URL}/api`;
+const Protected = ({ children }) => (
+  <>
+    <Show when="signed-in">{children}</Show>
+    <Show when="signed-out"><Navigate to="/sign-in" replace /></Show>
+  </>
+);
 
-const Home = () => {
-  const helloWorldApi = async () => {
-    try {
-      const response = await axios.get(`${API}/`);
-      console.log(response.data.message);
-    } catch (e) {
-      console.error(e, `errored out requesting / api`);
-    }
-  };
-
-  useEffect(() => {
-    helloWorldApi();
-  }, []);
-
-  return (
-    // The marker attribute below lets the platform probe detect the stock splash — remove it with this page
-    <div data-emergent-splash>
-      <header className="App-header">
-        <a
-          data-testid={HOME.emergentLink}
-          className="App-link"
-          href="https://emergent.sh"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <img src="https://avatars.githubusercontent.com/in/1201222?s=120&u=2686cf91179bbafbc7a71bfbc43004cf9ae1acea&v=4" />
-        </a>
-        <p className="mt-5">Building something incredible ~!</p>
-      </header>
-    </div>
-  );
-};
+const AuthPage = ({ children }) => (
+  <div className="wrap flex items-center justify-center" style={{ minHeight: "70vh", padding: "48px 16px" }}>{children}</div>
+);
 
 function App() {
   return (
-    <div className="App">
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Home />}>
-            <Route index element={<Home />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-    </div>
+    <BrowserRouter>
+      <ClerkAuthProvider>
+        <CartProvider>
+          <Header />
+          <main style={{ minHeight: "60vh" }}>
+            <Routes>
+              <Route path="/" element={<Home />} />
+              <Route path="/produit/:id" element={<ProductPage />} />
+              <Route path="/commande" element={<Protected><Checkout /></Protected>} />
+              <Route path="/compte" element={<Protected><Account /></Protected>} />
+              <Route path="/admin" element={<Admin />} />
+              <Route path="/sign-in/*" element={<AuthPage><SignIn routing="path" path="/sign-in" signUpUrl="/sign-up" withSignUp /></AuthPage>} />
+              <Route path="/sign-up/*" element={<AuthPage><SignUp routing="path" path="/sign-up" signInUrl="/sign-in" /></AuthPage>} />
+            </Routes>
+          </main>
+          <Footer />
+          <CartDrawer />
+          <Toaster theme="dark" position="bottom-center" toastOptions={{ style: { background: "#151515", border: "1px solid #2b2b2b", color: "#f2f2f0", fontFamily: "var(--mono)" } }} />
+        </CartProvider>
+      </ClerkAuthProvider>
+    </BrowserRouter>
   );
 }
 

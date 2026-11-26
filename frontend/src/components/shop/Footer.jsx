@@ -1,0 +1,43 @@
+import { Instagram, Facebook, MessageCircle, MapPin } from "lucide-react";
+import { Link } from "react-router-dom";
+
+export default function Footer() {
+  return (
+    <footer className="site-footer" id="contact" data-testid="site-footer">
+      <div className="wrap">
+        <div className="foot-top">
+          <div>
+            <div className="logo"><span className="y">W</span>MARKET</div>
+            <div className="tag">Ça y est, WMarket débarque ! · wmarket.tn</div>
+          </div>
+          <div className="socials">
+            <a href="https://instagram.com" target="_blank" rel="noreferrer" data-testid="footer-instagram"><Instagram size={15} /> Instagram</a>
+            <a href="https://facebook.com" target="_blank" rel="noreferrer" data-testid="footer-facebook"><Facebook size={15} /> Facebook</a>
+            <a href="https://wa.me/21600000000" target="_blank" rel="noreferrer" data-testid="footer-whatsapp"><MessageCircle size={15} /> WhatsApp</a>
+          </div>
+        </div>
+        <div className="foot-cols">
+          <div>
+            <h5>Boutique</h5>
+            <ul>
+              <li><Link to="/#categories">Catégories</Link></li>
+              <li><Link to="/#catalogue">Catalogue</Link></li>
+              <li><Link to="/compte">Mes commandes</Link></li>
+            </ul>
+          </div>
+          <div>
+            <h5>Livraison & paiement</h5>
+            <p>Livraison partout en Tunisie sous 24–72h.<br />8 DT · gratuite dès 300 DT.<br />Paiement en espèces à la livraison.</p>
+          </div>
+          <div>
+            <h5><MapPin size={13} /> Contact</h5>
+            <p>contact@wmarket.tn<br />+216 00 000 000<br />Tunis · Tunisie</p>
+          </div>
+        </div>
+        <div className="foot-bottom">
+          © {new Date().getFullYear()} WMARKET — wmarket.tn — Tous les prix sont en dinars tunisiens (TND).
+        </div>
+      </div>
+    </footer>
+  );
+}

@@ -1,93 +1,391 @@
 import asyncio
-from contextlib import suppress
-from fastapi import FastAPI, APIRouter, Query
-from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-from pymongo import ASCENDING, DESCENDING, IndexModel
 import os
 import logging
-from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+import random
 import uuid
+from contextlib import suppress
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import List, Optional
 
+import requests
+from dotenv import load_dotenv
+from fastapi import FastAPI, APIRouter, Query, Depends, HTTPException, UploadFile, File, Response
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field
+from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.cors import CORSMiddleware
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
+try:
+    from backend.clerk_auth import clerk_router, require_user
+    from backend.storage import put_object, get_object, init_storage, APP_NAME
+except ModuleNotFoundError:
+    from clerk_auth import clerk_router, require_user
+    from storage import put_object, get_object, init_storage, APP_NAME
+
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# One entry per collection: every field a route filters, sorts or dedupes on. Add the index in the same edit as the query.
 INDEXES: dict[str, list[IndexModel]] = {
-    "status_checks": [
+    "products": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
-        IndexModel([("timestamp", DESCENDING)], name="timestamp_desc"),
+        IndexModel([("category", ASCENDING)], name="category"),
+        IndexModel([("created_at", DESCENDING)], name="created_desc"),
     ],
+    "orders": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created"),
+        IndexModel([("created_at", DESCENDING)], name="created_desc"),
+    ],
+    "users": [IndexModel([("user_id", ASCENDING)], name="user_id", unique=True)],
+    "files": [IndexModel([("storage_path", ASCENDING)], name="storage_path")],
 }
 
 
 async def ensure_indexes() -> None:
     for collection, models in INDEXES.items():
-        for model in models:  # one at a time so a bad spec skips only itself
+        for model in models:
             try:
                 await db[collection].create_indexes([model])
-            except Exception as exc:  # never block boot on an index; the log line names what to fix
+            except Exception as exc:
                 logging.getLogger(__name__).error("ensure_indexes(%s.%s): %s", collection, model.document["name"], exc)
 
-# Create the main app without a prefix
 app = FastAPI()
-
-# Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
+logger = logging.getLogger(__name__)
+
+DELIVERY_FEE = 8.0
+FREE_DELIVERY_FROM = 300.0
+ORDER_STATUSES = ["en_attente", "confirmee", "expediee", "livree", "annulee"]
+CATEGORIES = [
+    {"slug": "electronique", "name": "Électronique", "ar": "إلكترونيك", "icon": "Headphones"},
+    {"slug": "mode", "name": "Mode & Accessoires", "ar": "موضة", "icon": "Shirt"},
+    {"slug": "maison", "name": "Maison & Cuisine", "ar": "دار", "icon": "Sofa"},
+    {"slug": "beaute", "name": "Beauté & Parfums", "ar": "جمال", "icon": "Sparkles"},
+    {"slug": "sport", "name": "Sport & Loisirs", "ar": "رياضة", "icon": "Dumbbell"},
+    {"slug": "enfants", "name": "Enfants & Jouets", "ar": "صغار", "icon": "Baby"},
+]
+CATEGORY_SLUGS = {c["slug"] for c in CATEGORIES}
+ACTIVE = {"is_deleted": {"$ne": True}}
+
+# ---------- Roles ----------
+ROLES = ["admin", "member"]
+DEFAULT_ROLE = "member"
+RETIRED_ROLES = {}
+RANK = {r: len(ROLES) - i for i, r in enumerate(ROLES)}
+ENV = "live" if os.environ.get("CLERK_PUBLISHABLE_KEY", "").startswith("pk_live_") else "preview"
+IN_ENV = {"env": {"$in": [ENV, None]}}
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+def effective_role(role) -> str:
+    role = RETIRED_ROLES.get(role, role)
+    return role if role in ROLES else DEFAULT_ROLE
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
+def _clerk_user(user_id: str) -> dict:
+    r = requests.get(f"https://api.clerk.com/v1/users/{user_id}", timeout=10,
+                     headers={"Authorization": f"Bearer {os.environ['CLERK_SECRET_KEY']}", "User-Agent": "emergent-app"})
+    r.raise_for_status()
+    return r.json()
+
+
+def _is_admin_email(data: dict) -> bool:
+    admins = {e.strip().lower() for e in os.environ.get("ADMIN_EMAIL", "").split(",") if e.strip()}
+    return any(e["email_address"].lower() in admins and (e.get("verification") or {}).get("status") == "verified"
+               for e in data["email_addresses"])
+
+
+async def current_member(user: dict = Depends(require_user)) -> dict:
+    uid = user["user_id"]
+    member = await db.users.find_one({"user_id": uid}, {"_id": 0})
+    if member is None or not member.get("role"):
+        data = await run_in_threadpool(_clerk_user, uid)
+        role = "admin" if _is_admin_email(data) else DEFAULT_ROLE
+        email = (data.get("email_addresses") or [{}])[0].get("email_address", "")
+        name = " ".join(filter(None, [data.get("first_name"), data.get("last_name")]))
+        await db.users.update_one({"user_id": uid, "role": {"$in": [None, ""]}}, {"$set": {"role": role}})
+        member = await db.users.find_one_and_update(
+            {"user_id": uid},
+            {"$setOnInsert": {"user_id": uid, "role": role, "email": email, "name": name,
+                              "created_at": datetime.now(timezone.utc).isoformat()}},
+            upsert=True, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if member.get("env") != ENV:
+        await db.users.update_one({"user_id": uid}, {"$set": {"env": ENV}})
+    return {**member, "env": ENV, "role": effective_role(member["role"])}
+
+
+def require_role(*roles: str):
+    async def check(member: dict = Depends(current_member)) -> dict:
+        if member["role"] not in roles:
+            raise HTTPException(status_code=403, detail="Not allowed")
+        return member
+    return check
+
+
+admin_only = require_role("admin")
+
+# ---------- Models ----------
+class ProductIn(BaseModel):
+    name: str = Field(min_length=1)
+    brand: str = ""
+    category: str
+    price: float = Field(gt=0)
+    old_price: Optional[float] = None
+    images: List[str] = []
+    description: str = ""
+    stock: int = Field(ge=0, default=10)
+    options: List[str] = []
+    featured: bool = False
+
+
+class Product(ProductIn):
+    id: str
+    created_at: str
+
+
+class OrderItemIn(BaseModel):
+    product_id: str
+    qty: int = Field(ge=1, le=50)
+    option: str = ""
+
+
+class CustomerIn(BaseModel):
+    full_name: str = Field(min_length=2)
+    phone: str = Field(min_length=8)
+    city: str = Field(min_length=2)
+    address: str = Field(min_length=4)
+    note: str = ""
+
+
+class OrderIn(BaseModel):
+    items: List[OrderItemIn] = Field(min_length=1)
+    customer: CustomerIn
+
+
+class StatusIn(BaseModel):
+    status: str
+
+
+class RoleIn(BaseModel):
+    role: str
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def delivery_for(subtotal: float) -> float:
+    return 0.0 if subtotal >= FREE_DELIVERY_FROM else DELIVERY_FEE
+
+# ---------- Public ----------
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "WMARKET API"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks(limit: int = Query(20, ge=1, le=100)):
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).sort("timestamp", -1).limit(limit).to_list(limit)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+@api_router.get("/categories")
+async def categories():
+    counts = {d["_id"]: d["n"] async for d in db.products.aggregate([{"$match": ACTIVE}, {"$group": {"_id": "$category", "n": {"$sum": 1}}}])}
+    return [{**c, "count": counts.get(c["slug"], 0)} for c in CATEGORIES]
 
-# Include the router in the main app
+
+@api_router.get("/products", response_model=List[Product])
+async def list_products(category: Optional[str] = None, q: Optional[str] = None, sort: str = "new",
+                        featured: Optional[bool] = None, limit: int = Query(100, ge=1, le=200)):
+    query: dict = dict(ACTIVE)
+    if category:
+        query["category"] = category
+    if featured is not None:
+        query["featured"] = featured
+    if q:
+        query["$or"] = [{"name": {"$regex": q, "$options": "i"}}, {"brand": {"$regex": q, "$options": "i"}}]
+    order = {"new": [("created_at", -1)], "price_asc": [("price", 1)], "price_desc": [("price", -1)]}.get(sort, [("created_at", -1)])
+    return await db.products.find(query, {"_id": 0}).sort(order).limit(limit).to_list(limit)
+
+
+@api_router.get("/products/{product_id}", response_model=Product)
+async def get_product(product_id: str):
+    p = await db.products.find_one({"id": product_id, **ACTIVE}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Produit introuvable")
+    return p
+
+
+@api_router.get("/files/{path:path}")
+async def download(path: str):
+    record = await db.files.find_one({"storage_path": path, "is_deleted": False}, {"_id": 0})
+    if not record:
+        raise HTTPException(status_code=404, detail="File not found")
+    data, ctype = await run_in_threadpool(get_object, path)
+    return Response(content=data, media_type=record.get("content_type") or ctype,
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+# ---------- Customer ----------
+@api_router.get("/me")
+async def me(member: dict = Depends(current_member)):
+    return {"user_id": member["user_id"], "role": member["role"], "email": member.get("email", "")}
+
+
+@api_router.post("/orders")
+async def create_order(body: OrderIn, member: dict = Depends(current_member)):
+    items, subtotal = [], 0.0
+    for it in body.items:
+        p = await db.products.find_one({"id": it.product_id, **ACTIVE}, {"_id": 0})
+        if not p:
+            raise HTTPException(status_code=400, detail="Produit introuvable")
+        if p["stock"] < it.qty:
+            raise HTTPException(status_code=400, detail=f"Stock insuffisant pour {p['name']}")
+        items.append({"product_id": p["id"], "name": p["name"], "brand": p.get("brand", ""), "price": p["price"],
+                      "qty": it.qty, "option": it.option, "image": (p.get("images") or [""])[0]})
+        subtotal += p["price"] * it.qty
+    for it in body.items:
+        await db.products.update_one({"id": it.product_id}, {"$inc": {"stock": -it.qty}})
+    delivery = delivery_for(subtotal)
+    order = {
+        "id": str(uuid.uuid4()), "number": f"WM-{random.randint(100000, 999999)}", "user_id": member["user_id"],
+        "email": member.get("email", ""), "items": items, "customer": body.customer.model_dump(),
+        "subtotal": round(subtotal, 3), "delivery_fee": delivery, "total": round(subtotal + delivery, 3),
+        "payment": "cash_on_delivery", "status": "en_attente", "created_at": now_iso(),
+    }
+    await db.orders.insert_one(dict(order))
+    return order
+
+
+@api_router.get("/orders/me")
+async def my_orders(member: dict = Depends(current_member)):
+    return await db.orders.find({"user_id": member["user_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
+
+# ---------- Admin ----------
+@api_router.post("/admin/products", response_model=Product)
+async def create_product(body: ProductIn, _: dict = Depends(admin_only)):
+    if body.category not in CATEGORY_SLUGS:
+        raise HTTPException(status_code=400, detail="Catégorie invalide")
+    doc = {**body.model_dump(), "id": str(uuid.uuid4()), "created_at": now_iso()}
+    await db.products.insert_one(dict(doc))
+    return doc
+
+
+@api_router.put("/admin/products/{product_id}", response_model=Product)
+async def update_product(product_id: str, body: ProductIn, _: dict = Depends(admin_only)):
+    if body.category not in CATEGORY_SLUGS:
+        raise HTTPException(status_code=400, detail="Catégorie invalide")
+    p = await db.products.find_one_and_update({"id": product_id, **ACTIVE}, {"$set": body.model_dump()},
+                                              projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not p:
+        raise HTTPException(status_code=404, detail="Produit introuvable")
+    return p
+
+
+@api_router.delete("/admin/products/{product_id}")
+async def delete_product(product_id: str, _: dict = Depends(admin_only)):
+    if (await db.products.update_one({"id": product_id, **ACTIVE}, {"$set": {"is_deleted": True}})).matched_count == 0:
+        raise HTTPException(status_code=404, detail="Produit introuvable")
+    return {"ok": True}
+
+
+@api_router.post("/admin/upload")
+async def upload(file: UploadFile = File(...), admin: dict = Depends(admin_only)):
+    if not (file.content_type or "").startswith("image/"):
+        raise HTTPException(status_code=400, detail="Image uniquement")
+    data = await file.read()
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Image trop lourde (max 8 Mo)")
+    ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else "jpg"
+    path = f"{APP_NAME}/products/{uuid.uuid4()}.{ext}"
+    result = await run_in_threadpool(put_object, path, data, file.content_type)
+    await db.files.insert_one({"id": str(uuid.uuid4()), "storage_path": result["path"], "original_filename": file.filename,
+                               "content_type": file.content_type, "size": result.get("size"), "is_deleted": False,
+                               "uploaded_by": admin["user_id"], "created_at": now_iso()})
+    return {"url": f"/api/files/{result['path']}"}
+
+
+@api_router.get("/admin/orders")
+async def admin_orders(status: Optional[str] = None, _: dict = Depends(admin_only)):
+    query = {"status": status} if status else {}
+    return await db.orders.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+
+@api_router.patch("/admin/orders/{order_id}/status")
+async def set_order_status(order_id: str, body: StatusIn, _: dict = Depends(admin_only)):
+    if body.status not in ORDER_STATUSES:
+        raise HTTPException(status_code=400, detail="Statut invalide")
+    o = await db.orders.find_one_and_update({"id": order_id}, {"$set": {"status": body.status}},
+                                            projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not o:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    return o
+
+
+@api_router.get("/admin/stats")
+async def admin_stats(_: dict = Depends(admin_only)):
+    orders = await db.orders.find({"status": {"$ne": "annulee"}}, {"_id": 0, "total": 1, "status": 1}).to_list(5000)
+    return {"products": await db.products.count_documents(ACTIVE), "orders": len(orders),
+            "pending": sum(1 for o in orders if o["status"] == "en_attente"),
+            "revenue": round(sum(o["total"] for o in orders), 3)}
+
+
+@api_router.get("/users")
+async def list_users(admin: dict = Depends(admin_only)):
+    people = await db.users.find(IN_ENV, {"_id": 0}).to_list(1000)
+    return {"roles": [r for r in ROLES if RANK[r] <= RANK[admin["role"]]],
+            "users": [{**p, "role": effective_role(p.get("role"))} for p in people]}
+
+
+@api_router.patch("/users/{user_id}/role")
+async def set_role(user_id: str, body: RoleIn, admin: dict = Depends(admin_only)):
+    if body.role not in ROLES or RANK[body.role] > RANK[admin["role"]]:
+        raise HTTPException(status_code=403, detail="Not allowed")
+    target = await db.users.find_one({"user_id": user_id, **IN_ENV}, {"_id": 0})
+    if target is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if (effective_role(target.get("role")) == "admin" and body.role != "admin"
+            and await db.users.count_documents({"role": "admin", **IN_ENV}) <= 1):
+        raise HTTPException(status_code=409, detail="Keep at least one admin")
+    await db.users.update_one({"user_id": user_id}, {"$set": {"role": body.role}})
+    return {"user_id": user_id, "role": body.role}
+
+# ---------- Seed ----------
+U = "https://images.unsplash.com/photo-{}?crop=entropy&cs=srgb&fm=jpg&w=900&q=80"
+SEED = [
+    ("Casque Studio Pro", "SoundLab", "electronique", 189, 239, "1612858249937-1cc0852093dd", ["Noir/Bleu"], True),
+    ("Casque Sans Fil ANC", "SoundLab", "electronique", 149, None, "1711397996179-bd4bd28c78e6", ["Noir"], True),
+    ("Montre Connectée Série X", "Tempo", "electronique", 299, 359, "1546868871-7041f2a55e12", ["41 mm", "45 mm"], True),
+    ("Montre Sport Active", "Tempo", "electronique", 179, None, "1624096104992-9b4fa3a279dd", ["Noir"], False),
+    ("Montre Connectée Blanche", "Tempo", "electronique", 159, 189, "1660844817855-3ecc7ef21f12", ["Blanc"], False),
+    ("Eau de Parfum Bleu Intense", "Maison Néroli", "beaute", 220, None, "1523293182086-7651a899d37f", ["50 ml", "100 ml"], True),
+    ("Eau de Parfum Rose Poudrée", "Maison Néroli", "beaute", 145, 175, "1458538977777-0549b2370168", ["50 ml"], False),
+    ("Coffret Soin Éclat", "Jasmin", "beaute", 89, None, "1622618991746-fe6004db3a47", [], False),
+    ("Cafetière Filtre Classic", "Casa", "maison", 129, None, "1565452344518-47faca79dc69", [], True),
+    ("Blender Pro 1200W", "Casa", "maison", 199, 249, "1570222094114-d054a817e56b", [], False),
+    ("Sac à Dos Urbain", "Médina", "mode", 119, None, "1553062407-98eeb64c6a62", ["Bleu nuit"], True),
+    ("Sac à Dos Cuir Vintage", "Médina", "mode", 169, 210, "1547949003-9792a18a2601", ["Gris/Camel"], False),
+    ("Lunettes Cat-Eye", "Sidi", "mode", 79, None, "1764740120242-77f9f5e3b63f", ["Noir"], False),
+    ("Lunettes Écaille Duo", "Sidi", "mode", 95, 120, "1788500657788-ddd329542124", ["Écaille"], False),
+    ("Kit Haltères + Élastique", "Fit TN", "sport", 99, None, "1584735935682-2f2b69dff9d2", ["2 x 3 kg", "2 x 5 kg"], True),
+    ("Coffret Jouets d'Éveil", "Petit Monde", "enfants", 69, 85, "1545558014-8692077e9b5c", [], True),
+]
+
+
+async def seed_products():
+    if await db.products.count_documents({}) > 0:
+        return
+    docs = []
+    for i, (name, brand, cat, price, old, img, opts, feat) in enumerate(SEED):
+        docs.append({"id": str(uuid.uuid4()), "name": name, "brand": brand, "category": cat, "price": float(price),
+                     "old_price": float(old) if old else None, "images": [U.format(img)],
+                     "description": f"{name} signé {brand}. Produit neuf, garanti et livré partout en Tunisie. Paiement à la livraison.",
+                     "stock": 15, "options": opts, "featured": feat,
+                     "created_at": datetime.fromtimestamp(1790000000 + i * 60, timezone.utc).isoformat()})
+    await db.products.insert_many(docs)
+
+
 app.include_router(api_router)
+app.include_router(clerk_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -97,20 +395,24 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+
 
 @app.on_event("startup")
-async def start_index_build():
-    app.state.index_task = asyncio.create_task(ensure_indexes())  # background: a big index build must not block boot
+async def startup():
+    app.state.index_task = asyncio.create_task(ensure_indexes())
+    for old, new in RETIRED_ROLES.items():
+        await db.users.update_many({"role": old}, {"$set": {"role": new}})
+    await seed_products()
+    try:
+        await run_in_threadpool(init_storage)
+    except Exception as e:
+        logger.error(f"Storage init failed: {e}")
+
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    app.state.index_task.cancel()  # stop a build still running before its client closes
+    app.state.index_task.cancel()
     with suppress(asyncio.CancelledError):
         await app.state.index_task
     client.close()

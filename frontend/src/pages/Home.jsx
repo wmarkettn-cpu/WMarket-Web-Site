@@ -1,0 +1,141 @@
+import { useEffect, useState } from "react";
+import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
+import axios from "axios";
+import * as Icons from "lucide-react";
+import { ShoppingBag, Truck, Tag, ArrowDownUp } from "lucide-react";
+import { API } from "@/lib/api";
+import Marquee from "@/components/shop/Marquee";
+import ProductCard from "@/components/shop/ProductCard";
+
+const HERO_IMG = "https://static.prod-images.emergentagent.com/jobs/fdd0a19c-5d71-4656-808a-52264f38194b/images/5ca1c48181c099ac1c4981f02722c2c07f25991f99cbbf4ddd93f32a4774c94c.jpeg";
+
+const CAT_DESC = {
+  electronique: "Casques, montres connectées et gadgets du quotidien, garantis.",
+  mode: "Sacs, lunettes et accessoires pour compléter chaque look.",
+  maison: "Cafetières, blenders et indispensables pour la cuisine.",
+  beaute: "Parfums et coffrets soin pour elle et pour lui.",
+  sport: "Équipement pour s'entraîner à la maison ou en salle.",
+  enfants: "Jouets d'éveil et idées cadeaux pour les petits.",
+};
+
+const SORTS = [["new", "Nouveautés"], ["price_asc", "Prix croissant"], ["price_desc", "Prix décroissant"]];
+
+const Hero = () => (
+  <section className="hero" data-testid="hero-section">
+    <div className="wrap hero-grid">
+      <div>
+        <span className="eyebrow">Nouveau · livraison partout en Tunisie</span>
+        <h1>Ça y est,<br /><span className="stroke">WMarket</span><br />débarque !</h1>
+        <p>Tout ce qu'il te faut, au même endroit. Électronique, mode, maison, beauté — des prix en dinars, livrés chez toi et payés à la livraison.</p>
+        <div className="hero-cta">
+          <a href="#catalogue" className="btn btn-primary" data-testid="hero-catalogue-button"><ShoppingBag size={15} /> Voir le catalogue</a>
+          <a href="#comment" className="btn btn-ghost" data-testid="hero-how-button">Comment ça marche</a>
+        </div>
+      </div>
+      <div className="stamp-stage"><img src={HERO_IMG} alt="WMARKET" /></div>
+    </div>
+  </section>
+);
+
+const Categories = ({ cats, active, onPick }) => (
+  <section className="section" id="categories">
+    <div className="wrap">
+      <span className="eyebrow">Six univers</span>
+      <h2 className="section-title">Choisis ta catégorie</h2>
+      <div className="cat-grid">
+        {cats.map((c, i) => {
+          const Icon = Icons[c.icon] || Tag;
+          return (
+            <button key={c.slug} className={`cat-card ${active === c.slug ? "active" : ""}`} onClick={() => onPick(c.slug)} data-testid={`category-card-${c.slug}`}>
+              <span className="dot" />
+              <Icon size={40} strokeWidth={1.3} className="ico" />
+              <span className="num">{String(i + 1).padStart(2, "0")}</span>
+              <h3>{c.name} <small>· {c.ar}</small></h3>
+              <p>{CAT_DESC[c.slug]}</p>
+              <div className="count">{c.count} produits</div>
+            </button>
+          );
+        })}
+      </div>
+      <div className="promo" data-testid="promo-banner">
+        <div>
+          <h3>Livraison gratuite<br />dès 300 DT</h3>
+          <p><Truck size={14} className="inline mr-2" />Partout en Tunisie · paiement en espèces à la réception</p>
+        </div>
+        <a href="#catalogue" className="btn" data-testid="promo-shop-button">J'en profite</a>
+      </div>
+    </div>
+  </section>
+);
+
+const Steps = () => (
+  <section className="section" id="comment">
+    <div className="wrap">
+      <span className="eyebrow">Simple & rapide</span>
+      <h2 className="section-title">Comment ça marche</h2>
+      <div className="steps">
+        {[["Choisis", "Ajoute tes produits au panier, choisis la couleur ou la taille."],
+          ["Commande", "Crée ton compte, indique ton adresse et ton gouvernorat."],
+          ["Paie à la livraison", "Tu reçois ta commande sous 24–72h et tu paies en espèces."]].map(([t, d], i) => (
+          <div className="step" key={t}><div className="n">0{i + 1}</div><h4>{t}</h4><p>{d}</p></div>
+        ))}
+      </div>
+    </div>
+  </section>
+);
+
+export default function Home() {
+  const [cats, setCats] = useState([]);
+  const [products, setProducts] = useState(null);
+  const [category, setCategory] = useState("");
+  const [sort, setSort] = useState("new");
+  const [params] = useSearchParams();
+  const q = params.get("q") || "";
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => { axios.get(`${API}/categories`).then((r) => setCats(r.data)); }, []);
+  useEffect(() => {
+    axios.get(`${API}/products`, { params: { category: category || undefined, q: q || undefined, sort } }).then((r) => setProducts(r.data));
+  }, [category, q, sort]);
+  useEffect(() => {
+    if (hash) setTimeout(() => document.querySelector(hash)?.scrollIntoView({ behavior: "smooth" }), 80);
+  }, [hash, q]);
+
+  const pick = (slug) => {
+    setCategory(slug === category ? "" : slug);
+    document.querySelector("#catalogue")?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  return (
+    <div data-testid="home-page">
+      <Hero />
+      <Marquee />
+      <Categories cats={cats} active={category} onPick={pick} />
+      <section className="section" id="catalogue">
+        <div className="wrap">
+          <span className="eyebrow">Catalogue</span>
+          <h2 className="section-title">{q ? `Résultats : « ${q} »` : "Tous les produits"}</h2>
+          {q && <button className="pill mb-4" onClick={() => navigate("/#catalogue")} data-testid="clear-search-button">Effacer la recherche ×</button>}
+          <div className="pills">
+            <button className={`pill ${!category ? "active" : ""}`} onClick={() => setCategory("")} data-testid="filter-category-all">Tous</button>
+            {cats.map((c) => (
+              <button key={c.slug} className={`pill ${category === c.slug ? "active" : ""}`} onClick={() => setCategory(c.slug)} data-testid={`filter-category-${c.slug}`}>{c.name}</button>
+            ))}
+          </div>
+          <div className="filter-label"><ArrowDownUp size={12} /> Trier</div>
+          <div className="pills">
+            {SORTS.map(([k, l]) => (
+              <button key={k} className={`pill ${sort === k ? "active" : ""}`} onClick={() => setSort(k)} data-testid={`sort-${k}`}>{l}</button>
+            ))}
+          </div>
+          {products && products.length === 0 && <div className="empty" data-testid="catalogue-empty">Aucun produit trouvé.</div>}
+          <div className="grid-products" data-testid="product-grid">
+            {products?.map((p, i) => <ProductCard key={p.id} product={p} index={i} />)}
+          </div>
+        </div>
+      </section>
+      <Steps />
+    </div>
+  );
+}
