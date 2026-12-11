@@ -8,7 +8,7 @@ export default function Footer() {
         <div className="foot-top">
           <div>
             <div className="logo"><span className="y">W</span>MARKET</div>
-            <div className="tag">Ça y est, WMarket débarque ! · wmarket.tn</div>
+            <div className="tag">Ça y est, WMarket Kelibia débarque ! · wmarket.tn</div>
           </div>
           <div className="socials">
             <a href="https://instagram.com" target="_blank" rel="noreferrer" data-testid="footer-instagram"><Instagram size={15} /> Instagram</a>
@@ -27,7 +27,7 @@ export default function Footer() {
           </div>
           <div>
             <h5>Livraison & paiement</h5>
-            <p>Livraison partout en Tunisie sous 24–72h.<br />8 DT · gratuite dès 300 DT.<br />Paiement en espèces à la livraison.</p>
+            <p>Livraison partout en Tunisie sous 24–72h.<br />8 DT · gratuite dès 500 DT.<br />Paiement en espèces à la livraison.</p>
           </div>
           <div>
             <h5><MapPin size={13} /> Contact</h5>

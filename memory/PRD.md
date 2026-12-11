@@ -14,7 +14,7 @@ General e-commerce store WMARKET (wmarket.tn, Tunisia, TND), slogan « Ça y est
 
 ## Implemented (2026-11-26)
 - Home: hero, marquee, 6 category cards, free-delivery promo banner, catalogue with category/sort pills, search, steps, footer
-- Product page, cart drawer (delivery 8 DT, free from 300 DT), checkout (24 gouvernorats), order success, "Mes commandes"
+- Product page, cart drawer (delivery 8 DT, free from 500 DT), checkout (24 gouvernorats), order success, "Mes commandes"
 - Admin: stats, product CRUD with image upload (soft delete), orders with status changes, users & roles
 - Fixes: atomic stock decrement (no overselling), regex-escaped search, return to checkout after sign-in
 

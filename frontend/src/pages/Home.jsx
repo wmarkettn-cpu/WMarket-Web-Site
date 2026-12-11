@@ -8,8 +8,8 @@ import Marquee from "@/components/shop/Marquee";
 import ProductCard from "@/components/shop/ProductCard";
 import ShoesCatalogue from "@/components/shop/ShoesCatalogue";
 
-const HERO_IMG = "https://static.prod-images.emergentagent.com/jobs/fdd0a19c-5d71-4656-808a-52264f38194b/images/5ca1c48181c099ac1c4981f02722c2c07f25991f99cbbf4ddd93f32a4774c94c.jpeg";
-
+const HERO_IMGClouad = "https://static.prod-images.emergentagent.com/jobs/fdd0a19c-5d71-4656-808a-52264f38194b/images/5ca1c48181c099ac1c4981f02722c2c07f25991f99cbbf4ddd93f32a4774c94c.jpeg";
+const HERO_IMG = "/logo.png";
 const CAT_DESC = {
   chaussures: "Sneakers de grandes marques, jamais portées ou en occasion contrôlée.",
   electronique: "Casques, montres connectées et gadgets du quotidien, garantis.",
@@ -21,7 +21,13 @@ const CAT_DESC = {
 };
 
 const SORTS = [["new", "Nouveautés"], ["price_asc", "Prix croissant"], ["price_desc", "Prix décroissant"]];
-
+const SHOES_BG = {
+  backgroundImage:
+    "linear-gradient(90deg, rgba(10,10,10,.95) 0%, rgba(10,10,10,.7) 45%, rgba(10,10,10,.15) 100%), url(/chaussures-bg.jpg)",
+  backgroundSize: "cover",
+  backgroundPosition: "center 60%",
+  backgroundRepeat: "no-repeat",
+};
 const Hero = () => (
   <section className="hero" data-testid="hero-section">
     <div className="wrap hero-grid">
@@ -34,7 +40,13 @@ const Hero = () => (
           <a href="#comment" className="btn btn-ghost" data-testid="hero-how-button">Comment ça marche</a>
         </div>
       </div>
-      <div className="stamp-stage"><img src={HERO_IMG} alt="WMARKET" /></div>
+      <div className="stamp-stage">
+  <img
+    src={HERO_IMG}
+    alt="WMARKET"
+    style={{ width: "100%", maxWidth: 420, height: "auto", objectFit: "contain" }}
+  />
+</div>
     </div>
   </section>
 );
@@ -48,20 +60,34 @@ const Categories = ({ cats, active, onPick }) => (
         {cats.map((c, i) => {
           const Icon = Icons[c.icon] || Tag;
           return (
-            <button key={c.slug} className={`cat-card ${c.slug === "chaussures" ? "cat-wide" : ""} ${active === c.slug ? "active" : ""}`} onClick={() => onPick(c.slug)} data-testid={`category-card-${c.slug}`}>
+          /*   <button key={c.slug} className={`cat-card ${c.slug === "chaussures" ? "cat-wide" : ""} ${active === c.slug ? "active" : ""}`} onClick={() => onPick(c.slug)} data-testid={`category-card-${c.slug}`}>
               <span className="dot" />
               <Icon size={40} strokeWidth={1.3} className="ico" />
               <span className="num">{String(i + 1).padStart(2, "0")}</span>
               <h3>{c.name} <small>· {c.ar}</small></h3>
               <p>{CAT_DESC[c.slug]}</p>
               <div className="count">{c.count} produits</div>
-            </button>
+            </button> */
+            <button
+  key={c.slug}
+  className={`cat-card ${c.slug === "chaussures" ? "cat-wide" : ""} ${active === c.slug ? "active" : ""}`}
+  style={c.slug === "chaussures" ? SHOES_BG : undefined}
+  onClick={() => onPick(c.slug)}
+  data-testid={`category-card-${c.slug}`}
+>
+  <span className="dot" />
+  {c.slug !== "chaussures" && <Icon size={40} strokeWidth={1.3} className="ico" />}
+  <span className="num">{String(i + 1).padStart(2, "0")}</span>
+  <h3>{c.name} <small>· {c.ar}</small></h3>
+  <p>{CAT_DESC[c.slug]}</p>
+  <div className="count">{c.count} produits</div>
+</button>
           );
         })}
       </div>
       <div className="promo" data-testid="promo-banner">
         <div>
-          <h3>Livraison gratuite<br />dès 300 DT</h3>
+          <h3>Livraison gratuite<br />dès 500 DT</h3>
           <p><Truck size={14} className="inline mr-2" />Partout en Tunisie · paiement en espèces à la réception</p>
         </div>
         <a href="#catalogue" className="btn" data-testid="promo-shop-button">J'en profite</a>
@@ -104,42 +130,55 @@ export default function Home() {
     if (hash) setTimeout(() => document.querySelector(hash)?.scrollIntoView({ behavior: "smooth" }), 80);
   }, [hash, q]);
 
-  const pick = (slug) => {
+  const pickOld = (slug) => {
     if (slug === "chaussures") return document.querySelector("#chaussures")?.scrollIntoView({ behavior: "smooth" });
     setCategory(slug === category ? "" : slug);
     document.querySelector("#catalogue")?.scrollIntoView({ behavior: "smooth" });
   };
-
+const pick = (slug) => {
+  const next = slug === category ? "" : slug;
+  setCategory(next);
+  // laisse React rendre la bonne section avant de scroller
+  setTimeout(() => {
+    const target = next === "chaussures" ? "#chaussures" : "#catalogue";
+    document.querySelector(target)?.scrollIntoView({ behavior: "smooth" });
+  }, 80);
+};
   return (
     <div data-testid="home-page">
       <Hero />
       <Marquee />
-      <Categories cats={cats} active={category} onPick={pick} />
-      <ShoesCatalogue />
-      <section className="section" id="catalogue">
-        <div className="wrap">
-          <span className="eyebrow">Catalogue</span>
-          <h2 className="section-title">{q ? `Résultats : « ${q} »` : "Tous les produits"}</h2>
-          {q && <button className="pill mb-4" onClick={() => navigate("/#catalogue")} data-testid="clear-search-button">Effacer la recherche ×</button>}
-          <div className="pills">
-            <button className={`pill ${!category ? "active" : ""}`} onClick={() => setCategory("")} data-testid="filter-category-all">Tous</button>
-            {cats.map((c) => (
-              <button key={c.slug} className={`pill ${category === c.slug ? "active" : ""}`} onClick={() => setCategory(c.slug)} data-testid={`filter-category-${c.slug}`}>{c.name}</button>
-            ))}
-          </div>
-          <div className="filter-label"><ArrowDownUp size={12} /> Trier</div>
-          <div className="pills">
-            {SORTS.map(([k, l]) => (
-              <button key={k} className={`pill ${sort === k ? "active" : ""}`} onClick={() => setSort(k)} data-testid={`sort-${k}`}>{l}</button>
-            ))}
-          </div>
-          {products && products.length === 0 && <div className="empty" data-testid="catalogue-empty">Aucun produit trouvé.</div>}
-          <div className="grid-products" data-testid="product-grid">
-            {products?.map((p, i) => <ProductCard key={p.id} product={p} index={i} />)}
-          </div>
-        </div>
-      </section>
-      <Steps />
+     <Categories cats={cats} active={category} onPick={pick} />
+
+{category === "chaussures" ? (
+  <ShoesCatalogue />
+) : (
+  <section className="section" id="catalogue">
+    <div className="wrap">
+      <span className="eyebrow">Catalogue</span>
+      <h2 className="section-title">{q ? `Résultats : « ${q} »` : "Tous les produits"}</h2>
+      {q && <button className="pill mb-4" onClick={() => navigate("/#catalogue")} data-testid="clear-search-button">Effacer la recherche ×</button>}
+      <div className="pills">
+        <button className={`pill ${!category ? "active" : ""}`} onClick={() => setCategory("")} data-testid="filter-category-all">Tous</button>
+        {cats.map((c) => (
+          <button key={c.slug} className={`pill ${category === c.slug ? "active" : ""}`} onClick={() => setCategory(c.slug)} data-testid={`filter-category-${c.slug}`}>{c.name}</button>
+        ))}
+      </div>
+      <div className="filter-label"><ArrowDownUp size={12} /> Trier</div>
+      <div className="pills">
+        {SORTS.map(([k, l]) => (
+          <button key={k} className={`pill ${sort === k ? "active" : ""}`} onClick={() => setSort(k)} data-testid={`sort-${k}`}>{l}</button>
+        ))}
+      </div>
+      {products && products.length === 0 && <div className="empty" data-testid="catalogue-empty">Aucun produit trouvé.</div>}
+      <div className="grid-products" data-testid="product-grid">
+        {products?.map((p, i) => <ProductCard key={p.id} product={p} index={i} />)}
+      </div>
+    </div>
+  </section>
+)}
+
+<Steps />
     </div>
   );
 }
