@@ -6,7 +6,7 @@ from pymongo import MongoClient
 
 load_dotenv("/app/backend/.env")
 SK = os.environ["CLERK_SECRET_KEY"]
-H = {"Authorization": f"Bearer {SK}", "User-Agent": "emergent-test", "Content-Type": "application/json"}
+H = {"Authorization": f"Bearer {SK}", "User-Agent": "wmarket-test", "Content-Type": "application/json"}
 CAPI = "https://api.clerk.com/v1"
 PASSWORD = "Test-pass-12345!"
 

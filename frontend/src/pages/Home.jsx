@@ -8,7 +8,6 @@ import Marquee from "@/components/shop/Marquee";
 import ProductCard from "@/components/shop/ProductCard";
 import ShoesCatalogue from "@/components/shop/ShoesCatalogue";
 
-const HERO_IMGClouad = "https://static.prod-images.emergentagent.com/jobs/fdd0a19c-5d71-4656-808a-52264f38194b/images/5ca1c48181c099ac1c4981f02722c2c07f25991f99cbbf4ddd93f32a4774c94c.jpeg";
 const HERO_IMG = "/logo.png";
 const CAT_DESC = {
   chaussures: "Sneakers de grandes marques, jamais portées ou en occasion contrôlée.",

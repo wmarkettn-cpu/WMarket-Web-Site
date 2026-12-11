@@ -9,10 +9,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
+import gridfs
 import requests
 from dotenv import load_dotenv
 from fastapi import FastAPI, APIRouter, Query, Depends, HTTPException, UploadFile, File, Response
-from motor.motor_asyncio import AsyncIOMotorClient
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 from pydantic import BaseModel, Field
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument
 from starlette.concurrency import run_in_threadpool
@@ -20,18 +21,30 @@ from starlette.middleware.cors import CORSMiddleware
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
-load_dotenv(ROOT_DIR / '.env.development.local')
+# Git-ignored local secrets (e.g. the MongoDB Atlas URL) take priority over the defaults in .env
+load_dotenv(ROOT_DIR / '.env.local', override=True)
+load_dotenv(ROOT_DIR / '.env.development.local', override=True)
 
 try:
     from backend.clerk_auth import clerk_router, require_user
-    from backend.storage import put_object, get_object, APP_NAME
+    from backend.storage import get_object, APP_NAME
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
-    from storage import put_object, get_object, APP_NAME
+    from storage import get_object, APP_NAME
 
 mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
+client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=10000, connectTimeoutMS=10000, appname="wmarket-api")
 db = client[os.environ['DB_NAME']]
+# Uploaded images live in MongoDB GridFS (collections images.files / images.chunks)
+_images_fs: Optional[AsyncIOMotorGridFSBucket] = None
+
+
+def images_fs() -> AsyncIOMotorGridFSBucket:
+    # Created on first use so it binds to the running event loop
+    global _images_fs
+    if _images_fs is None:
+        _images_fs = AsyncIOMotorGridFSBucket(db, bucket_name="images")
+    return _images_fs
 
 INDEXES: dict[str, list[IndexModel]] = {
     "products": [
@@ -81,7 +94,7 @@ ROLES = ["admin", "member"]
 DEFAULT_ROLE = "member"
 RETIRED_ROLES = {}
 RANK = {r: len(ROLES) - i for i, r in enumerate(ROLES)}
-ENV = "live" if os.environ.get("CLERK_PUBLISHABLE_KEY", "").startswith("pk_live_") else "preview"
+ENV = "live" if os.environ.get("CLERK_SECRET_KEY", "").startswith("sk_live_") else "preview"
 IN_ENV = {"env": {"$in": [ENV, None]}}
 
 
@@ -92,7 +105,7 @@ def effective_role(role) -> str:
 
 def _clerk_user(user_id: str) -> dict:
     r = requests.get(f"https://api.clerk.com/v1/users/{user_id}", timeout=10,
-                     headers={"Authorization": f"Bearer {os.environ['CLERK_SECRET_KEY']}", "User-Agent": "emergent-app"})
+                     headers={"Authorization": f"Bearer {os.environ['CLERK_SECRET_KEY']}", "User-Agent": "wmarket-api"})
     r.raise_for_status()
     return r.json()
 
@@ -231,8 +244,19 @@ async def get_product(product_id: str):
 @api_router.get("/files/{path:path}")
 async def download(path: str):
     record = await db.files.find_one({"storage_path": path, "is_deleted": False}, {"_id": 0})
-    if not record or not record.get("blob_url"):
+    if not record:
         raise HTTPException(status_code=404, detail="File not found")
+    headers = {"Cache-Control": "public, max-age=86400"}
+    if record.get("gridfs_id") is not None:
+        try:
+            stream = await images_fs().open_download_stream(record["gridfs_id"])
+        except gridfs.NoFile:
+            raise HTTPException(status_code=404, detail="File not found")
+        return Response(content=await stream.read(), headers=headers,
+                        media_type=record.get("content_type") or "application/octet-stream")
+    if not record.get("blob_url"):
+        raise HTTPException(status_code=404, detail="File not found")
+    # Legacy: images uploaded to Vercel Blob before the switch to GridFS
     try:
         data, ctype = await run_in_threadpool(get_object, record["blob_url"])
     except requests.HTTPError as e:
@@ -321,15 +345,15 @@ async def upload(file: UploadFile = File(...), admin: dict = Depends(admin_only)
         ext = "jpg"
     path = f"{APP_NAME}/products/{uuid.uuid4()}.{ext}"
     try:
-        result = await run_in_threadpool(put_object, path, data, file.content_type)
-    except (requests.RequestException, RuntimeError) as e:
-        logger.error(f"Blob upload failed: {e}")
+        gridfs_id = await images_fs().upload_from_stream(path, data, metadata={"content_type": file.content_type})
+    except Exception as e:
+        logger.error(f"GridFS upload failed: {e}")
         raise HTTPException(status_code=502, detail="Échec de l'envoi de l'image")
-    await db.files.insert_one({"id": str(uuid.uuid4()), "storage_path": result["path"], "blob_url": result["url"],
+    await db.files.insert_one({"id": str(uuid.uuid4()), "storage_path": path, "gridfs_id": gridfs_id,
                                "original_filename": file.filename,
-                               "content_type": file.content_type, "size": result.get("size"), "is_deleted": False,
+                               "content_type": file.content_type, "size": len(data), "is_deleted": False,
                                "uploaded_by": admin["user_id"], "created_at": now_iso()})
-    return {"url": f"/api/files/{result['path']}"}
+    return {"url": f"/api/files/{path}"}
 
 
 @api_router.get("/admin/orders")
