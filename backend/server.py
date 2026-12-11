@@ -484,9 +484,14 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(level
 @app.on_event("startup")
 async def startup():
     app.state.index_task = asyncio.create_task(ensure_indexes())
-    for old, new in RETIRED_ROLES.items():
-        await db.users.update_many({"role": old}, {"$set": {"role": new}})
-    await seed_products()
+    # A database outage must not stop the app from booting: requests will report the
+    # error themselves, and the next cold start retries. (init_db.py does the full setup.)
+    try:
+        for old, new in RETIRED_ROLES.items():
+            await db.users.update_many({"role": old}, {"$set": {"role": new}})
+        await seed_products()
+    except Exception as exc:
+        logger.error("Startup database tasks skipped (database unreachable?): %s", exc)
 
 
 @app.on_event("shutdown")
