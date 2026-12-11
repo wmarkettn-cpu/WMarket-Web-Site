@@ -28,9 +28,11 @@ load_dotenv(ROOT_DIR / '.env.development.local', override=True)
 try:
     from backend.clerk_auth import clerk_router, require_user
     from backend.storage import get_object, APP_NAME
+    from backend import product_import
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
     from storage import get_object, APP_NAME
+    import product_import
 
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=10000, connectTimeoutMS=10000, appname="wmarket-api")
@@ -313,6 +315,39 @@ async def create_product(body: ProductIn, _: dict = Depends(admin_only)):
     doc = {**body.model_dump(), "id": str(uuid.uuid4()), "created_at": now_iso()}
     await db.products.insert_one(dict(doc))
     return doc
+
+
+@api_router.post("/admin/products/import")
+async def import_products(file: UploadFile = File(...), dry_run: bool = True, sheet: Optional[str] = None,
+                          default_category: Optional[str] = None, _: dict = Depends(admin_only)):
+    """Excel/CSV product list. dry_run=true only returns the preview; false creates the valid rows."""
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Fichier trop lourd (max 10 Mo)")
+    if default_category and default_category not in CATEGORY_SLUGS:
+        raise HTTPException(status_code=400, detail="Catégorie invalide")
+    try:
+        sheets = await run_in_threadpool(product_import.read_file, file.filename, data)
+        sheets = [(n, rows) for n, rows in sheets if any(any(c for c in r) for r in rows)]
+        if not sheets:
+            raise ValueError("Le fichier est vide")
+        chosen = next((s for s in sheets if s[0] == sheet), None)
+        if not chosen:  # first sheet that has the needed columns
+            chosen = next((s for s in sheets if {"name", "price"} <= set(product_import.find_header(s[1])[1].values())), sheets[0])
+        columns, rows = product_import.rows_to_products(chosen[1], CATEGORIES, default_category)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Product import failed to read {file.filename}: {e}")
+        raise HTTPException(status_code=400, detail="Impossible de lire ce fichier")
+    created = 0
+    if not dry_run:
+        docs = [{**ProductIn(**r["product"]).model_dump(), "id": str(uuid.uuid4()), "created_at": now_iso()}
+                for r in rows if not r["errors"]]
+        if docs:
+            await db.products.insert_many(docs)
+        created = len(docs)
+    return {"sheets": [name for name, _rows in sheets], "sheet": chosen[0], "columns": columns, "rows": rows, "created": created}
 
 
 @api_router.put("/admin/products/{product_id}", response_model=Product)
