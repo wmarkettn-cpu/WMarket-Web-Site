@@ -21,7 +21,7 @@ def _is_store_url(url: str) -> bool:
         parsed.hostname.endswith(".private.blob.vercel-storage.com")
 
 
-def put_object(path: str, data: bytes, content_type: str) -> dict:
+def put_object(path: str, data: bytes, content_type: str, allow_overwrite: bool = False) -> dict:
     resp = requests.put(
         f"{BLOB_API_URL}/",
         params={"pathname": path},
@@ -31,7 +31,7 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
             "x-vercel-blob-access": "private",
             "x-content-type": content_type,
             "x-add-random-suffix": "0",
-            "x-allow-overwrite": "0",
+            "x-allow-overwrite": "1" if allow_overwrite else "0",
         },
         data=data,
         timeout=120,
