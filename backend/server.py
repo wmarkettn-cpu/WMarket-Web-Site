@@ -20,13 +20,14 @@ from starlette.middleware.cors import CORSMiddleware
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / '.env.development.local')
 
 try:
     from backend.clerk_auth import clerk_router, require_user
-    from backend.storage import put_object, get_object, init_storage, APP_NAME
+    from backend.storage import put_object, get_object, APP_NAME
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
-    from storage import put_object, get_object, init_storage, APP_NAME
+    from storage import put_object, get_object, APP_NAME
 
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
@@ -230,9 +231,13 @@ async def get_product(product_id: str):
 @api_router.get("/files/{path:path}")
 async def download(path: str):
     record = await db.files.find_one({"storage_path": path, "is_deleted": False}, {"_id": 0})
-    if not record:
+    if not record or not record.get("blob_url"):
         raise HTTPException(status_code=404, detail="File not found")
-    data, ctype = await run_in_threadpool(get_object, path)
+    try:
+        data, ctype = await run_in_threadpool(get_object, record["blob_url"])
+    except requests.HTTPError as e:
+        status = e.response.status_code if e.response is not None else 502
+        raise HTTPException(status_code=404 if status == 404 else 502, detail="File unavailable")
     return Response(content=data, media_type=record.get("content_type") or ctype,
                     headers={"Cache-Control": "public, max-age=86400"})
 
@@ -311,10 +316,17 @@ async def upload(file: UploadFile = File(...), admin: dict = Depends(admin_only)
     data = await file.read()
     if len(data) > 8 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Image trop lourde (max 8 Mo)")
-    ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else "jpg"
+    ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename and "." in file.filename else "jpg"
+    if not re.fullmatch(r"[a-z0-9]{1,5}", ext):
+        ext = "jpg"
     path = f"{APP_NAME}/products/{uuid.uuid4()}.{ext}"
-    result = await run_in_threadpool(put_object, path, data, file.content_type)
-    await db.files.insert_one({"id": str(uuid.uuid4()), "storage_path": result["path"], "original_filename": file.filename,
+    try:
+        result = await run_in_threadpool(put_object, path, data, file.content_type)
+    except (requests.RequestException, RuntimeError) as e:
+        logger.error(f"Blob upload failed: {e}")
+        raise HTTPException(status_code=502, detail="Échec de l'envoi de l'image")
+    await db.files.insert_one({"id": str(uuid.uuid4()), "storage_path": result["path"], "blob_url": result["url"],
+                               "original_filename": file.filename,
                                "content_type": file.content_type, "size": result.get("size"), "is_deleted": False,
                                "uploaded_by": admin["user_id"], "created_at": now_iso()})
     return {"url": f"/api/files/{result['path']}"}
@@ -451,10 +463,6 @@ async def startup():
     for old, new in RETIRED_ROLES.items():
         await db.users.update_many({"role": old}, {"$set": {"role": new}})
     await seed_products()
-    try:
-        await run_in_threadpool(init_storage)
-    except Exception as e:
-        logger.error(f"Storage init failed: {e}")
 
 
 @app.on_event("shutdown")
