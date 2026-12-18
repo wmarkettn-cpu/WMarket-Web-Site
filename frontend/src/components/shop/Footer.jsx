@@ -33,7 +33,7 @@ export default function Footer() {
           </div>
           <div>
             <h5><MapPin size={13} /> Contact</h5>
-            <p>contact@wmarket.tn<br />+216 00 000 000<br />Tunis · Tunisie</p>
+            <p>wmarket.tn@gmail.com<br />+216 26 500 936<br />Kelibia · Tunisie</p>
           </div>
         </div>
         <div className="foot-bottom">
