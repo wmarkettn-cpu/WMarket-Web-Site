@@ -11,9 +11,9 @@ export default function Footer() {
             <div className="tag">Ça y est, WMarket Kelibia débarque ! · wmarket.tn</div>
           </div>
           <div className="socials">
-            <a href="https://instagram.com" target="_blank" rel="noreferrer" data-testid="footer-instagram"><Instagram size={15} /> Instagram</a>
-            <a href="https://facebook.com" target="_blank" rel="noreferrer" data-testid="footer-facebook"><Facebook size={15} /> Facebook</a>
-            <a href="https://wa.me/21600000000" target="_blank" rel="noreferrer" data-testid="footer-whatsapp"><MessageCircle size={15} /> WhatsApp</a>
+            <a href="https://www.instagram.com/w_market.tn" target="_blank" rel="noreferrer" data-testid="footer-instagram"><Instagram size={15} /> Instagram</a>
+            <a href="https://www.facebook.com/profile.php?id=61595207801679" target="_blank" rel="noreferrer" data-testid="footer-facebook"><Facebook size={15} /> Facebook</a>
+            <a href="https://wa.me/21626500936" target="_blank" rel="noreferrer" data-testid="footer-whatsapp"><MessageCircle size={15} /> WhatsApp</a>
           </div>
         </div>
         <div className="foot-cols">

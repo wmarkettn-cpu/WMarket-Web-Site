@@ -155,7 +155,7 @@ class TestOrders:
         before = requests.get(f"{API}/products/{test_product['id']}").json()["stock"]
         r = requests.post(f"{API}/orders", headers=hdr("member"), json={
             "items": [{"product_id": test_product["id"], "qty": 2, "option": "A"}],
-            "customer": {"full_name": "TEST Client", "phone": "+216 20000000", "city": "Sfax", "address": "Rue test 1"}})
+            "customer": {"full_name": "W MARKET", "phone": "+216 26 500 936", "city": "Sfax", "address": "Rue test 1"}})
         assert r.status_code == 200, r.text
         o = r.json()
         assert o["number"].startswith("WM-") and len(o["number"]) == 9
@@ -183,7 +183,7 @@ class TestOrders:
             "items": [{"product_id": test_product["id"], "qty": 3, "price": 1}],
             "customer": {"full_name": "TEST Client", "phone": "20000000", "city": "Tunis", "address": "Rue test 2"}})
         assert r.status_code == 200, r.text
-        assert r.json()["subtotal"] == 300.0 and r.json()["delivery_fee"] == 0.0
+        assert r.json()["subtotal"] == 500.0 and r.json()["delivery_fee"] == 0.0
 
     def test_insufficient_stock(self, test_product):
         r = requests.post(f"{API}/orders", headers=hdr("member"), json={

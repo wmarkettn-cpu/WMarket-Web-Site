@@ -77,7 +77,7 @@ api_router = APIRouter(prefix="/api")
 logger = logging.getLogger(__name__)
 
 DELIVERY_FEE = 8.0
-FREE_DELIVERY_FROM = 300.0
+FREE_DELIVERY_FROM = 500.0
 ORDER_STATUSES = ["en_attente", "confirmee", "expediee", "livree", "annulee"]
 CATEGORIES = [
     {"slug": "chaussures", "name": "Chaussures", "ar": "أحذية", "icon": "Footprints"},

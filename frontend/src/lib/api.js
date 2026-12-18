@@ -23,7 +23,7 @@ export const GOUVERNORATS = [
 ];
 
 export const DELIVERY_FEE = 8;
-export const FREE_DELIVERY_FROM = 300;
+export const FREE_DELIVERY_FROM = 500;
 export const deliveryFor = (subtotal) => (subtotal === 0 || subtotal >= FREE_DELIVERY_FROM ? 0 : DELIVERY_FEE);
 
 export function useAuthedApi() {
