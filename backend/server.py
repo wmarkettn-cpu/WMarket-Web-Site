@@ -83,10 +83,10 @@ CATEGORIES = [
     {"slug": "chaussures", "name": "Chaussures", "ar": "أحذية", "icon": "Footprints"},
     {"slug": "electronique", "name": "Électronique", "ar": "إلكترونيك", "icon": "Headphones"},
     {"slug": "mode", "name": "Mode & Accessoires", "ar": "موضة", "icon": "Shirt"},
-    {"slug": "maison", "name": "Maison & Cuisine", "ar": "دار", "icon": "Sofa"},
+    # {"slug": "maison", "name": "Maison & Cuisine", "ar": "دار", "icon": "Sofa"},
     {"slug": "beaute", "name": "Beauté & Parfums", "ar": "جمال", "icon": "Sparkles"},
     {"slug": "sport", "name": "Sport & Loisirs", "ar": "رياضة", "icon": "Dumbbell"},
-    {"slug": "enfants", "name": "Enfants & Jouets", "ar": "صغار", "icon": "Baby"},
+     # {"slug": "enfants", "name": "Enfants & Jouets", "ar": "صغار", "icon": "Baby"},
 ]
 CATEGORY_SLUGS = {c["slug"] for c in CATEGORIES}
 ACTIVE = {"is_deleted": {"$ne": True}}

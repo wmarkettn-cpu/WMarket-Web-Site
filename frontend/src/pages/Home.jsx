@@ -13,10 +13,10 @@ const CAT_DESC = {
   chaussures: "Sneakers de grandes marques, jamais portées ou en occasion contrôlée.",
   electronique: "Casques, montres connectées et gadgets du quotidien, garantis.",
   mode: "Sacs, lunettes et accessoires pour compléter chaque look.",
-  maison: "Cafetières, blenders et indispensables pour la cuisine.",
+  // maison: "Cafetières, blenders et indispensables pour la cuisine.",
   beaute: "Parfums et coffrets soin pour elle et pour lui.",
   sport: "Équipement pour s'entraîner à la maison ou en salle.",
-  enfants: "Jouets d'éveil et idées cadeaux pour les petits.",
+  // enfants: "Jouets d'éveil et idées cadeaux pour les petits.",
 };
 
 const SORTS = [["new", "Nouveautés"], ["price_asc", "Prix croissant"], ["price_desc", "Prix décroissant"]];
@@ -35,8 +35,8 @@ const Hero = () => (
         <h1>Ça y est,<br /><span className="stroke">WMarket</span><br />débarque !</h1>
         <p>Tout ce qu'il te faut, au même endroit. Électronique, mode, maison, beauté — des prix en dinars, livrés chez toi et payés à la livraison.</p>
         <div className="hero-cta">
-          <a href="#catalogue" className="btn btn-primary" data-testid="hero-catalogue-button"><ShoppingBag size={15} /> Voir le catalogue</a>
-          <a href="#comment" className="btn btn-ghost" data-testid="hero-how-button">Comment ça marche</a>
+          {/* <a href="#catalogue" className="btn btn-primary" data-testid="hero-catalogue-button"><ShoppingBag size={15} /> Voir le catalogue</a> */}
+          {/* <a href="#comment" className="btn btn-ghost" data-testid="hero-how-button">Comment ça marche</a> */}
         </div>
       </div>
       <div className="stamp-stage">
