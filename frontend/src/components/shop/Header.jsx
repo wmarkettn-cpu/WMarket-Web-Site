@@ -6,7 +6,10 @@ import { useCart } from "@/context/CartContext";
 import { useMe } from "@/hooks/useMe";
 
 export const Logo = () => (
-  <Link to="/" className="logo" data-testid="header-logo"><b>W</b>MARKET</Link>
+  <Link to="/" className="logo" data-testid="header-logo" aria-label="WMARKET - accueil">
+    <img src="/logo-96.png" alt="" width="40" height="40" className="logo-mark" />
+    <span className="logo-text"><b>W</b>MARKET</span>
+  </Link>
 );
 
 const NavLinks = () => (

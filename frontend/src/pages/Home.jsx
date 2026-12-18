@@ -8,7 +8,7 @@ import Marquee from "@/components/shop/Marquee";
 import ProductCard from "@/components/shop/ProductCard";
 import ShoesCatalogue from "@/components/shop/ShoesCatalogue";
 
-const HERO_IMG = "/logo.png";
+const HERO_IMG = "/logo-512.png";
 const CAT_DESC = {
   chaussures: "Sneakers de grandes marques, jamais portées ou en occasion contrôlée.",
   electronique: "Casques, montres connectées et gadgets du quotidien, garantis.",
@@ -20,12 +20,25 @@ const CAT_DESC = {
 };
 
 const SORTS = [["new", "Nouveautés"], ["price_asc", "Prix croissant"], ["price_desc", "Prix décroissant"]];
-const SHOES_BG = {
-  backgroundImage:
-    "linear-gradient(90deg, rgba(10,10,10,.95) 0%, rgba(10,10,10,.7) 45%, rgba(10,10,10,.15) 100%), url(/chaussures-bg.jpg)",
-  backgroundSize: "cover",
-  backgroundPosition: "center 60%",
-  backgroundRepeat: "no-repeat",
+// Background photo of each category card (files in frontend/public), with a dark overlay to keep the text readable
+const CAT_IMG = {
+  chaussures: { src: "/chaussures-bg.jpg", pos: "center 60%" },
+  electronique: { src: "/cat-electronique.webp", pos: "center" },
+  mode: { src: "/cat-mode.webp", pos: "center" },
+  beaute: { src: "/cat-beaute.webp", pos: "center 40%" },
+  sport: { src: "/cat-sport.webp", pos: "center 70%" },
+};
+const WIDE_SHADE = "linear-gradient(90deg, rgba(10,10,10,.95) 0%, rgba(10,10,10,.7) 45%, rgba(10,10,10,.15) 100%)";
+const CARD_SHADE = "linear-gradient(180deg, rgba(10,10,10,.92) 0%, rgba(10,10,10,.72) 55%, rgba(10,10,10,.4) 100%)";
+const catBg = (slug) => {
+  const img = CAT_IMG[slug];
+  if (!img) return undefined;
+  return {
+    backgroundImage: `${slug === "chaussures" ? WIDE_SHADE : CARD_SHADE}, url(${img.src})`,
+    backgroundSize: "cover",
+    backgroundPosition: img.pos,
+    backgroundRepeat: "no-repeat",
+  };
 };
 const Hero = () => (
   <section className="hero" data-testid="hero-section">
@@ -40,12 +53,8 @@ const Hero = () => (
         </div>
       </div>
       <div className="stamp-stage">
-  <img
-    src={HERO_IMG}
-    alt="WMARKET"
-    style={{ width: "100%", maxWidth: 420, height: "auto", objectFit: "contain" }}
-  />
-</div>
+        <img src={HERO_IMG} alt="WMARKET" width="512" height="512" className="hero-logo" />
+      </div>
     </div>
   </section>
 );
@@ -70,12 +79,12 @@ const Categories = ({ cats, active, onPick }) => (
             <button
   key={c.slug}
   className={`cat-card ${c.slug === "chaussures" ? "cat-wide" : ""} ${active === c.slug ? "active" : ""}`}
-  style={c.slug === "chaussures" ? SHOES_BG : undefined}
+  style={catBg(c.slug)}
   onClick={() => onPick(c.slug)}
   data-testid={`category-card-${c.slug}`}
 >
   <span className="dot" />
-  {c.slug !== "chaussures" && <Icon size={40} strokeWidth={1.3} className="ico" />}
+  {!CAT_IMG[c.slug] && <Icon size={40} strokeWidth={1.3} className="ico" />}
   <span className="num">{String(i + 1).padStart(2, "0")}</span>
   <h3>{c.name} <small>· {c.ar}</small></h3>
   <p>{CAT_DESC[c.slug]}</p>
