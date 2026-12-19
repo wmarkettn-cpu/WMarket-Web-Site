@@ -246,6 +246,52 @@ async def categories():
     return [{**c, "count": counts.get(c["slug"], 0)} for c in CATEGORIES]
 
 
+# ---------- Site settings ----------
+THEMES = ["urbain", "elegance", "ivoire", "bordeaux", "custom"]
+THEME_STYLES = ["urbain", "raffine", "moderne"]
+DEFAULT_CUSTOM = {"bg": "#101418", "accent": "#2bb673", "text": "#f4f6f5", "style": "moderne"}
+DEFAULT_SETTINGS = {"theme": "urbain", "custom": DEFAULT_CUSTOM}
+HEX_COLOR = r"^#[0-9a-fA-F]{6}$"
+
+
+class CustomThemeIn(BaseModel):
+    bg: str = Field(pattern=HEX_COLOR)
+    accent: str = Field(pattern=HEX_COLOR)
+    text: str = Field(pattern=HEX_COLOR)
+    style: str = "moderne"
+
+
+class SettingsIn(BaseModel):
+    theme: Optional[str] = None
+    custom: Optional[CustomThemeIn] = None
+
+
+async def load_settings() -> dict:
+    doc = await db.settings.find_one({"_id": "site"}, {"_id": 0, "updated_at": 0}) or {}
+    settings = {**DEFAULT_SETTINGS, **doc}
+    if settings["theme"] not in THEMES:
+        settings["theme"] = DEFAULT_SETTINGS["theme"]
+    settings["custom"] = {**DEFAULT_CUSTOM, **(settings.get("custom") or {})}
+    return {**settings, "themes": THEMES}
+
+
+@api_router.get("/settings")
+async def get_settings():
+    return await load_settings()
+
+
+@api_router.put("/admin/settings")
+async def update_settings(body: SettingsIn, _: dict = Depends(admin_only)):
+    changes = body.model_dump(exclude_none=True)
+    if "theme" in changes and changes["theme"] not in THEMES:
+        raise HTTPException(status_code=400, detail="Thème inconnu")
+    if "custom" in changes and changes["custom"]["style"] not in THEME_STYLES:
+        raise HTTPException(status_code=400, detail="Style inconnu")
+    if changes:
+        await db.settings.update_one({"_id": "site"}, {"$set": {**changes, "updated_at": now_iso()}}, upsert=True)
+    return await load_settings()
+
+
 @api_router.get("/products", response_model=List[Product])
 async def list_products(category: Optional[str] = None, q: Optional[str] = None, sort: str = "new",
                         featured: Optional[bool] = None, condition: Optional[str] = None,
@@ -309,10 +355,10 @@ async def me(member: dict = Depends(current_member)):
     return {"user_id": member["user_id"], "role": member["role"], "email": member.get("email", "")}
 
 
-@api_router.post("/orders")
-async def create_order(body: OrderIn, member: dict = Depends(current_member)):
+async def priced_items(lines: List[OrderItemIn]):
+    """Order lines at server prices, after checking there is enough stock. Returns (items, subtotal)."""
     items, subtotal, totals = [], 0.0, {}
-    for it in body.items:
+    for it in lines:
         p = await db.products.find_one({"id": it.product_id, **ACTIVE}, {"_id": 0})
         if not p:
             raise HTTPException(status_code=400, detail="Produit introuvable")
@@ -320,14 +366,19 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
         items.append({"product_id": p["id"], "ref": product_ref(p["id"]), "name": p["name"], "brand": p.get("brand", ""), "price": p["price"],
                       "qty": it.qty, "option": it.option, "image": (p.get("images") or [""])[0]})
         subtotal += p["price"] * it.qty
-    taken = []
+    # Stock is only checked here; it is taken when the admin confirms the order.
     for pid, (qty, name) in totals.items():
-        res = await db.products.update_one({"id": pid, "stock": {"$gte": qty}}, {"$inc": {"stock": -qty}})
-        if res.matched_count == 0:
-            for tpid, tqty in taken:
-                await db.products.update_one({"id": tpid}, {"$inc": {"stock": tqty}})
+        if not await db.products.find_one({"id": pid, "stock": {"$gte": qty}}, {"_id": 1}):
             raise HTTPException(status_code=400, detail=f"Stock insuffisant pour {name}")
-        taken.append((pid, qty))
+    return items, subtotal
+
+
+CLIENT_HIDDEN = {"_id": 0, "admin_note": 0, "notifications": 0, "stock_taken": 0}
+
+
+@api_router.post("/orders")
+async def create_order(body: OrderIn, member: dict = Depends(current_member)):
+    items, subtotal = await priced_items(body.items)
     delivery = delivery_for(subtotal)
     number = f"WM-{random.randint(100000, 999999)}"
     for _ in range(10):
@@ -341,7 +392,7 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
         "subtotal": round(subtotal, 3), "delivery_fee": delivery, "total": round(subtotal + delivery, 3),
         "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
         "history": [{"status": "en_attente", "at": created, "by": "client"}],
-        "admin_note": "", "notifications": [],
+        "admin_note": "", "notifications": [], "stock_taken": False,
     }
     await db.orders.insert_one(dict(order))
     sent = await run_notifications(notify.notify_new_order, order)
@@ -349,14 +400,57 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
         await db.orders.update_one({"id": order["id"]}, {"$push": {"notifications": {"$each": sent}}})
     order.pop("admin_note", None)
     order.pop("notifications", None)
+    order.pop("stock_taken", None)
     return order
 
 
 @api_router.get("/orders/me")
 async def my_orders(member: dict = Depends(current_member)):
-    orders = await db.orders.find({"user_id": member["user_id"]}, {"_id": 0, "admin_note": 0, "notifications": 0}) \
-        .sort("created_at", -1).to_list(200)
+    orders = await db.orders.find({"user_id": member["user_id"]}, CLIENT_HIDDEN).sort("created_at", -1).to_list(200)
     return [with_refs(o) for o in orders]
+
+
+async def _pending_order(order_id: str, member: dict) -> dict:
+    """The client's own order, only while it is still pending (not yet confirmed by the shop)."""
+    o = await db.orders.find_one({"id": order_id, "user_id": member["user_id"]}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    if o["status"] != "en_attente":
+        raise HTTPException(status_code=409, detail="Cette commande est déjà prise en charge : contacte-nous pour la modifier")
+    return o
+
+
+async def _client_change(current: dict, changes: dict, action: str) -> dict:
+    """Applies a client change only if the order is still pending, then alerts the shop."""
+    entry = {"status": changes.get("status", "en_attente"), "at": now_iso(), "by": "client", "action": action}
+    o = await db.orders.find_one_and_update(
+        {"id": current["id"], "user_id": current["user_id"], "status": "en_attente"},
+        {"$set": {**changes, "stock_taken": False, "client_action": action}, "$push": {"history": entry}},
+        projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not o:  # confirmed by the shop in the meantime
+        raise HTTPException(status_code=409, detail="Cette commande vient d'être confirmée : contacte-nous pour la modifier")
+    if _holds_stock(current):  # orders from before stock was taken on confirmation
+        await _restock(current, +1)
+    sent = await run_notifications(notify.notify_client_change, o, action)
+    if sent:
+        await db.orders.update_one({"id": o["id"]}, {"$push": {"notifications": {"$each": sent}}})
+    return with_refs({k: v for k, v in o.items() if k not in CLIENT_HIDDEN})
+
+
+@api_router.put("/orders/{order_id}")
+async def update_my_order(order_id: str, body: OrderIn, member: dict = Depends(current_member)):
+    current = await _pending_order(order_id, member)
+    items, subtotal = await priced_items(body.items)
+    delivery = delivery_for(subtotal)
+    return await _client_change(current, {
+        "items": items, "customer": body.customer.model_dump(), "subtotal": round(subtotal, 3),
+        "delivery_fee": delivery, "total": round(subtotal + delivery, 3)}, "modifiee")
+
+
+@api_router.post("/orders/{order_id}/cancel")
+async def cancel_my_order(order_id: str, member: dict = Depends(current_member)):
+    current = await _pending_order(order_id, member)
+    return await _client_change(current, {"status": "annulee"}, "annulee")
 
 # ---------- Admin ----------
 @api_router.post("/admin/products", response_model=Product)
@@ -469,8 +563,16 @@ async def admin_orders_summary(_: dict = Depends(admin_only)):
             "notifications": notify.config()}
 
 
+STOCK_HOLDING_STATUSES = {"confirmee", "expediee", "livree"}
+
+
+def _holds_stock(order: dict) -> bool:
+    # Orders created before this rule took their stock at creation: they hold it unless cancelled.
+    return order.get("stock_taken", order["status"] != "annulee")
+
+
 async def _restock(order: dict, sign: int) -> None:
-    """sign=+1 puts stock back (cancel); sign=-1 takes it again (un-cancel), atomically with rollback."""
+    """sign=+1 puts stock back (cancel / back to pending); sign=-1 takes it (confirm), atomically with rollback."""
     totals: dict = {}
     for i in order["items"]:
         totals[i["product_id"]] = totals.get(i["product_id"], 0) + i["qty"]
@@ -485,7 +587,7 @@ async def _restock(order: dict, sign: int) -> None:
             for tpid, tqty in taken:
                 await db.products.update_one({"id": tpid}, {"$inc": {"stock": tqty}})
             name = next((i["name"] for i in order["items"] if i["product_id"] == pid), pid)
-            raise HTTPException(status_code=400, detail=f"Stock insuffisant pour réactiver : {name}")
+            raise HTTPException(status_code=400, detail=f"Stock insuffisant pour confirmer : {name}")
         taken.append((pid, qty))
 
 
@@ -498,20 +600,19 @@ async def set_order_status(order_id: str, body: StatusIn, admin: dict = Depends(
         raise HTTPException(status_code=404, detail="Commande introuvable")
     if current["status"] == body.status:
         return with_refs(current)
-    if body.status == "annulee":
-        await _restock(current, +1)
-    elif current["status"] == "annulee":
-        await _restock(current, -1)
+    had, want = _holds_stock(current), body.status in STOCK_HOLDING_STATUSES
+    move = -1 if want and not had else (+1 if had and not want else 0)
+    if move:
+        await _restock(current, move)
     entry = {"status": body.status, "at": now_iso(), "by": admin.get("email") or "admin"}
     o = await db.orders.find_one_and_update(
         {"id": order_id, "status": current["status"]},
-        {"$set": {"status": body.status}, "$push": {"history": entry}},
+        {"$set": {"status": body.status, "stock_taken": want}, "$push": {"history": entry},
+         **({"$unset": {"client_action": ""}} if current.get("client_action") == "annulee" else {})},
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not o:  # changed concurrently: undo our stock move
-        if body.status == "annulee":
-            await _restock(current, -1)
-        elif current["status"] == "annulee":
-            await _restock(current, +1)
+        if move:
+            await _restock(current, -move)
         raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
     if body.notify and o.get("email") and notify.email_enabled():
         sent = await run_notifications(notify.notify_client_status, o, body.status)

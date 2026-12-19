@@ -50,7 +50,7 @@ export default function ProductForm({ product, cats, onClose, onSaved }) {
     <div className="modal" data-testid="product-form-modal">
       <form className="modal-box" onSubmit={save}>
         <div className="modal-head">
-          <h3>{product.id ? "Modifier le produit" : "Nouveau produit"}</h3>
+          <h3>{product.id ? "Modifier le produit" : product.duplicateOf ? "Dupliquer le produit" : "Nouveau produit"}</h3>
           <button type="button" onClick={onClose} data-testid="product-form-close"><X size={20} /></button>
         </div>
         <div style={{ padding: 22 }}>

@@ -14,6 +14,16 @@
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
         <link href="https://fonts.googleapis.com/css2?family=Inter:wght@600&display=swap" rel="stylesheet" />
         <title>WMARKET</title>
+        <script>
+            // Replays the last saved site theme before React loads (see src/lib/themes.js).
+            try {
+                var t = JSON.parse(localStorage.getItem("wm-theme") || "null"), h = document.documentElement;
+                if (t && t.vars) {
+                    for (var k in t.vars) h.style.setProperty(k, t.vars[k]);
+                    h.setAttribute("data-style", t.style); h.setAttribute("data-mode", t.mode); h.style.colorScheme = t.mode;
+                }
+            } catch (e) {}
+        </script>
     </head>
     <body>
         <noscript>Activez JavaScript pour utiliser ce site.</noscript>

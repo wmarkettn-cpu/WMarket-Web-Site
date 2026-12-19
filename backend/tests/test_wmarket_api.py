@@ -161,8 +161,8 @@ class TestOrders:
         assert o["number"].startswith("WM-") and len(o["number"]) == 9
         assert o["subtotal"] == 200.0 and o["delivery_fee"] == 8.0 and o["total"] == 208.0
         assert o["status"] == "en_attente" and o["payment"] == "cash_on_delivery"
-        after = requests.get(f"{API}/products/{test_product['id']}").json()["stock"]
-        assert after == before - 2
+        stock = lambda: requests.get(f"{API}/products/{test_product['id']}").json()["stock"]
+        assert stock() == before  # stock is only taken on confirmation
         mine = requests.get(f"{API}/orders/me", headers=hdr("member")).json()
         assert o["id"] in [x["id"] for x in mine]
         other = requests.get(f"{API}/orders/me", headers=hdr("member2")).json()
@@ -172,10 +172,13 @@ class TestOrders:
         assert o["id"] in [x["id"] for x in all_o]
         p = requests.patch(f"{API}/admin/orders/{o['id']}/status", headers=hdr("admin"), json={"status": "confirmee"})
         assert p.status_code == 200 and p.json()["status"] == "confirmee"
+        assert stock() == before - 2
+        assert requests.patch(f"{API}/admin/orders/{o['id']}/status", headers=hdr("admin"), json={"status": "expediee", "notify": False}).status_code == 200
+        assert stock() == before - 2  # not taken twice
         assert requests.patch(f"{API}/admin/orders/{o['id']}/status", headers=hdr("admin"), json={"status": "bad"}).status_code == 400
         assert requests.patch(f"{API}/admin/orders/nope/status", headers=hdr("admin"), json={"status": "livree"}).status_code == 404
         mine = requests.get(f"{API}/orders/me", headers=hdr("member")).json()
-        assert [x for x in mine if x["id"] == o["id"]][0]["status"] == "confirmee"
+        assert [x for x in mine if x["id"] == o["id"]][0]["status"] == "expediee"
 
     def test_free_delivery_and_server_price(self, test_product):
         # client cannot send price; 3 x 100 = 300 => free delivery
@@ -192,7 +195,7 @@ class TestOrders:
         assert r.status_code == 400
 
     def test_duplicate_lines_oversell(self, test_product):
-        # stock is now 0 after previous orders (5 - 2 - 3); create fresh 2-stock product and send two lines of qty 2
+        # create fresh 2-stock product and send two lines of qty 2
         r = requests.post(f"{API}/admin/products", headers=hdr("admin"), json={"name": "TEST_Oversell", "category": "sport", "price": 10, "stock": 2})
         pid = r.json()["id"]
         try:
@@ -227,14 +230,49 @@ class TestOrders:
             assert n.status_code == 200 and n.json()["admin_note"] == "Rappeler"
             mine = [x for x in requests.get(f"{API}/orders/me", headers=hdr("member")).json() if x["id"] == o["id"]][0]
             assert "admin_note" not in mine
-            # cancel puts stock back, re-activate takes it again, history is kept
-            assert stock() == 1
-            c = requests.patch(f"{API}/admin/orders/{o['id']}/status", headers=hdr("admin"), json={"status": "annulee", "notify": False})
-            assert c.status_code == 200 and stock() == 3
-            a = requests.patch(f"{API}/admin/orders/{o['id']}/status", headers=hdr("admin"), json={"status": "en_attente", "notify": False})
-            assert a.status_code == 200 and stock() == 1
-            assert [h["status"] for h in a.json()["history"]] == ["en_attente", "annulee", "en_attente"]
+            # pending holds no stock; confirm takes it, cancel puts it back, history is kept
+            st = lambda s: requests.patch(f"{API}/admin/orders/{o['id']}/status", headers=hdr("admin"), json={"status": s, "notify": False})
+            assert stock() == 3
+            assert st("confirmee").status_code == 200 and stock() == 1
+            assert st("annulee").status_code == 200 and stock() == 3
+            a = st("en_attente")
+            assert a.status_code == 200 and stock() == 3
+            assert [h["status"] for h in a.json()["history"]] == ["en_attente", "confirmee", "annulee", "en_attente"]
+            assert st("confirmee").status_code == 200 and stock() == 1
             assert requests.patch(f"{API}/admin/orders/{o['id']}/note", headers=hdr("member"), json={"note": "x"}).status_code == 403
+        finally:
+            requests.delete(f"{API}/admin/products/{pid}", headers=hdr("admin"))
+
+    def test_client_edit_and_cancel_pending_order(self):
+        r = requests.post(f"{API}/admin/products", headers=hdr("admin"), json={"name": "TEST_Client_Edit", "category": "sport", "price": 10, "stock": 3})
+        pid = r.json()["id"]
+        stock = lambda: requests.get(f"{API}/products/{pid}").json()["stock"]
+        cust = {"full_name": "TEST Edit", "phone": "20000000", "city": "Tunis", "address": "Rue test"}
+        try:
+            o = requests.post(f"{API}/orders", headers=hdr("member"), json={"items": [{"product_id": pid, "qty": 1}], "customer": cust}).json()
+            # edit while pending: quantity and address, totals recomputed at server price
+            e = requests.put(f"{API}/orders/{o['id']}", headers=hdr("member"), json={
+                "items": [{"product_id": pid, "qty": 3, "price": 1}], "customer": {**cust, "address": "Rue modifiée"}})
+            assert e.status_code == 200, e.text
+            e = e.json()
+            assert e["items"][0]["qty"] == 3 and e["subtotal"] == 30.0 and e["total"] == 38.0
+            assert e["customer"]["address"] == "Rue modifiée" and e["status"] == "en_attente"
+            assert "notifications" not in e and "admin_note" not in e and stock() == 3
+            # over stock, other client, empty order are refused
+            assert requests.put(f"{API}/orders/{o['id']}", headers=hdr("member"), json={"items": [{"product_id": pid, "qty": 4}], "customer": cust}).status_code == 400
+            assert requests.put(f"{API}/orders/{o['id']}", headers=hdr("member2"), json={"items": [{"product_id": pid, "qty": 1}], "customer": cust}).status_code == 404
+            assert requests.post(f"{API}/orders/{o['id']}/cancel", headers=hdr("member2")).status_code == 404
+            assert requests.put(f"{API}/orders/{o['id']}", headers=hdr("member"), json={"items": [], "customer": cust}).status_code == 422
+            # cancel while pending
+            c = requests.post(f"{API}/orders/{o['id']}/cancel", headers=hdr("member"))
+            assert c.status_code == 200 and c.json()["status"] == "annulee" and stock() == 3
+            assert requests.post(f"{API}/orders/{o['id']}/cancel", headers=hdr("member")).status_code == 409
+            # once confirmed by the shop, the client can no longer change it
+            o2 = requests.post(f"{API}/orders", headers=hdr("member"), json={"items": [{"product_id": pid, "qty": 1}], "customer": cust}).json()
+            assert requests.patch(f"{API}/admin/orders/{o2['id']}/status", headers=hdr("admin"), json={"status": "confirmee", "notify": False}).status_code == 200
+            assert requests.put(f"{API}/orders/{o2['id']}", headers=hdr("member"), json={"items": [{"product_id": pid, "qty": 2}], "customer": cust}).status_code == 409
+            assert requests.post(f"{API}/orders/{o2['id']}/cancel", headers=hdr("member")).status_code == 409
+            assert stock() == 2
         finally:
             requests.delete(f"{API}/admin/products/{pid}", headers=hdr("admin"))
 
@@ -270,3 +308,43 @@ class TestUsers:
         r = requests.get(f"{API}/admin/stats", headers=hdr("admin"))
         assert r.status_code == 200
         assert {"products", "orders", "pending", "revenue"} <= set(r.json())
+
+
+# ---- Site settings ----
+class TestSiteSettings:
+
+    def test_public_settings(self):
+        r = requests.get(f"{API}/settings")
+        assert r.status_code == 200
+        d = r.json()
+        assert d["theme"] in d["themes"] and {"urbain", "elegance"} <= set(d["themes"])
+
+    def test_member_cannot_change(self):
+        r = requests.put(f"{API}/admin/settings", headers=hdr("member"), json={"theme": "elegance"})
+        assert r.status_code == 403
+
+    def test_unknown_theme_rejected(self):
+        r = requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": "nope"})
+        assert r.status_code == 400
+
+    def test_admin_switch_and_restore(self):
+        before = requests.get(f"{API}/settings").json()["theme"]
+        try:
+            r = requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": "elegance"})
+            assert r.status_code == 200 and r.json()["theme"] == "elegance"
+            assert requests.get(f"{API}/settings").json()["theme"] == "elegance"
+        finally:
+            requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": before})
+
+    def test_custom_theme(self):
+        before = requests.get(f"{API}/settings").json()
+        custom = {"bg": "#faf7f2", "accent": "#8a5a2b", "text": "#1d1a16", "style": "raffine"}
+        try:
+            r = requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": "custom", "custom": custom})
+            assert r.status_code == 200 and r.json()["theme"] == "custom" and r.json()["custom"] == custom
+            bad = requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": "custom", "custom": {**custom, "bg": "red"}})
+            assert bad.status_code == 422
+            bad = requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": "custom", "custom": {**custom, "style": "x"}})
+            assert bad.status_code == 400
+        finally:
+            requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": before["theme"], "custom": before["custom"]})

@@ -260,7 +260,7 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
             "options": [o.strip() for o in re.split(r"[,;/|]", raw.get("options", "")) if o.strip()],
             "featured": norm(raw.get("featured", "")) in _TRUE,
             "condition": "occasion" if cond.startswith("occasion") or cond == "used" else "neuf",
-            "gender": parse_gender(raw.get("gender", "")),
+            "gender": parse_gender(raw.get("gender", "")) if category in ("chaussures", "mode") else "",
         }
         out.append({"line": r + 1, "product": product, "errors": errors, "warnings": warnings})
         if len(out) >= MAX_ROWS:

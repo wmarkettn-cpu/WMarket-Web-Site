@@ -189,3 +189,38 @@ def notify_client_status(order: dict, status: str) -> dict:
         _wrap(f"Commande {label.lower()}", f"Bonjour {html.escape(order['customer']['full_name'])},<br>{html.escape(msg)}", order,
               f'<p><a href="{site_url()}/compte" style="color:#111">Suivre mes commandes</a></p>'),
         text)
+
+
+CLIENT_ACTIONS = {"modifiee": "modifiée", "annulee": "annulée"}
+
+
+def notify_client_change(order: dict, action: str) -> list[dict]:
+    """The client changed or cancelled a pending order: alert the shop, confirm to the client."""
+    c = order["customer"]
+    word = CLIENT_ACTIONS.get(action, action)
+    icon = "✏️" if action == "modifiee" else "❌"
+    alert_text = (f"{icon} Commande {order['number']} {word} par le client\n{c['full_name']} · {c['phone']}\n"
+                  + (f"{c['address']}, {c['city']}\n{_items_text(order)}\nTotal : {_fmt(order['total'])}"
+                     + (f"\nNote : {c['note']}" if c.get("note") else "") if action == "modifiee" else "")
+                  + f"\n{site_url()}/admin")
+    results = []
+    if whatsapp_enabled():
+        results.append(send_whatsapp_admin(alert_text))
+    if email_enabled():
+        for to in admin_emails():
+            results.append(send_email(
+                to, f"Commande {order['number']} {word} par le client",
+                _wrap(f"Commande {word} par le client", f"Client : {html.escape(order.get('email', ''))}", order,
+                      f'<p><a href="{site_url()}/admin" style="color:#111">Ouvrir l\'administration</a></p>'),
+                alert_text))
+        if order.get("email"):
+            if action == "annulee":
+                results.append(notify_client_status(order, "annulee"))
+            else:
+                results.append(send_email(
+                    order["email"], f"Commande {order['number']} modifiée",
+                    _wrap("Commande modifiée", f"Bonjour {html.escape(c['full_name'])},<br>Ta commande a bien été modifiée. "
+                          "Nous t'appelons très vite pour la confirmer.", order,
+                          f'<p><a href="{site_url()}/compte" style="color:#111">Suivre mes commandes</a></p>'),
+                    f"Bonjour {c['full_name']},\n\nTa commande {order['number']} a bien été modifiée.\n{_items_text(order)}\nTotal : {_fmt(order['total'])}\n\nWMARKET"))
+    return results

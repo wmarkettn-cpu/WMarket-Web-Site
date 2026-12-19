@@ -10,7 +10,8 @@ const errMsg = (e) => e?.response?.data?.detail || "Action impossible";
 
 export function useOrderActions(api, onUpdated) {
   return useCallback(async (o, status, notifyClient = true) => {
-    if (status === "annulee" && !window.confirm(`Annuler la commande ${o.number} ? Le stock sera remis en vente.`)) return null;
+    const holdsStock = o.stock_taken ?? o.status !== "annulee";
+    if (status === "annulee" && !window.confirm(`Annuler la commande ${o.number} ?${holdsStock ? " Le stock sera remis en vente." : ""}`)) return null;
     try {
       const updated = await api("patch", `/admin/orders/${o.id}/status`, { status, notify: notifyClient });
       const fresh = (updated.notifications || []).slice((o.notifications || []).length);
@@ -103,7 +104,7 @@ export default function AdminOrders({ compact = false }) {
   const bulk = async (status) => {
     const targets = selectedOrders.filter((o) => o.status !== status);
     if (!targets.length) return;
-    if (!window.confirm(`Passer ${targets.length} commande(s) en « ${STATUS_LABELS[status]} » ?${status === "annulee" ? " Le stock sera remis en vente." : ""}`)) return;
+    if (!window.confirm(`Passer ${targets.length} commande(s) en « ${STATUS_LABELS[status]} » ?${status === "annulee" ? " Le stock des commandes confirmées sera remis en vente." : ""}`)) return;
     let ok = 0;
     for (const o of targets) {
       try { onUpdated(await api("patch", `/admin/orders/${o.id}/status`, { status, notify: notifyClient })); ok++; }
@@ -195,6 +196,7 @@ export default function AdminOrders({ compact = false }) {
                 <span className="mono y" style={{ fontWeight: 700 }}>{o.number}</span>
                 <span className={`status ${o.status}`}>{STATUS_LABELS[o.status]}</span>
                 <span className="meta" title={new Date(o.created_at).toLocaleString("fr-TN")}>{timeAgo(o.created_at)}</span>
+                {o.client_action && <span className="tag-note">{o.client_action === "annulee" ? "Annulée par le client" : "Modifiée par le client"}</span>}
                 {o.customer.note && <span className="tag-note" title={o.customer.note}>Note client</span>}
                 {o.admin_note && <span className="tag-note admin" title={o.admin_note}>Note interne</span>}
               </div>

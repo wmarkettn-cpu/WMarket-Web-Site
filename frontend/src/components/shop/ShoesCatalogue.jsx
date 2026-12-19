@@ -3,6 +3,7 @@ import axios from "axios";
 import { Ruler, Tag, Users } from "lucide-react";
 import { API, GENDERS } from "@/lib/api";
 import ProductCard from "@/components/shop/ProductCard";
+import { groupProducts } from "@/lib/variants";
 
 const CONDITIONS = [["", "Tous"], ["neuf", "Jamais porté"], ["occasion", "Occasion"]];
 const uniq = (arr) => [...new Set(arr)];
@@ -18,10 +19,13 @@ export default function ShoesCatalogue() {
 
   const sizes = useMemo(() => uniq(all.flatMap((p) => p.options || [])).sort((a, b) => parseFloat(a) - parseFloat(b)), [all]);
   const brands = useMemo(() => uniq(all.map((p) => p.brand.trim())).sort(), [all]);
-  const shown = all.filter((p) =>
+  const groups = useMemo(() => groupProducts(all), [all]);
+  // Condition, gender and brand are the same for every size of a model; a size filter keeps
+  // the models that still have that size in stock.
+  const shown = groups.filter(({ variants: [p], variants }) =>
     (!condition || (condition === "occasion" ? p.condition === "occasion" : p.condition !== "occasion")) &&
     (!gender || p.gender === gender) &&
-    (!size || p.options?.includes(size)) &&
+    (!size || variants.some((v) => v.stock > 0 && v.options?.includes(size))) &&
     (!brand || p.brand.trim().toLowerCase() === brand.toLowerCase()));
 
   return (
@@ -57,7 +61,7 @@ export default function ShoesCatalogue() {
         </div>
         {shown.length === 0 && <div className="empty" data-testid="shoes-empty">Aucune paire ne correspond.</div>}
         <div className="grid-products" data-testid="shoes-grid">
-          {shown.map((p, i) => <ProductCard key={p.id} product={p} index={i} />)}
+          {shown.map((g, i) => <ProductCard key={g.key} product={g.variants[0]} variants={g.variants} size={size} index={i} />)}
         </div>
       </div>
     </section>

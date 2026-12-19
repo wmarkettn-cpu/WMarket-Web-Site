@@ -7,6 +7,7 @@ import { API } from "@/lib/api";
 import Marquee from "@/components/shop/Marquee";
 import ProductCard from "@/components/shop/ProductCard";
 import ShoesCatalogue from "@/components/shop/ShoesCatalogue";
+import { groupProducts } from "@/lib/variants";
 
 const HERO_IMG = "/logo-512.png";
 const CAT_DESC = {
@@ -28,8 +29,8 @@ const CAT_IMG = {
   beaute: { src: "/cat-beaute.webp", pos: "center 40%" },
   sport: { src: "/cat-sport.webp", pos: "center 70%" },
 };
-const WIDE_SHADE = "linear-gradient(90deg, rgba(10,10,10,.95) 0%, rgba(10,10,10,.7) 45%, rgba(10,10,10,.15) 100%)";
-const CARD_SHADE = "linear-gradient(180deg, rgba(10,10,10,.92) 0%, rgba(10,10,10,.72) 55%, rgba(10,10,10,.4) 100%)";
+const WIDE_SHADE = "linear-gradient(90deg, rgba(var(--noir-rgb),.95) 0%, rgba(var(--noir-rgb),.7) 45%, rgba(var(--noir-rgb),.15) 100%)";
+const CARD_SHADE = "linear-gradient(180deg, rgba(var(--noir-rgb),.92) 0%, rgba(var(--noir-rgb),.72) 55%, rgba(var(--noir-rgb),.4) 100%)";
 const catBg = (slug) => {
   const img = CAT_IMG[slug];
   if (!img) return undefined;
@@ -180,7 +181,7 @@ const pick = (slug) => {
       </div>
       {products && products.length === 0 && <div className="empty" data-testid="catalogue-empty">Aucun produit trouvé.</div>}
       <div className="grid-products" data-testid="product-grid">
-        {products?.map((p, i) => <ProductCard key={p.id} product={p} index={i} />)}
+        {products && groupProducts(products).map((g, i) => <ProductCard key={g.key} product={g.variants[0]} variants={g.variants} index={i} />)}
       </div>
     </div>
   </section>

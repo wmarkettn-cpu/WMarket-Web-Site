@@ -1,15 +1,19 @@
-import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { toast } from "sonner";
 import { Plus, Minus, ShoppingCart, Truck, Banknote, ShieldCheck, ChevronLeft } from "lucide-react";
 import { API, imgUrl, tnd, deliveryFor, GENDER_LABELS } from "@/lib/api";
 import { useCart } from "@/context/CartContext";
 import { Stamp } from "@/components/shop/ProductCard";
+import { groupKey, sizesOf } from "@/lib/variants";
 
 export default function ProductPage() {
   const { id } = useParams();
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
   const [p, setP] = useState(null);
+  const [variants, setVariants] = useState([]);
   const [error, setError] = useState(false);
   const [img, setImg] = useState(0);
   const [option, setOption] = useState("");
@@ -18,9 +22,27 @@ export default function ProductPage() {
 
   useEffect(() => {
     setP(null); setImg(0); setQty(1);
-    axios.get(`${API}/products/${id}`).then((r) => { setP(r.data); setOption(r.data.options?.[0] || ""); }).catch(() => setError(true));
+    axios.get(`${API}/products/${id}`).then((r) => {
+      const prod = r.data;
+      setP(prod); setVariants([prod]);
+      const wanted = params.get("taille");
+      setOption(prod.options?.includes(wanted) ? wanted : prod.options?.[0] || "");
+      // The same model in other sizes (separate products, each with its own stock)
+      axios.get(`${API}/products`, { params: { category: prod.category, brand: prod.brand || undefined, q: prod.name.trim(), limit: 50 } })
+        .then((s) => {
+          const same = s.data.filter((v) => groupKey(v) === groupKey(prod));
+          setVariants(same.some((v) => v.id === prod.id) ? same : [prod, ...same]);
+        })
+        .catch(() => {});
+    }).catch(() => setError(true));
     window.scrollTo(0, 0);
-  }, [id]);
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const sizes = useMemo(() => sizesOf(variants), [variants]);
+  const pickSize = (s) => {
+    if (s.product.id === id) setOption(s.size);
+    else navigate(`/produit/${s.product.id}?taille=${encodeURIComponent(s.size)}`, { replace: true });
+  };
 
   if (error) return <div className="wrap empty" data-testid="product-not-found">Produit introuvable. <Link to="/" className="y">Retour</Link></div>;
   if (!p) return <div className="wrap empty">Chargement…</div>;
@@ -52,13 +74,15 @@ export default function ProductPage() {
             <span className="big-price" data-testid="product-price">{tnd(p.price)}</span>
             {p.old_price && <span className="old">{tnd(p.old_price)}</span>}
           </div>
-          <p className="text-[#c9c9c7] leading-relaxed mb-6 whitespace-pre-line" data-testid="product-description">{p.description}</p>
-          {p.options?.length > 0 && (
+          <p className="text-[color:var(--texte-2)] leading-relaxed mb-6 whitespace-pre-line" data-testid="product-description">{p.description}</p>
+          {sizes.length > 0 && (
             <>
-              <div className="filter-label">Option</div>
+              <div className="filter-label">{p.category === "chaussures" ? "Pointure" : "Option"}</div>
               <div className="size-row mb-5">
-                {p.options.map((o) => (
-                  <button key={o} className={`size-pill ${o === option ? "active" : ""}`} onClick={() => setOption(o)} data-testid={`product-option-${o}`}>{o}</button>
+                {sizes.map((s) => (
+                  <button key={s.size} className={`size-pill ${s.size === option && s.product.id === id ? "active" : ""} ${s.available ? "" : "sold-out"}`}
+                    onClick={() => pickSize(s)} disabled={!s.available} title={s.available ? undefined : "Taille épuisée"}
+                    aria-label={s.available ? s.size : `${s.size} (épuisée)`} data-testid={`product-option-${s.size}`}>{s.size}</button>
                 ))}
               </div>
             </>

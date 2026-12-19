@@ -37,7 +37,7 @@ export default function Checkout() {
         <CheckCircle2 size={44} className="y mx-auto mb-4" />
         <span className="eyebrow">Commande reçue</span>
         <h1 className="section-title" style={{ marginTop: 12 }}>Merci {done.customer.full_name.split(" ")[0]} !</h1>
-        <p className="text-[#c9c9c7]">Ta commande <b className="y mono" data-testid="order-success-number">{done.number}</b> d'un total de <b>{tnd(done.total)}</b> est en attente de confirmation. Nous t'appelons au {done.customer.phone}.</p>
+        <p className="text-[color:var(--texte-2)]">Ta commande <b className="y mono" data-testid="order-success-number">{done.number}</b> d'un total de <b>{tnd(done.total)}</b> est en attente de confirmation. Nous t'appelons au {done.customer.phone}.</p>
         <div className="flex gap-3 justify-center mt-8 flex-wrap">
           <Link to="/compte" className="btn btn-primary" data-testid="order-success-orders-link">Mes commandes</Link>
           <Link to="/" className="btn btn-ghost">Continuer mes achats</Link>

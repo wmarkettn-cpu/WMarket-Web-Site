@@ -6,8 +6,9 @@ import { useMe } from "@/hooks/useMe";
 import AdminProducts from "@/pages/admin/AdminProducts";
 import AdminOrders from "@/pages/admin/AdminOrders";
 import AdminUsers from "@/pages/admin/AdminUsers";
+import SiteSettings from "@/pages/admin/SiteSettings";
 
-const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits"], ["orders", "Commandes"], ["users", "Utilisateurs"]];
+const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits"], ["orders", "Commandes"], ["users", "Utilisateurs"], ["settings", "Paramètres du site"]];
 
 const Stats = () => {
   const api = useAuthedApi();
@@ -42,6 +43,7 @@ const Panel = () => {
       {tab === "products" && <AdminProducts />}
       {tab === "orders" && <AdminOrders />}
       {tab === "users" && <AdminUsers />}
+      {tab === "settings" && <SiteSettings />}
     </div>
   );
 };

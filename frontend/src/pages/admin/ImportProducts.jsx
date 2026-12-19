@@ -70,7 +70,7 @@ export default function ImportProducts({ cats, onClose, onSaved }) {
         <div style={{ padding: 22 }}>
           <p className="meta mb-4">
             Fichier .xlsx ou .csv. La première ligne contient les titres des colonnes : <b>Nom</b> et <b>Prix</b> obligatoires ;
-            Marque, Catégorie, Ancien prix, Stock, Description, Images (liens, séparés par des virgules), Options/Tailles, État facultatifs.
+            Marque, Catégorie, Ancien prix, Stock, Description, Images (liens, séparés par des virgules), Options/Tailles, État, Genre (homme, femme ou enfant — chaussures et mode) facultatifs.
             Depuis Google Drive : Fichier → Télécharger → Microsoft Excel (.xlsx).{" "}
             <a href="/modele-import-produits.xlsx" download className="y underline" data-testid="import-products-template">Télécharger le modèle Excel</a>
           </p>

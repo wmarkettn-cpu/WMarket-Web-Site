@@ -35,7 +35,7 @@ export default function CartDrawer() {
               </div>
               <div className="text-right">
                 <div className="mono y" style={{ fontWeight: 700 }}>{tnd(i.price * i.qty)}</div>
-                <button className="mt-3 text-[#777] hover:text-white" onClick={() => remove(i.id, i.option)} data-testid={`cart-item-remove-${i.id}`}><Trash2 size={15} /></button>
+                <button className="mt-3 text-[color:var(--texte-3)] hover:text-[color:var(--blanc)]" onClick={() => remove(i.id, i.option)} data-testid={`cart-item-remove-${i.id}`}><Trash2 size={15} /></button>
               </div>
             </div>
           ))}

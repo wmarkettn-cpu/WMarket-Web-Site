@@ -1,27 +1,22 @@
+import { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { ClerkProvider } from "@clerk/react";
-import { dark } from "@clerk/ui/themes";
-
-const appearance = {
-  theme: dark,
-  variables: {
-    colorPrimary: "#FFD300",
-    colorPrimaryForeground: "#0a0a0a",
-    colorBackground: "#151515",
-    colorForeground: "#f2f2f0",
-    colorInput: "#0a0a0a",
-    colorInputForeground: "#f2f2f0",
-    colorBorder: "#2b2b2b",
-    borderRadius: "2px",
-  },
-  captcha: { theme: "dark" },
-};
+import { dark as darkTheme } from "@clerk/ui/themes";
+import { useTheme } from "@/context/ThemeContext";
+import { clerkVariables } from "@/lib/themes";
 
 // Public key from the Clerk dashboard (API keys). Baked in at build time.
 const PUBLISHABLE_KEY = process.env.REACT_APP_CLERK_PUBLISHABLE_KEY;
 
 export default function ClerkAuthProvider({ children }) {
   const navigate = useNavigate();
+  const { resolved } = useTheme();
+  const dark = resolved.colors.dark;
+  const appearance = useMemo(() => ({
+    theme: dark ? darkTheme : undefined,
+    variables: clerkVariables(resolved),
+    captcha: { theme: dark ? "dark" : "light" },
+  }), [resolved, dark]);
 
   if (!PUBLISHABLE_KEY) {
     return <p style={{ padding: 24 }}>Configuration manquante : REACT_APP_CLERK_PUBLISHABLE_KEY.</p>;

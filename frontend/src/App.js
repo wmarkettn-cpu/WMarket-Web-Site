@@ -5,6 +5,7 @@ import { Show, SignIn, SignUp } from "@clerk/react";
 import { Toaster } from "sonner";
 import ClerkAuthProvider from "@/components/auth/ClerkAuthProvider";
 import { CartProvider } from "@/context/CartContext";
+import { ThemeProvider, useTheme } from "@/context/ThemeContext";
 import Header from "@/components/shop/Header";
 import Footer from "@/components/shop/Footer";
 import CartDrawer from "@/components/shop/CartDrawer";
@@ -13,6 +14,14 @@ import ProductPage from "@/pages/ProductPage";
 import Checkout from "@/pages/Checkout";
 import Account from "@/pages/Account";
 import Admin from "@/pages/Admin";
+
+const ThemedToaster = () => {
+  const { resolved } = useTheme();
+  return (
+    <Toaster theme={resolved.colors.dark ? "dark" : "light"} position="bottom-center"
+      toastOptions={{ style: { background: "var(--noir-2)", border: "1px solid var(--ligne)", color: "var(--blanc)", fontFamily: "var(--mono)" } }} />
+  );
+};
 
 const Protected = ({ children }) => (
   <>
@@ -36,6 +45,7 @@ const AuthPage = ({ children }) => {
 function App() {
   return (
     <BrowserRouter>
+      <ThemeProvider>
       <ClerkAuthProvider>
         <CartProvider>
           <Header />
@@ -52,9 +62,10 @@ function App() {
           </main>
           <Footer />
           <CartDrawer />
-          <Toaster theme="dark" position="bottom-center" toastOptions={{ style: { background: "#151515", border: "1px solid #2b2b2b", color: "#f2f2f0", fontFamily: "var(--mono)" } }} />
+          <ThemedToaster />
         </CartProvider>
       </ClerkAuthProvider>
+      </ThemeProvider>
     </BrowserRouter>
   );
 }
