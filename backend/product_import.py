@@ -28,6 +28,18 @@ def norm(s) -> str:
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+def parse_gender(s) -> str:
+    """'Homme' / 'H' / 'men' -> 'homme', 'Femme' / 'F' -> 'femme', 'Enfant' / 'kids' -> 'enfant', else ''."""
+    g = norm(s)
+    if g in ("h", "m") or g.startswith(("homme", "men", "masc")):
+        return "homme"
+    if g in ("f", "w") or g.startswith(("femme", "women", "fem", "dame")):
+        return "femme"
+    if g in ("e", "k") or g.startswith(("enfant", "kid", "junior", "bebe", "fille", "garcon")):
+        return "enfant"
+    return ""
+
+
 # field -> accepted header names (normalized)
 HEADERS: Dict[str, List[str]] = {
     "name": ["nom", "nomproduit", "nomduproduit", "produit", "designation", "libelle", "article", "name",
@@ -45,6 +57,7 @@ HEADERS: Dict[str, List[str]] = {
                 "couleur", "couleurs", "variantes", "variants"],
     "featured": ["enavant", "miseenavant", "featured", "vedette", "top"],
     "condition": ["etat", "condition"],
+    "gender": ["genre", "gender", "sexe", "pour", "public"],
 }
 _HEADER_LOOKUP = {alias: field for field, aliases in HEADERS.items() for alias in aliases}
 
@@ -247,6 +260,7 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
             "options": [o.strip() for o in re.split(r"[,;/|]", raw.get("options", "")) if o.strip()],
             "featured": norm(raw.get("featured", "")) in _TRUE,
             "condition": "occasion" if cond.startswith("occasion") or cond == "used" else "neuf",
+            "gender": parse_gender(raw.get("gender", "")),
         }
         out.append({"line": r + 1, "product": product, "errors": errors, "warnings": warnings})
         if len(out) >= MAX_ROWS:

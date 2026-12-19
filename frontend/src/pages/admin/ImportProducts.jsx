@@ -5,7 +5,7 @@ import { useAuthedApi, imgUrl, tnd } from "@/lib/api";
 
 const COLUMN_LABELS = {
   name: "Nom", brand: "Marque", category: "Catégorie", price: "Prix", old_price: "Ancien prix", stock: "Stock",
-  description: "Description", images: "Images", options: "Options", featured: "En avant", condition: "État",
+  description: "Description", images: "Images", options: "Options", featured: "En avant", condition: "État", gender: "Genre",
 };
 
 export default function ImportProducts({ cats, onClose, onSaved }) {

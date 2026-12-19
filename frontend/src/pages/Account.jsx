@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useUser } from "@clerk/react";
-import { useAuthedApi, tnd, STATUS_LABELS } from "@/lib/api";
+import { useAuthedApi, tnd, imgUrl, STATUS_LABELS } from "@/lib/api";
 
 export default function Account() {
   const api = useAuthedApi();
@@ -25,7 +25,13 @@ export default function Account() {
               <span className={`status ${o.status}`} data-testid={`account-order-status-${o.number}`}>{STATUS_LABELS[o.status]}</span>
             </div>
             {o.items.map((i, k) => (
-              <div key={k} className="line"><span>{i.name}{i.option && ` · ${i.option}`} × {i.qty}</span><span>{tnd(i.price * i.qty)}</span></div>
+              <div key={k} className="line items-center gap-3">
+                <span className="flex items-center gap-3 min-w-0">
+                  {i.image && <Link to={`/produit/${i.product_id}`}><img src={imgUrl(i.image)} alt="" className="w-11 h-11 object-cover rounded-sm bg-white shrink-0" /></Link>}
+                  <span>{i.name}{i.option && ` · ${i.option}`} × {i.qty}</span>
+                </span>
+                <span className="whitespace-nowrap">{tnd(i.price * i.qty)}</span>
+              </div>
             ))}
             <div className="line"><span>Livraison</span><span>{tnd(o.delivery_fee)}</span></div>
             <div className="line total"><span>Total · à payer à la livraison</span><b>{tnd(o.total)}</b></div>

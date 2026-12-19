@@ -28,11 +28,12 @@ load_dotenv(ROOT_DIR / '.env.development.local', override=True)
 try:
     from backend.clerk_auth import clerk_router, require_user
     from backend.storage import get_object, APP_NAME
-    from backend import product_import
+    from backend import product_import, notify
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
     from storage import get_object, APP_NAME
     import product_import
+    import notify
 
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=10000, connectTimeoutMS=10000, appname="wmarket-api")
@@ -52,12 +53,15 @@ INDEXES: dict[str, list[IndexModel]] = {
     "products": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("category", ASCENDING)], name="category"),
+        IndexModel([("category", ASCENDING), ("gender", ASCENDING)], name="category_gender"),
         IndexModel([("created_at", DESCENDING)], name="created_desc"),
     ],
     "orders": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created"),
         IndexModel([("created_at", DESCENDING)], name="created_desc"),
+        IndexModel([("number", ASCENDING)], name="number"),
+        IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
     ],
     "users": [IndexModel([("user_id", ASCENDING)], name="user_id", unique=True)],
     "files": [IndexModel([("storage_path", ASCENDING)], name="storage_path")],
@@ -160,6 +164,7 @@ class ProductIn(BaseModel):
     options: List[str] = []
     featured: bool = False
     condition: str = Field(default="neuf", pattern="^(neuf|occasion)$")
+    gender: str = Field(default="", pattern="^(|homme|femme|enfant)$")
 
 
 class Product(ProductIn):
@@ -188,6 +193,34 @@ class OrderIn(BaseModel):
 
 class StatusIn(BaseModel):
     status: str
+    notify: bool = True
+
+
+class AdminNoteIn(BaseModel):
+    note: str = Field(default="", max_length=2000)
+
+
+def product_ref(product_id: str) -> str:
+    """Short, stable, human-readable product reference derived from the product's unique id."""
+    return "P-" + (product_id or "").replace("-", "")[:8].upper()
+
+
+def with_refs(order: dict) -> dict:
+    # Orders placed before refs existed: derive them from product_id
+    for i in order.get("items", []):
+        i.setdefault("ref", product_ref(i.get("product_id", "")))
+    return order
+
+
+async def run_notifications(fn, *args) -> list:
+    """Send notifications without ever failing the request (bounded wait, serverless-safe)."""
+    try:
+        res = await asyncio.wait_for(run_in_threadpool(fn, *args), timeout=25)
+    except Exception as exc:
+        logger.error("notifications failed: %s", exc)
+        return [{"channel": "system", "to": "", "ok": False, "error": str(exc)[:200] or "timeout", "at": now_iso()}]
+    res = res if isinstance(res, list) else [res]
+    return [{**r, "at": now_iso()} for r in res]
 
 
 class RoleIn(BaseModel):
@@ -216,7 +249,8 @@ async def categories():
 @api_router.get("/products", response_model=List[Product])
 async def list_products(category: Optional[str] = None, q: Optional[str] = None, sort: str = "new",
                         featured: Optional[bool] = None, condition: Optional[str] = None,
-                        size: Optional[str] = None, brand: Optional[str] = None, limit: int = Query(100, ge=1, le=200)):
+                        size: Optional[str] = None, brand: Optional[str] = None,
+                        gender: Optional[str] = None, limit: int = Query(100, ge=1, le=200)):
     query: dict = dict(ACTIVE)
     if category:
         query["category"] = category
@@ -226,6 +260,8 @@ async def list_products(category: Optional[str] = None, q: Optional[str] = None,
         query["condition"] = "occasion" if condition == "occasion" else {"$ne": "occasion"}
     if size:
         query["options"] = size
+    if gender:
+        query["gender"] = gender
     if brand:
         query["brand"] = {"$regex": f"^{re.escape(brand.strip())}$", "$options": "i"}
     if q:
@@ -281,7 +317,7 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
         if not p:
             raise HTTPException(status_code=400, detail="Produit introuvable")
         totals[p["id"]] = (totals.get(p["id"], (0, p["name"]))[0] + it.qty, p["name"])
-        items.append({"product_id": p["id"], "name": p["name"], "brand": p.get("brand", ""), "price": p["price"],
+        items.append({"product_id": p["id"], "ref": product_ref(p["id"]), "name": p["name"], "brand": p.get("brand", ""), "price": p["price"],
                       "qty": it.qty, "option": it.option, "image": (p.get("images") or [""])[0]})
         subtotal += p["price"] * it.qty
     taken = []
@@ -293,19 +329,34 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
             raise HTTPException(status_code=400, detail=f"Stock insuffisant pour {name}")
         taken.append((pid, qty))
     delivery = delivery_for(subtotal)
+    number = f"WM-{random.randint(100000, 999999)}"
+    for _ in range(10):
+        if not await db.orders.find_one({"number": number}, {"_id": 1}):
+            break
+        number = f"WM-{random.randint(100000, 999999)}"
+    created = now_iso()
     order = {
-        "id": str(uuid.uuid4()), "number": f"WM-{random.randint(100000, 999999)}", "user_id": member["user_id"],
+        "id": str(uuid.uuid4()), "number": number, "user_id": member["user_id"],
         "email": member.get("email", ""), "items": items, "customer": body.customer.model_dump(),
         "subtotal": round(subtotal, 3), "delivery_fee": delivery, "total": round(subtotal + delivery, 3),
-        "payment": "cash_on_delivery", "status": "en_attente", "created_at": now_iso(),
+        "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
+        "history": [{"status": "en_attente", "at": created, "by": "client"}],
+        "admin_note": "", "notifications": [],
     }
     await db.orders.insert_one(dict(order))
+    sent = await run_notifications(notify.notify_new_order, order)
+    if sent:
+        await db.orders.update_one({"id": order["id"]}, {"$push": {"notifications": {"$each": sent}}})
+    order.pop("admin_note", None)
+    order.pop("notifications", None)
     return order
 
 
 @api_router.get("/orders/me")
 async def my_orders(member: dict = Depends(current_member)):
-    return await db.orders.find({"user_id": member["user_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    orders = await db.orders.find({"user_id": member["user_id"]}, {"_id": 0, "admin_note": 0, "notifications": 0}) \
+        .sort("created_at", -1).to_list(200)
+    return [with_refs(o) for o in orders]
 
 # ---------- Admin ----------
 @api_router.post("/admin/products", response_model=Product)
@@ -391,21 +442,106 @@ async def upload(file: UploadFile = File(...), admin: dict = Depends(admin_only)
     return {"url": f"/api/files/{path}"}
 
 
+ORDER_SORTS = {"new": [("created_at", -1)], "old": [("created_at", 1)],
+               "total_desc": [("total", -1)], "total_asc": [("total", 1)]}
+
+
 @api_router.get("/admin/orders")
-async def admin_orders(status: Optional[str] = None, _: dict = Depends(admin_only)):
-    query = {"status": status} if status else {}
-    return await db.orders.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
+async def admin_orders(status: Optional[str] = None, q: Optional[str] = None, sort: str = "new",
+                       date_from: Optional[str] = None, date_to: Optional[str] = None,
+                       _: dict = Depends(admin_only)):
+    query: dict = {"status": status} if status else {}
+    if q and q.strip():
+        rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+        query["$or"] = [{"number": rx}, {"email": rx}, {"customer.full_name": rx}, {"customer.phone": rx},
+                        {"customer.city": rx}, {"items.name": rx}, {"items.ref": rx}, {"items.brand": rx}]
+    if date_from or date_to:
+        query["created_at"] = {**({"$gte": date_from} if date_from else {}),
+                               **({"$lte": date_to + "T23:59:59.999999+00:00"} if date_to else {})}
+    orders = await db.orders.find(query, {"_id": 0}).sort(ORDER_SORTS.get(sort, ORDER_SORTS["new"])).to_list(500)
+    return [with_refs(o) for o in orders]
+
+
+@api_router.get("/admin/orders/summary")
+async def admin_orders_summary(_: dict = Depends(admin_only)):
+    counts = {d["_id"]: d["n"] async for d in db.orders.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
+    return {"counts": {s: counts.get(s, 0) for s in ORDER_STATUSES}, "total": sum(counts.values()),
+            "notifications": notify.config()}
+
+
+async def _restock(order: dict, sign: int) -> None:
+    """sign=+1 puts stock back (cancel); sign=-1 takes it again (un-cancel), atomically with rollback."""
+    totals: dict = {}
+    for i in order["items"]:
+        totals[i["product_id"]] = totals.get(i["product_id"], 0) + i["qty"]
+    if sign > 0:
+        for pid, qty in totals.items():
+            await db.products.update_one({"id": pid}, {"$inc": {"stock": qty}})
+        return
+    taken = []
+    for pid, qty in totals.items():
+        res = await db.products.update_one({"id": pid, "stock": {"$gte": qty}}, {"$inc": {"stock": -qty}})
+        if res.matched_count == 0:
+            for tpid, tqty in taken:
+                await db.products.update_one({"id": tpid}, {"$inc": {"stock": tqty}})
+            name = next((i["name"] for i in order["items"] if i["product_id"] == pid), pid)
+            raise HTTPException(status_code=400, detail=f"Stock insuffisant pour réactiver : {name}")
+        taken.append((pid, qty))
 
 
 @api_router.patch("/admin/orders/{order_id}/status")
-async def set_order_status(order_id: str, body: StatusIn, _: dict = Depends(admin_only)):
+async def set_order_status(order_id: str, body: StatusIn, admin: dict = Depends(admin_only)):
     if body.status not in ORDER_STATUSES:
         raise HTTPException(status_code=400, detail="Statut invalide")
-    o = await db.orders.find_one_and_update({"id": order_id}, {"$set": {"status": body.status}},
+    current = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not current:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    if current["status"] == body.status:
+        return with_refs(current)
+    if body.status == "annulee":
+        await _restock(current, +1)
+    elif current["status"] == "annulee":
+        await _restock(current, -1)
+    entry = {"status": body.status, "at": now_iso(), "by": admin.get("email") or "admin"}
+    o = await db.orders.find_one_and_update(
+        {"id": order_id, "status": current["status"]},
+        {"$set": {"status": body.status}, "$push": {"history": entry}},
+        projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not o:  # changed concurrently: undo our stock move
+        if body.status == "annulee":
+            await _restock(current, -1)
+        elif current["status"] == "annulee":
+            await _restock(current, +1)
+        raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
+    if body.notify and o.get("email") and notify.email_enabled():
+        sent = await run_notifications(notify.notify_client_status, o, body.status)
+        o = await db.orders.find_one_and_update({"id": order_id}, {"$push": {"notifications": {"$each": sent}}},
+                                                projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    return with_refs(o)
+
+
+@api_router.patch("/admin/orders/{order_id}/note")
+async def set_order_note(order_id: str, body: AdminNoteIn, _: dict = Depends(admin_only)):
+    o = await db.orders.find_one_and_update({"id": order_id}, {"$set": {"admin_note": body.note}},
                                             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not o:
         raise HTTPException(status_code=404, detail="Commande introuvable")
-    return o
+    return with_refs(o)
+
+
+@api_router.post("/admin/orders/{order_id}/notify")
+async def resend_order_notification(order_id: str, _: dict = Depends(admin_only)):
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    if not notify.email_enabled():
+        raise HTTPException(status_code=400, detail="E-mail non configuré (SMTP_HOST, SMTP_USER, SMTP_PASSWORD)")
+    if not o.get("email"):
+        raise HTTPException(status_code=400, detail="Le client n'a pas d'adresse e-mail")
+    sent = await run_notifications(notify.notify_client_status, o, o["status"])
+    o = await db.orders.find_one_and_update({"id": order_id}, {"$push": {"notifications": {"$each": sent}}},
+                                            projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    return with_refs(o)
 
 
 @api_router.get("/admin/stats")
@@ -482,10 +618,33 @@ async def seed_shoes():
     docs = [{"id": str(uuid.uuid4()), "name": n, "brand": b, "category": "chaussures", "price": float(pr),
              "old_price": float(old) if old else None, "images": [_img(img)], "condition": cond,
              "description": f"{b} {n}. {'Paire jamais portée, vérifiée avant envoi.' if cond == 'neuf' else 'Occasion en bon état, contrôlée une à une.'} Livraison partout en Tunisie, paiement à la livraison.",
-             "stock": 3, "options": sizes, "featured": False,
+             "stock": 3, "options": sizes, "featured": False, "gender": guess_gender(n),
              "created_at": datetime.fromtimestamp(1790100000 + i * 60, timezone.utc).isoformat()}
             for i, (n, b, pr, old, img, sizes, cond) in enumerate(SHOES)]
     await db.products.insert_many(docs)
+
+
+GENDER_CATEGORIES = ("chaussures", "mode")
+_GENDER_WORDS = [
+    ("enfant", re.compile(r"\b(enfants?|kids?|junior|b[ée]b[ée]|filles?|gar[çc]ons?)\b", re.I)),
+    ("femme", re.compile(r"\b(femmes?|women|woman|wmns|dames?)\b", re.I)),
+    ("homme", re.compile(r"\b(hommes?|men|man)\b", re.I)),
+]
+
+
+def guess_gender(name: str) -> str:
+    return next((g for g, rx in _GENDER_WORDS if rx.search(name or "")), "")
+
+
+async def migrate_product_gender() -> int:
+    """Adds the `gender` field to products that predate it (guessed from the name for
+    shoes/fashion, '' otherwise). Only touches documents without the field: safe to rerun."""
+    n = 0
+    async for p in db.products.find({"gender": {"$exists": False}}, {"_id": 0, "id": 1, "name": 1, "category": 1}):
+        g = guess_gender(p.get("name", "")) if p.get("category") in GENDER_CATEGORIES else ""
+        await db.products.update_one({"id": p["id"]}, {"$set": {"gender": g}})
+        n += 1
+    return n
 
 
 async def seed_products():
@@ -498,6 +657,7 @@ async def seed_products():
                      "old_price": float(old) if old else None, "images": [U.format(img)],
                      "description": f"{name} signé {brand}. Produit neuf, garanti et livré partout en Tunisie. Paiement à la livraison.",
                      "stock": 15, "options": opts, "featured": feat,
+                     "gender": guess_gender(name) if cat in GENDER_CATEGORIES else "",
                      "created_at": datetime.fromtimestamp(1790000000 + i * 60, timezone.utc).isoformat()})
     await db.products.insert_many(docs)
 
@@ -525,6 +685,8 @@ async def startup():
         for old, new in RETIRED_ROLES.items():
             await db.users.update_many({"role": old}, {"$set": {"role": new}})
         await seed_products()
+        if migrated := await migrate_product_gender():
+            logger.info("Added the gender field to %d products", migrated)
     except Exception as exc:
         logger.error("Startup database tasks skipped (database unreachable?): %s", exc)
 

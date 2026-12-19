@@ -22,6 +22,11 @@ export const GOUVERNORATS = [
   "Médenine", "Tataouine", "Gafsa", "Tozeur", "Kébili",
 ];
 
+export const GENDERS = [["homme", "Homme"], ["femme", "Femme"], ["enfant", "Enfant"]];
+export const GENDER_LABELS = Object.fromEntries(GENDERS);
+export const GENDER_CATEGORIES = ["chaussures", "mode"];
+export const DEFAULT_DESCRIPTION = "Produit authentique, jamais porté\nLivraison dans tous les gouvernorats de la Tunisie et paiement à la livraison";
+
 export const DELIVERY_FEE = 8;
 export const FREE_DELIVERY_FROM = 500;
 export const deliveryFor = (subtotal) => (subtotal === 0 || subtotal >= FREE_DELIVERY_FROM ? 0 : DELIVERY_FEE);

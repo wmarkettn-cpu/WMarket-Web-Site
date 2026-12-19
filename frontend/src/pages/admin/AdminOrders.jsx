@@ -1,56 +1,228 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { useAuthedApi, tnd, STATUS_LABELS } from "@/lib/api";
+import { Search, RefreshCw, Download, Printer, Mail, MessageCircle, Phone, Bell, BellOff, Check } from "lucide-react";
+import { useAuthedApi, tnd, imgUrl, STATUS_LABELS } from "@/lib/api";
+import OrderDetail from "@/pages/admin/OrderDetail";
+import { NEXT_STEP, NEXT_LABEL, itemRef, waLink, timeAgo, exportCsv, printSlips } from "@/pages/admin/orderUtils";
+
+const REFRESH_MS = 60000;
+const errMsg = (e) => e?.response?.data?.detail || "Action impossible";
+
+export function useOrderActions(api, onUpdated) {
+  return useCallback(async (o, status, notifyClient = true) => {
+    if (status === "annulee" && !window.confirm(`Annuler la commande ${o.number} ? Le stock sera remis en vente.`)) return null;
+    try {
+      const updated = await api("patch", `/admin/orders/${o.id}/status`, { status, notify: notifyClient });
+      const fresh = (updated.notifications || []).slice((o.notifications || []).length);
+      const mailed = fresh.some((n) => n.channel === "email" && n.ok);
+      if (fresh.some((n) => !n.ok)) toast.error(`E-mail au client non envoyé : ${fresh.find((n) => !n.ok).error}`);
+      toast.success(`Commande ${o.number} : ${STATUS_LABELS[status]}${mailed ? " · client prévenu par e-mail" : ""}`);
+      onUpdated(updated);
+      return updated;
+    } catch (e) {
+      toast.error(errMsg(e));
+      return null;
+    }
+  }, [api, onUpdated]);
+}
+
+const Thumbs = ({ items }) => (
+  <div className="order-thumbs">
+    {items.slice(0, 4).map((i, k) => (
+      <div key={k} className="order-thumb" title={`${i.name}${i.option ? ` · ${i.option}` : ""} × ${i.qty} — réf. ${itemRef(i)}`}>
+        <img src={imgUrl(i.image)} alt={i.name} loading="lazy" />
+        {i.qty > 1 && <span>×{i.qty}</span>}
+      </div>
+    ))}
+    {items.length > 4 && <div className="order-thumb more">+{items.length - 4}</div>}
+  </div>
+);
 
 export default function AdminOrders({ compact = false }) {
   const api = useAuthedApi();
-  const [orders, setOrders] = useState([]);
+  const [orders, setOrders] = useState(null);
+  const [summary, setSummary] = useState(null);
   const [filter, setFilter] = useState("");
+  const [q, setQ] = useState("");
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState("new");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [notifyClient, setNotifyClient] = useState(true);
+  const [selected, setSelected] = useState(new Set());
+  const [openId, setOpenId] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const known = useRef(null);
 
-  const load = useCallback(() => api("get", "/admin/orders", null, { params: { status: filter || undefined } }).then(setOrders), [api, filter]);
+  useEffect(() => { const t = setTimeout(() => setQuery(q), 300); return () => clearTimeout(t); }, [q]);
+
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const [list, sum] = await Promise.all([
+        api("get", "/admin/orders", null, { params: { status: filter || undefined, q: query || undefined, sort, date_from: dateFrom || undefined, date_to: dateTo || undefined } }),
+        // Optional: the list must still show if the summary endpoint fails (e.g. older backend)
+        api("get", "/admin/orders/summary").catch(() => null),
+      ]);
+      setOrders(list);
+      setSummary(sum);
+      if (!sum) return;
+      // Alert on orders that arrived since the last refresh
+      if (known.current !== null && sum.counts.en_attente > known.current) {
+        const n = sum.counts.en_attente - known.current;
+        toast.info(`${n} nouvelle${n > 1 ? "s" : ""} commande${n > 1 ? "s" : ""} en attente`);
+      }
+      known.current = sum.counts.en_attente;
+    } catch (e) {
+      if (!silent) toast.error(errMsg(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [api, filter, query, sort, dateFrom, dateTo]);
+
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const t = setInterval(() => { if (document.visibilityState === "visible") load(true); }, REFRESH_MS);
+    return () => clearInterval(t);
+  }, [load]);
+  useEffect(() => { setSelected(new Set()); }, [filter, query, sort, dateFrom, dateTo]);
 
-  const change = async (o, status) => {
-    await api("patch", `/admin/orders/${o.id}/status`, { status });
-    toast.success(`Commande ${o.number} : ${STATUS_LABELS[status]}`);
-    load();
+  const onUpdated = useCallback((u) => {
+    // The order stays visible (even if it no longer matches the filter) until the next refresh
+    setOrders((list) => (list || []).map((o) => (o.id === u.id ? u : o)));
+    api("get", "/admin/orders/summary").then((s) => { known.current = s.counts.en_attente; setSummary(s); }).catch(() => {});
+  }, [api]);
+  const changeStatus = useOrderActions(api, onUpdated);
+
+  const shown = useMemo(() => (compact ? (orders || []).slice(0, 5) : orders || []), [orders, compact]);
+  const open = shown.find((o) => o.id === openId) || (orders || []).find((o) => o.id === openId);
+  const selectedOrders = shown.filter((o) => selected.has(o.id));
+  const toggle = (id) => setSelected((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const allSelected = shown.length > 0 && selectedOrders.length === shown.length;
+
+  const bulk = async (status) => {
+    const targets = selectedOrders.filter((o) => o.status !== status);
+    if (!targets.length) return;
+    if (!window.confirm(`Passer ${targets.length} commande(s) en « ${STATUS_LABELS[status]} » ?${status === "annulee" ? " Le stock sera remis en vente." : ""}`)) return;
+    let ok = 0;
+    for (const o of targets) {
+      try { onUpdated(await api("patch", `/admin/orders/${o.id}/status`, { status, notify: notifyClient })); ok++; }
+      catch (e) { toast.error(`${o.number} : ${errMsg(e)}`); }
+    }
+    toast.success(`${ok} commande(s) : ${STATUS_LABELS[status]}`);
+    setSelected(new Set());
   };
 
-  const shown = compact ? orders.slice(0, 5) : orders;
+  const pageTotal = shown.filter((o) => o.status !== "annulee").reduce((s, o) => s + o.total, 0);
+  const notif = summary?.notifications;
+
   return (
     <div data-testid="admin-orders">
-      {compact ? <h3 className="display mb-4" style={{ fontSize: 22 }}>Dernières commandes</h3> : (
-        <div className="pills mb-4">
-          {["", ...Object.keys(STATUS_LABELS)].map((s) => (
-            <button key={s} className={`pill ${filter === s ? "active" : ""}`} onClick={() => setFilter(s)} data-testid={`admin-orders-filter-${s || "all"}`}>{s ? STATUS_LABELS[s] : "Toutes"}</button>
-          ))}
+      {compact ? (
+        <div className="flex justify-between items-center mb-4">
+          <h3 className="display" style={{ fontSize: 22 }}>Dernières commandes</h3>
+          {summary?.counts.en_attente > 0 && <span className="status en_attente">{summary.counts.en_attente} en attente</span>}
         </div>
-      )}
-      {shown.length === 0 && <div className="empty">Aucune commande.</div>}
-      <div className="grid gap-3">
-        {shown.map((o) => (
-          <div className="panel" key={o.id} style={{ padding: 18 }} data-testid={`admin-order-${o.number}`}>
-            <div className="flex justify-between flex-wrap gap-3">
-              <div>
-                <div className="mono y" style={{ fontWeight: 700 }}>{o.number} <span className={`status ${o.status} ml-2`}>{STATUS_LABELS[o.status]}</span></div>
-                <div className="meta mt-1">{new Date(o.created_at).toLocaleString("fr-TN")} · {o.email}</div>
-                <div className="text-sm mt-2">{o.customer.full_name} · <b>{o.customer.phone}</b></div>
-                <div className="meta">{o.customer.address}, {o.customer.city}</div>
-                {o.customer.note && <div className="meta mt-1">Note : {o.customer.note}</div>}
+      ) : (
+        <>
+          <div className="orders-toolbar">
+            <div className="search orders-search">
+              <Search size={15} />
+              <input placeholder="N°, client, téléphone, ville, produit, réf…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="admin-orders-search" />
+            </div>
+            <select className="input orders-select" value={sort} onChange={(e) => setSort(e.target.value)} data-testid="admin-orders-sort">
+              <option value="new">Plus récentes</option>
+              <option value="old">Plus anciennes</option>
+              <option value="total_desc">Montant ↓</option>
+              <option value="total_asc">Montant ↑</option>
+            </select>
+            <input type="date" className="input orders-select" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} title="Du" aria-label="Du" />
+            <input type="date" className="input orders-select" value={dateTo} onChange={(e) => setDateTo(e.target.value)} title="Au" aria-label="Au" />
+            <button className="icon-btn" onClick={() => load()} title="Actualiser" data-testid="admin-orders-refresh"><RefreshCw size={15} className={loading ? "spin" : ""} /></button>
+            <button className="icon-btn" onClick={() => exportCsv(shown)} title="Exporter en CSV (Excel)" disabled={!shown.length}><Download size={15} /></button>
+          </div>
+
+          <div className="pills mb-3">
+            {["", ...Object.keys(STATUS_LABELS)].map((s) => (
+              <button key={s} className={`pill ${filter === s ? "active" : ""}`} onClick={() => setFilter(s)} data-testid={`admin-orders-filter-${s || "all"}`}>
+                {s ? STATUS_LABELS[s] : "Toutes"}
+                {summary && <span className="pill-count">{s ? summary.counts[s] : summary.total}</span>}
+              </button>
+            ))}
+          </div>
+
+          <div className="orders-bar">
+            <label className="check">
+              <input type="checkbox" checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(shown.map((o) => o.id)))} />
+              {selectedOrders.length ? `${selectedOrders.length} sélectionnée(s)` : `${shown.length} commande(s) · ${tnd(pageTotal)}`}
+            </label>
+            {selectedOrders.length > 0 && (
+              <div className="flex gap-2 flex-wrap">
+                <button className="btn btn-ghost btn-sm" onClick={() => bulk("confirmee")}>Confirmer</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => bulk("expediee")}>Expédier</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => bulk("livree")}>Livrer</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => { if (!printSlips(selectedOrders)) toast.error("Autorise les fenêtres pop-up pour imprimer"); }}><Printer size={13} /> Bons de livraison</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => exportCsv(selectedOrders)}><Download size={13} /> CSV</button>
               </div>
-              <div className="text-right">
-                <div className="display y" style={{ fontSize: 24 }}>{tnd(o.total)}</div>
-                <select className="input mt-2" style={{ width: 170, padding: "8px 10px", fontSize: 13 }} value={o.status} onChange={(e) => change(o, e.target.value)} data-testid={`admin-order-status-select-${o.number}`}>
+            )}
+            <div className="notif-state">
+              <label className="check" title="Envoyer un e-mail au client à chaque changement de statut">
+                <input type="checkbox" checked={notifyClient} onChange={(e) => setNotifyClient(e.target.checked)} data-testid="admin-orders-notify-toggle" />
+                {notifyClient ? <Bell size={13} /> : <BellOff size={13} />} Prévenir le client
+              </label>
+              {notif && (
+                <span className="meta" title={notif.email ? `Alertes envoyées à ${notif.admin_emails.join(", ")}` : "Configure SMTP_HOST, SMTP_USER, SMTP_PASSWORD"}>
+                  <Mail size={12} className={notif.email ? "ok" : "off"} /> e-mail {notif.email ? "actif" : "inactif"} ·{" "}
+                  <MessageCircle size={12} className={notif.whatsapp_admin ? "ok" : "off"} /> alerte WhatsApp {notif.whatsapp_admin ? "active" : "inactive"}
+                </span>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {orders === null && <div className="empty">Chargement…</div>}
+      {orders && shown.length === 0 && <div className="empty">Aucune commande{filter ? ` « ${STATUS_LABELS[filter]} »` : ""}{query ? ` pour « ${query} »` : ""}.</div>}
+
+      <div className="grid gap-2">
+        {shown.map((o) => (
+          <div className={`panel order-row ${selected.has(o.id) ? "selected" : ""} ${o.status}`} key={o.id} data-testid={`admin-order-${o.number}`} onClick={() => setOpenId(o.id)}>
+            {!compact && (
+              <input type="checkbox" className="order-check" checked={selected.has(o.id)} onClick={(e) => e.stopPropagation()} onChange={() => toggle(o.id)} aria-label={`Sélectionner ${o.number}`} />
+            )}
+            <div className="order-main">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="mono y" style={{ fontWeight: 700 }}>{o.number}</span>
+                <span className={`status ${o.status}`}>{STATUS_LABELS[o.status]}</span>
+                <span className="meta" title={new Date(o.created_at).toLocaleString("fr-TN")}>{timeAgo(o.created_at)}</span>
+                {o.customer.note && <span className="tag-note" title={o.customer.note}>Note client</span>}
+                {o.admin_note && <span className="tag-note admin" title={o.admin_note}>Note interne</span>}
+              </div>
+              <div className="text-sm mt-1"><b>{o.customer.full_name}</b> · <span className="mono">{o.customer.phone}</span> · <span className="meta">{o.customer.city}</span></div>
+            </div>
+            <Thumbs items={o.items} />
+            <div className="order-side" onClick={(e) => e.stopPropagation()}>
+              <div className="display y" style={{ fontSize: 22 }}>{tnd(o.total)}</div>
+              <div className="flex gap-2 items-center justify-end mt-2">
+                <a className="icon-btn sm" href={`tel:${o.customer.phone}`} title="Appeler"><Phone size={14} /></a>
+                <a className="icon-btn sm wa" href={waLink(o)} target="_blank" rel="noreferrer" title="Écrire sur WhatsApp"><MessageCircle size={14} /></a>
+                {NEXT_STEP[o.status] && (
+                  <button className="btn btn-primary btn-sm" onClick={() => changeStatus(o, NEXT_STEP[o.status], notifyClient)} data-testid={`admin-order-next-${o.number}`}>
+                    <Check size={13} /> {NEXT_LABEL[o.status]}
+                  </button>
+                )}
+              </div>
+              {!compact && (
+                <select className="input mt-2 orders-select" value={o.status} onChange={(e) => changeStatus(o, e.target.value, notifyClient)} data-testid={`admin-order-status-select-${o.number}`}>
                   {Object.entries(STATUS_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
                 </select>
-              </div>
-            </div>
-            <div className="mt-3 border-t border-[var(--ligne)] pt-2">
-              {o.items.map((i, k) => <div key={k} className="line"><span>{i.name}{i.option && ` · ${i.option}`} × {i.qty}</span><span>{tnd(i.price * i.qty)}</span></div>)}
+              )}
             </div>
           </div>
         ))}
       </div>
+
+      {open && <OrderDetail order={open} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus} />}
     </div>
   );
 }

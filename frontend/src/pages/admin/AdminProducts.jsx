@@ -5,6 +5,7 @@ import { Plus, Pencil, Trash2, FileSpreadsheet } from "lucide-react";
 import { API, useAuthedApi, imgUrl, tnd } from "@/lib/api";
 import ProductForm from "@/pages/admin/ProductForm";
 import ImportProducts from "@/pages/admin/ImportProducts";
+import { productRef } from "@/pages/admin/orderUtils";
 
 export default function AdminProducts() {
   const api = useAuthedApi();
@@ -39,7 +40,7 @@ export default function AdminProducts() {
             {list.map((p) => (
               <tr key={p.id} data-testid={`admin-product-row-${p.id}`}>
                 <td><img src={imgUrl(p.images?.[0])} alt="" className="w-12 h-12 object-cover rounded-sm bg-white" /></td>
-                <td><div className="brand">{p.brand}</div>{p.name}</td>
+                <td><div className="brand">{p.brand}</div>{p.name}<div className="meta mt-1" title="Référence unique, visible dans les commandes">{productRef(p.id)}</div></td>
                 <td className="meta">{cats.find((c) => c.slug === p.category)?.name}</td>
                 <td className="mono">{tnd(p.price)}</td>
                 <td className="mono">{p.stock}</td>

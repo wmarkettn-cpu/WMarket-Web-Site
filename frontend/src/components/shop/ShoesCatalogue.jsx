@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import { Ruler, Tag } from "lucide-react";
-import { API } from "@/lib/api";
+import { Ruler, Tag, Users } from "lucide-react";
+import { API, GENDERS } from "@/lib/api";
 import ProductCard from "@/components/shop/ProductCard";
 
 const CONDITIONS = [["", "Tous"], ["neuf", "Jamais porté"], ["occasion", "Occasion"]];
@@ -12,6 +12,7 @@ export default function ShoesCatalogue() {
   const [condition, setCondition] = useState("");
   const [size, setSize] = useState("");
   const [brand, setBrand] = useState("");
+  const [gender, setGender] = useState("");
 
   useEffect(() => { axios.get(`${API}/products`, { params: { category: "chaussures", limit: 200 } }).then((r) => setAll(r.data)); }, []);
 
@@ -19,6 +20,7 @@ export default function ShoesCatalogue() {
   const brands = useMemo(() => uniq(all.map((p) => p.brand.trim())).sort(), [all]);
   const shown = all.filter((p) =>
     (!condition || (condition === "occasion" ? p.condition === "occasion" : p.condition !== "occasion")) &&
+    (!gender || p.gender === gender) &&
     (!size || p.options?.includes(size)) &&
     (!brand || p.brand.trim().toLowerCase() === brand.toLowerCase()));
 
@@ -32,7 +34,14 @@ export default function ShoesCatalogue() {
             <button key={k} className={`pill ${condition === k ? "active" : ""}`} onClick={() => setCondition(k)} data-testid={`shoes-condition-${k || "all"}`}>{l}</button>
           ))}
         </div>
-        <div className="filter-label mt-6"><Ruler size={12} /> Pointure</div>
+        <div className="filter-label mt-6"><Users size={12} /> Genre</div>
+        <div className="pills">
+          <button className={`pill pill-sm ${!gender ? "active" : ""}`} onClick={() => setGender("")} data-testid="shoes-gender-all">Tous</button>
+          {GENDERS.map(([k, l]) => (
+            <button key={k} className={`pill pill-sm ${gender === k ? "active" : ""}`} onClick={() => setGender(k)} data-testid={`shoes-gender-${k}`}>{l}</button>
+          ))}
+        </div>
+        <div className="filter-label"><Ruler size={12} /> Pointure</div>
         <div className="pills">
           <button className={`pill pill-sm ${!size ? "active" : ""}`} onClick={() => setSize("")} data-testid="shoes-size-all">Tous</button>
           {sizes.map((s) => (

@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import axios from "axios";
 import { toast } from "sonner";
 import { Plus, Minus, ShoppingCart, Truck, Banknote, ShieldCheck, ChevronLeft } from "lucide-react";
-import { API, imgUrl, tnd, deliveryFor } from "@/lib/api";
+import { API, imgUrl, tnd, deliveryFor, GENDER_LABELS } from "@/lib/api";
 import { useCart } from "@/context/CartContext";
 import { Stamp } from "@/components/shop/ProductCard";
 
@@ -46,13 +46,13 @@ export default function ProductPage() {
           )}
         </div>
         <div>
-          <div className="brand">{p.brand}</div>
+          <div className="brand">{p.brand}{GENDER_LABELS[p.gender] && <> · {GENDER_LABELS[p.gender]}</>}</div>
           <h1 data-testid="product-name">{p.name}</h1>
           <div className="mb-6">
             <span className="big-price" data-testid="product-price">{tnd(p.price)}</span>
             {p.old_price && <span className="old">{tnd(p.old_price)}</span>}
           </div>
-          <p className="text-[#c9c9c7] leading-relaxed mb-6" data-testid="product-description">{p.description}</p>
+          <p className="text-[#c9c9c7] leading-relaxed mb-6 whitespace-pre-line" data-testid="product-description">{p.description}</p>
           {p.options?.length > 0 && (
             <>
               <div className="filter-label">Option</div>

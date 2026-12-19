@@ -204,6 +204,40 @@ class TestOrders:
         finally:
             requests.delete(f"{API}/admin/products/{pid}", headers=hdr("admin"))
 
+    def test_admin_order_management(self):
+        r = requests.post(f"{API}/admin/products", headers=hdr("admin"), json={"name": "TEST_Gestion", "category": "sport", "price": 10, "stock": 3})
+        pid = r.json()["id"]
+        stock = lambda: requests.get(f"{API}/products/{pid}").json()["stock"]
+        try:
+            o = requests.post(f"{API}/orders", headers=hdr("member"), json={
+                "items": [{"product_id": pid, "qty": 2}],
+                "customer": {"full_name": "TEST Gestion", "phone": "20000000", "city": "Tunis", "address": "Rue test"}}).json()
+            # unique product reference stored on each line; internal fields hidden from the client
+            assert o["items"][0]["ref"] == "P-" + pid.replace("-", "")[:8].upper()
+            assert "admin_note" not in o and "notifications" not in o
+            assert o["history"][0]["status"] == "en_attente"
+            # search by number and by product reference
+            for q in (o["number"], o["items"][0]["ref"]):
+                found = requests.get(f"{API}/admin/orders", headers=hdr("admin"), params={"q": q}).json()
+                assert o["id"] in [x["id"] for x in found]
+            s = requests.get(f"{API}/admin/orders/summary", headers=hdr("admin")).json()
+            assert set(s["counts"]) == {"en_attente", "confirmee", "expediee", "livree", "annulee"} and "notifications" in s
+            # internal note
+            n = requests.patch(f"{API}/admin/orders/{o['id']}/note", headers=hdr("admin"), json={"note": "Rappeler"})
+            assert n.status_code == 200 and n.json()["admin_note"] == "Rappeler"
+            mine = [x for x in requests.get(f"{API}/orders/me", headers=hdr("member")).json() if x["id"] == o["id"]][0]
+            assert "admin_note" not in mine
+            # cancel puts stock back, re-activate takes it again, history is kept
+            assert stock() == 1
+            c = requests.patch(f"{API}/admin/orders/{o['id']}/status", headers=hdr("admin"), json={"status": "annulee", "notify": False})
+            assert c.status_code == 200 and stock() == 3
+            a = requests.patch(f"{API}/admin/orders/{o['id']}/status", headers=hdr("admin"), json={"status": "en_attente", "notify": False})
+            assert a.status_code == 200 and stock() == 1
+            assert [h["status"] for h in a.json()["history"]] == ["en_attente", "annulee", "en_attente"]
+            assert requests.patch(f"{API}/admin/orders/{o['id']}/note", headers=hdr("member"), json={"note": "x"}).status_code == 403
+        finally:
+            requests.delete(f"{API}/admin/products/{pid}", headers=hdr("admin"))
+
     def test_invalid_customer(self, test_product):
         r = requests.post(f"{API}/orders", headers=hdr("member"), json={
             "items": [{"product_id": test_product["id"], "qty": 1}],
