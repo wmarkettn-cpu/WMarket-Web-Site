@@ -309,7 +309,7 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
           <h4 className="od-title">Historique</h4>
           <ol className="timeline">
             {[...history].reverse().map((h, k) => (
-              <li key={k}><span className={`status ${h.status}`}>{STATUS_LABELS[h.status]}</span> <span className="meta">{fmtDate(h.at)} · {h.by === "client" ? "commande passée par le client" : h.by}</span></li>
+              <li key={k}><span className={`status ${h.status}`}>{STATUS_LABELS[h.status]}</span> <span className="meta">{fmtDate(h.at)} · {h.by === "client" ? "commande passée par le client" : h.action === "creee_admin" ? `commande saisie par ${h.by} (client sans compte)` : h.by}</span></li>
             ))}
           </ol>
 

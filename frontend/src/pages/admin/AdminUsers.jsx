@@ -18,6 +18,7 @@ function auditText(e) {
   if (e.action === "order.delete") return [d.number, d.reason, d.forced && "forcée"].filter(Boolean).join(" · ");
   if (e.action === "user.note") return d.length ? `${d.length} caractères` : "Note effacée";
   if (e.action === "order.status") return `${d.number || ""} · ${STATUS_LABELS[d.from] || d.from} → ${STATUS_LABELS[d.to] || d.to}`;
+  if (e.action === "order.create") return [d.number, d.customer, STATUS_LABELS[d.status]].filter(Boolean).join(" · ");
   if (e.action.startsWith("order.")) return d.number || "";
   if (e.action === "product.status") return [d.label, PRODUCT_STATUS_LABELS[d.status] || d.status].filter(Boolean).join(" · ");
   if (d.label) return d.label;

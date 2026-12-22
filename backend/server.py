@@ -464,6 +464,16 @@ class OrderIn(BaseModel):
     loyalty_tier: Optional[str] = Field(default=None, max_length=40)  # points converted into a discount
 
 
+class AdminOrderIn(BaseModel):
+    """An order the shop enters for a client who has no account (phone, WhatsApp, shop counter...)."""
+    items: List[OrderItemIn] = Field(min_length=1, max_length=50)
+    customer: CustomerIn
+    email: str = Field(default="", max_length=200, pattern=r"^(|[^@\s]+@[^@\s]+\.[^@\s]+)$")  # optional
+    confirm: bool = False  # created directly as « confirmée » (stock taken now)
+    notify: bool = True  # e-mail the client (when an e-mail is given)
+    admin_note: str = Field(default="", max_length=2000)
+
+
 class StatusIn(BaseModel):
     status: str
     notify: bool = True
@@ -880,6 +890,15 @@ async def sync_loyalty(order: dict, by: str = "system", cause: str = "") -> None
         logger.error("loyalty sync failed for order %s: %s", order.get("number"), exc)
 
 
+async def new_order_number() -> str:
+    number = f"WM-{random.randint(100000, 999999)}"
+    for _ in range(10):
+        if not await db.orders.find_one({"number": number}, {"_id": 1}):
+            break
+        number = f"WM-{random.randint(100000, 999999)}"
+    return number
+
+
 @api_router.post("/orders")
 async def create_order(body: OrderIn, member: dict = Depends(current_member)):
     items, subtotal = await priced_items(body.items)
@@ -890,11 +909,7 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
         settings = await loyalty.load_settings(db)
         redeem, min_balance = loyalty.redemption(settings["tiers"], body.loyalty_tier, subtotal), settings["min_balance"]
     totals = order_totals(subtotal, redeem)
-    number = f"WM-{random.randint(100000, 999999)}"
-    for _ in range(10):
-        if not await db.orders.find_one({"number": number}, {"_id": 1}):
-            break
-        number = f"WM-{random.randint(100000, 999999)}"
+    number = await new_order_number()
     created = now_iso()
     order = {
         "id": str(uuid.uuid4()), "number": number, "user_id": member["user_id"],
@@ -1436,6 +1451,43 @@ async def set_order_status(order_id: str, body: StatusIn, admin: dict = Depends(
         o = await db.orders.find_one_and_update({"id": order_id}, {"$push": {"notifications": {"$each": sent}}},
                                                 projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     return with_refs(o)
+
+
+@api_router.post("/admin/orders", status_code=201)
+async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(admin_only)):
+    """An order entered by the shop for a client who has no account (phone, WhatsApp, shop counter).
+
+    It belongs to no user: no client space, no loyalty points, no review request. Prices, availability,
+    stock and delivery fee follow the same rules as an order placed on the site."""
+    items, subtotal = await priced_items(body.items)
+    customer = await checked_customer(body.customer)
+    by, created = _by(admin), now_iso()
+    order = {
+        "id": str(uuid.uuid4()), "number": await new_order_number(), "user_id": None,
+        "email": body.email.strip().lower(), "items": items, "customer": customer, **order_totals(subtotal, None),
+        "loyalty": None, "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
+        "history": [{"status": "en_attente", "at": created, "by": by, "action": "creee_admin"}],
+        "admin_note": body.admin_note.strip(), "notifications": [], "stock_taken": False,
+        "source": "admin", "created_by": by,
+    }
+    if body.confirm:  # taken now, as a confirmation would (refused if the stock is short)
+        await _restock(order, -1)
+        order.update(status="confirmee", stock_taken=True)
+        order["history"].append({"status": "confirmee", "at": created, "by": by})
+    try:
+        await db.orders.insert_one(dict(order))
+    except Exception:
+        if body.confirm:
+            await _restock(order, +1)
+        raise
+    await users_admin.log(db, admin, "order.create", order_client(order),
+                          {"order_id": order["id"], "number": order["number"], "status": order["status"],
+                           "total": order["total"], "customer": customer["full_name"]})
+    if body.notify and order["email"] and notify.email_enabled():
+        sent = await run_notifications(notify.notify_client_status, order, order["status"])
+        await db.orders.update_one({"id": order["id"]}, {"$push": {"notifications": {"$each": sent}}})
+        order["notifications"] = sent
+    return with_refs(order)
 
 
 @api_router.patch("/admin/orders/{order_id}/note")
@@ -2159,6 +2211,8 @@ REVIEW_PAGE = 12
 
 async def ask_for_review(order: dict) -> None:
     """The order is delivered: ask its client for a review, once per order (site notification + e-mail)."""
+    if not order.get("user_id"):  # entered by the shop for a client without an account: nobody to review it
+        return
     try:
         o = await reviews.request_review(db, order)
         if not o:

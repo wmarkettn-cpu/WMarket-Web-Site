@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Search, RefreshCw, Download, Printer, Mail, MessageCircle, Phone, Bell, BellOff, Check } from "lucide-react";
+import { Search, RefreshCw, Download, Printer, Mail, MessageCircle, Phone, Bell, BellOff, Check, Plus } from "lucide-react";
 import { useAuthedApi, tnd, imgUrl, STATUS_LABELS, apiError, fdTone, can } from "@/lib/api";
 import OrderDetail from "@/pages/admin/OrderDetail";
+import NewOrder from "@/pages/admin/NewOrder";
 import { NEXT_STEP, NEXT_LABEL, itemRef, waLink, timeAgo, exportCsv, printSlips } from "@/pages/admin/orderUtils";
 
 const REFRESH_MS = 60000;
@@ -52,6 +53,7 @@ export default function AdminOrders({ compact = false, me }) {
   const [notifyClient, setNotifyClient] = useState(true);
   const [selected, setSelected] = useState(new Set());
   const [openId, setOpenId] = useState(null);
+  const [creating, setCreating] = useState(false);
   const [loading, setLoading] = useState(false);
   const known = useRef(null);
 
@@ -155,6 +157,7 @@ export default function AdminOrders({ compact = false, me }) {
             <input type="date" className="input orders-select" value={dateTo} onChange={(e) => setDateTo(e.target.value)} title="Au" aria-label="Au" />
             <button className="icon-btn" onClick={() => load()} title="Actualiser" data-testid="admin-orders-refresh"><RefreshCw size={15} className={loading ? "spin" : ""} /></button>
             <button className="icon-btn" onClick={() => exportCsv(shown)} title="Exporter en CSV (Excel)" disabled={!shown.length}><Download size={15} /></button>
+            <button className="btn btn-primary btn-sm" onClick={() => setCreating(true)} title="Saisir une commande pour un client sans compte" data-testid="admin-orders-new"><Plus size={14} /> Nouvelle commande</button>
           </div>
 
           <div className="pills mb-3">
@@ -211,6 +214,7 @@ export default function AdminOrders({ compact = false, me }) {
                 <span className="mono y" style={{ fontWeight: 700 }}>{o.number}</span>
                 <span className={`status ${o.status}`}>{STATUS_LABELS[o.status]}</span>
                 <span className="meta" title={new Date(o.created_at).toLocaleString("fr-TN")}>{timeAgo(o.created_at)}</span>
+                {o.source === "admin" && <span className="tag-note admin" title={`Saisie par ${o.created_by || "l'admin"} · client sans compte`}>Saisie admin</span>}
                 {o.client_action && <span className="tag-note">{o.client_action === "annulee" ? "Annulée par le client" : "Modifiée par le client"}</span>}
                 {o.customer.note && <span className="tag-note" title={o.customer.note}>Note client</span>}
                 {o.admin_note && <span className="tag-note admin" title={o.admin_note}>Note interne</span>}
@@ -241,6 +245,8 @@ export default function AdminOrders({ compact = false, me }) {
         ))}
       </div>
 
+      {creating && <NewOrder onClose={() => setCreating(false)} onCreated={(o) => { setCreating(false); setOrders((list) => [o, ...(list || [])]); setOpenId(o.id);
+        api("get", "/admin/orders/summary").then((sm) => { known.current = sm.counts.en_attente; setSummary(sm); }).catch(() => {}); }} />}
       {open && <OrderDetail order={open} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus}
         canDelete={can(me, "orders.delete")} onDeleted={(id) => { setOpenId(null); setOrders((list) => (list || []).filter((x) => x.id !== id)); load(true); }} />}
     </div>

@@ -196,7 +196,8 @@ def notify_client_status(order: dict, status: str) -> dict:
     return send_email(
         order.get("email", ""), f"Commande {order['number']} · {label}",
         _wrap(f"Commande {label.lower()}", f"Bonjour {html.escape(order['customer']['full_name'])},<br>{html.escape(msg)}", order,
-              f'<p><a href="{site_url()}/compte" style="color:#111">Suivre mes commandes</a></p>'),
+              # An order entered by the shop for a client without an account has no client space to link to
+              f'<p><a href="{site_url()}/compte" style="color:#111">Suivre mes commandes</a></p>' if order.get("user_id") else ""),
         text)
 
 
