@@ -132,6 +132,8 @@ class FakeDB:
         self.settings = Collection()
         self.products = Collection()
         self.orders = Collection()
+        self.users = Collection()
+        self.admin_audit = Collection()
 
 
 def run(coro):
@@ -336,7 +338,7 @@ def test_order_flow_through_the_api(monkeypatch):
     monkeypatch.setattr(server, "run_notifications", no_notifications)
     client_user = {"user_id": "u1", "email": "c@x.tn", "name": "Sami", "role": "member"}
     server.app.dependency_overrides[server.current_member] = lambda: client_user
-    server.app.dependency_overrides[server.admin_only] = lambda: {**client_user, "email": "boss@x.tn", "role": "admin"}
+    server.app.dependency_overrides[server.admin_only] = lambda: {**client_user, "user_id": "a1", "email": "boss@x.tn", "role": "admin"}
     try:
         api = TestClient(server.app)
         body = {"items": [{"product_id": "p1", "qty": 1}], "loyalty_tier": "t100",

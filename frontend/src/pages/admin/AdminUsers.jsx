@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { X, Search, RefreshCw, Download, ChevronLeft, ChevronRight, Ban, CheckCircle2, StickyNote, ShieldCheck } from "lucide-react";
-import { useAuthedApi, apiError, tnd, fmtDate, fmtDateTime, can, ROLE_LABELS, AUDIT_LABELS, STATUS_LABELS } from "@/lib/api";
+import { X, Search, RefreshCw, Download, ChevronLeft, ChevronRight, Ban, CheckCircle2, StickyNote, ShieldCheck, Award, Plus, Minus } from "lucide-react";
+import { useAuthedApi, apiError, tnd, pts, fmtDate, fmtDateTime, can, ROLE_LABELS, AUDIT_LABELS, STATUS_LABELS, LOYALTY_TX_LABELS } from "@/lib/api";
 
 const SORTS = [["new", "Inscription récente"], ["old", "Inscription ancienne"], ["active", "Activité récente"], ["spent", "Montant dépensé"], ["orders", "Nombre de commandes"], ["name", "Nom (A-Z)"]];
 const ROLE_FILTERS = [["", "Tous"], ["member", "Clients"], ["staff", "Équipe"], ["admin", "Admins"], ["superadmin", "Super admins"]];
@@ -13,10 +13,97 @@ function auditText(e) {
   const d = e.details || {};
   if (e.action === "user.role" || e.action === "user.superadmin_bootstrap") return `${ROLE_LABELS[d.from] || d.from} → ${ROLE_LABELS[d.to] || d.to}`;
   if (e.action === "user.block" || e.action === "user.unblock") return d.reason || "";
+  if (e.action === "loyalty.adjust") return `${d.points > 0 ? "+" : ""}${d.points} pts · ${d.reason} · solde ${d.balance_after}`;
+  if (e.action === "loyalty.account_create") return d.card_number || "";
   if (e.action === "order.delete") return [d.number, d.reason, d.forced && "forcée"].filter(Boolean).join(" · ");
   if (e.action === "user.note") return d.length ? `${d.length} caractères` : "Note effacée";
   if (d.fields) return `Champs : ${d.fields.join(", ")}`;
   return "";
+}
+
+const newOpId = () => (crypto.randomUUID ? crypto.randomUUID() : `op-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+const QUICK_POINTS = [50, 100, -50, -100];
+
+// The client's loyalty account, managed from their user record: open it, correct the balance, see the history
+function LoyaltySection({ userId, self, onChanged }) {
+  const api = useAuthedApi();
+  const [acc, setAcc] = useState(undefined); // undefined = loading, null = no account
+  const [form, setForm] = useState({ points: "", reason: "", op_id: newOpId() });
+  const [busy, setBusy] = useState(false);
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    api("get", `/admin/loyalty/accounts/${userId}`).then(setAcc)
+      .catch((e) => (e.response?.status === 404 ? setAcc(null) : toast.error(apiError(e))));
+  }, [api, userId]);
+  const run = async (fn, ok) => {
+    setBusy(true);
+    try { setAcc(await fn()); toast.success(ok); onChanged(); return true; }
+    catch (e) { toast.error(apiError(e, "Action refusée")); return false; }
+    finally { setBusy(false); }
+  };
+  const create = () => run(() => api("post", `/admin/loyalty/accounts/${userId}`), "Compte fidélité créé");
+  const adjust = async (e) => {
+    e.preventDefault();
+    const points = parseInt(form.points, 10);
+    if (!points) return toast.error("Indique un nombre de points (positif ou négatif)");
+    if (await run(() => api("post", `/admin/loyalty/accounts/${userId}/adjust`, { ...form, points }), points > 0 ? `+${points} points crédités` : `${points} points retirés`))
+      setForm({ points: "", reason: "", op_id: newOpId() });
+  };
+
+  if (acc === undefined) return <div className="od-box meta">Chargement…</div>;
+  if (acc === null) return (
+    <div className="od-box grid gap-2" data-testid="admin-user-loyalty">
+      <p className="meta">Pas encore de compte fidélité (il se crée à la première commande ou visite de l'onglet Fidélité du client).</p>
+      <button className="btn btn-ghost btn-sm w-fit" disabled={busy} onClick={create} data-testid="admin-user-loyalty-create"><Award size={13} /> Ouvrir le compte (bonus de bienvenue inclus)</button>
+    </div>
+  );
+  const history = all ? acc.history : acc.history.slice(0, 8);
+  return (
+    <div className="od-box grid gap-3" data-testid="admin-user-loyalty">
+      <div className="flex justify-between items-center flex-wrap gap-2">
+        <span className="mono y">{acc.card_number}</span>
+        <span className={`status ${acc.can_redeem ? "livree" : ""}`}>{acc.can_redeem ? "Points utilisables" : `Utilisables dès ${acc.min_balance} pts`}</span>
+      </div>
+      <div className="grid grid-cols-4 gap-2">
+        {[["Solde", acc.balance], ["Gagnés", acc.earned_total], ["Utilisés", acc.used_total], ["À venir", acc.pending_points]].map(([k, v]) => (
+          <div className="stat" key={k} style={{ padding: 12 }}><div className="k">{k}</div><div className="v" style={{ fontSize: 18 }}>{v}</div></div>
+        ))}
+      </div>
+      {self ? <p className="meta">Vous ne pouvez pas corriger vos propres points.</p> : (
+        <form className="grid gap-2" onSubmit={adjust} data-testid="admin-user-loyalty-adjust">
+          <div className="flex gap-2 flex-wrap items-center">
+            {QUICK_POINTS.map((n) => (
+              <button type="button" key={n} className={`pill pill-sm ${Number(form.points) === n ? "active" : ""}`} onClick={() => setForm({ ...form, points: String(n) })}>
+                {n > 0 ? <Plus size={11} className="inline" /> : <Minus size={11} className="inline" />} {Math.abs(n)}
+              </button>
+            ))}
+            <input className="input" type="number" step={1} required placeholder="+20 ou −20" value={form.points} onChange={(e) => setForm({ ...form, points: e.target.value })} style={{ width: 120 }} data-testid="admin-user-loyalty-points" />
+          </div>
+          <div className="flex gap-2 flex-wrap">
+            <input className="input flex-1" required minLength={3} maxLength={300} placeholder="Motif (obligatoire, visible dans l'historique)" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} data-testid="admin-user-loyalty-reason" />
+            <button className="btn btn-ghost btn-sm" disabled={busy} data-testid="admin-user-loyalty-save">Appliquer</button>
+          </div>
+          <p className="meta">Une correction ne peut pas rendre le solde négatif.</p>
+        </form>
+      )}
+      {acc.history.length > 0 && (
+        <table className="table">
+          <tbody>
+            {history.map((t) => (
+              <tr key={t.id}>
+                <td className="meta whitespace-nowrap">{fmtDateTime(t.at)}</td>
+                <td>{LOYALTY_TX_LABELS[t.type] || t.type}{t.order_number && <span className="mono meta"> · {t.order_number}</span>}
+                  <div className="meta">{[t.reason, t.by !== "system" && t.by].filter(Boolean).join(" · ")}</div></td>
+                <td className={`mono text-right ${t.points > 0 ? "y" : ""}`}>{t.points > 0 ? "+" : ""}{pts(t.points)}</td>
+                <td className="mono meta text-right">{t.balance_after}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {acc.history.length > 8 && <button className="meta w-fit" onClick={() => setAll(!all)}>{all ? "Voir moins" : `Voir tout l'historique (${acc.history.length})`}</button>}
+    </div>
+  );
 }
 
 // One account: figures, recent orders, role, suspension, internal note and history
@@ -120,6 +207,9 @@ function UserDrawer({ userId, onClose, onChanged }) {
                 {u.can.note && <button className="btn btn-ghost btn-sm" disabled={busy || note.trim() === (u.admin_note || "")} onClick={saveNote} data-testid="admin-user-note-save"><StickyNote size={13} /> Enregistrer</button>}
               </div>
             </div>
+
+            <h4 className="od-title">Fidélité</h4>
+            <LoyaltySection userId={userId} self={u.can.self} onChanged={() => { api("get", `/users/${userId}`).then(show).catch(() => {}); onChanged(); }} />
 
             <h4 className="od-title">Dernières commandes</h4>
             {u.recent_orders.length ? (

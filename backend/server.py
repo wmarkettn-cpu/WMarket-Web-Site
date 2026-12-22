@@ -1661,9 +1661,27 @@ async def admin_loyalty_account(user_id: str, _: dict = Depends(admin_only)):
     return await loyalty_overview(user_id, acc)
 
 
+@api_router.post("/admin/loyalty/accounts/{user_id}")
+async def create_loyalty_account(user_id: str, admin: dict = Depends(admin_only)):
+    """Opens the loyalty account of a client who has none yet (from Admin > Utilisateurs), welcome bonus included."""
+    user = await staff_target(user_id)
+    if await loyalty.get_account(db, user_id):
+        raise HTTPException(status_code=409, detail="Ce client a déjà un compte fidélité")
+    acc = await loyalty.ensure_account(db, user_id, user.get("email", ""), user.get("name", ""))
+    await users_admin.log(db, admin, "loyalty.account_create", user, {"card_number": acc.get("card_number")})
+    return await loyalty_overview(user_id, acc)
+
+
 @api_router.post("/admin/loyalty/accounts/{user_id}/adjust")
 async def adjust_loyalty(user_id: str, body: LoyaltyAdjustIn, admin: dict = Depends(admin_only)):
-    await loyalty.adjust(db, user_id, body.points, body.reason.strip(), body.op_id, admin.get("email") or "admin")
+    if user_id == admin["user_id"]:
+        raise HTTPException(status_code=400, detail="Tu ne peux pas corriger tes propres points")
+    before = await loyalty.get_account(db, user_id)
+    acc = await loyalty.adjust(db, user_id, body.points, body.reason.strip(), body.op_id, admin.get("email") or "admin")
+    if before and acc["balance"] != before["balance"]:  # not logged again when the same op_id is sent twice
+        target = await db.users.find_one({"user_id": user_id}, {"_id": 0, "user_id": 1, "email": 1}) or {"user_id": user_id, "email": acc.get("email", "")}
+        await users_admin.log(db, admin, "loyalty.adjust", target, {"points": body.points, "reason": body.reason.strip(),
+                                                                    "balance_after": acc["balance"]})
     return await admin_loyalty_account(user_id, admin)
 
 # ---------- Seed ----------
