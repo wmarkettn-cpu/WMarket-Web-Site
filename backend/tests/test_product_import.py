@@ -88,3 +88,44 @@ def test_missing_required_columns():
                                         ("45 DT", 45), ("abc", None), ("", None)])
 def test_parse_number(s, expected):
     assert pi.parse_number(s) == expected
+
+
+def test_promo_status_and_loyalty_columns():
+    rows = [["Nom", "Prix", "Catégorie", "Prix promo", "Début promo", "Fin promo", "Statut", "Fidélité"],
+            ["A", "100", "beaute", "80", "01/02/2027", "46000", "inactif", "non"],
+            ["B", "100", "beaute", "120", "", "", "", ""],
+            ["C", "100", "beaute", "", "2027-01-01", "", "en ligne", "oui"],
+            ["D", "100", "beaute", "90", "31/03/2027", "01/03/2027", "bof", ""],
+            ["E", "100", "beaute", "90", "32/13/2027", "", "", ""]]
+    _, out = pi.rows_to_products(rows, CATS, None)
+    a, b, c, d, e = (r["product"] for r in out)
+    assert (a["promo_price"], a["promo_start"], a["promo_end"]) == (80, "2027-02-01", "2025-12-09")
+    assert a["status"] == "inactive" and a["loyalty_eligible"] is False and a["old_price"] is None
+    assert out[0]["errors"] == ["La fin de la promo est avant son début"]  # 46000 = 2025-12-09
+    assert out[1]["errors"] == ["Le prix promo doit être inférieur au prix"] and b["loyalty_eligible"] is True
+    assert not out[2]["errors"] and c["promo_start"] is None and c["status"] == "active"
+    assert "Dates de promo ignorées : pas de prix promo" in out[2]["warnings"]
+    assert "La fin de la promo est avant son début" in out[3]["errors"] and any("Statut inconnu" in x for x in out[3]["errors"])
+    assert any("Début promo : date invalide" in x for x in out[4]["errors"])
+
+
+def test_legacy_old_price_column_still_works():
+    _, out = pi.rows_to_products([["Nom", "Prix", "Catégorie", "Ancien prix"], ["A", "80", "beaute", "100"]], CATS, None)
+    p = out[0]["product"]
+    assert p["old_price"] == 100 and p["promo_price"] is None and p["status"] == "active"
+
+
+@pytest.mark.parametrize("s,expected", [("2027-01-31", "2027-01-31"), ("31/01/2027", "2027-01-31"), ("31.01.27", "2027-01-31"),
+                                        ("45658", "2025-01-01"), ("", None)])
+def test_parse_date(s, expected):
+    assert pi.parse_date(s) == expected
+
+
+def test_template_matches_the_import():
+    import make_import_template as t
+    from server import CATEGORIES
+    [(_, rows), (help_name, _help)] = pi.read_file("modele.xlsx", t.build())
+    cols, out = pi.rows_to_products(rows, CATEGORIES, None)
+    assert set(cols) == {f for _t, f, *_ in t.COLUMNS} and help_name == "Aide"
+    assert out and all(not r["errors"] for r in out)
+    assert (Path(t.OUT).read_bytes() == t.build()), "modele-import-produits.xlsx is stale: run make_import_template.py"

@@ -6,6 +6,7 @@ import { useAuthedApi, imgUrl, tnd } from "@/lib/api";
 const COLUMN_LABELS = {
   sku: "Référence", name: "Nom", name_ar: "Nom (arabe)", brand: "Marque", subcategory: "Sous-catégorie", category: "Catégorie", price: "Prix", old_price: "Prix normal (promo)", stock: "Stock", low_stock_threshold: "Seuil d'alerte",
   description: "Description", description_ar: "Description (arabe)", images: "Images", options: "Options", featured: "En avant", condition: "État", gender: "Genre",
+  promo_price: "Prix promo", promo_start: "Début promo", promo_end: "Fin promo", status: "Statut", loyalty_eligible: "Fidélité",
 };
 
 export default function ImportProducts({ cats, onClose, onSaved }) {
@@ -69,9 +70,10 @@ export default function ImportProducts({ cats, onClose, onSaved }) {
         </div>
         <div style={{ padding: 22 }}>
           <p className="meta mb-4">
-            Fichier .xlsx ou .csv. La première ligne contient les titres des colonnes : <b>Nom</b> et <b>Prix</b> obligatoires ;
-            Marque, Catégorie, Ancien prix, Stock, Description, Images (liens, séparés par des virgules), Options/Tailles, État, Genre (homme, femme, enfant ou unisexe — chaussures et mode) facultatifs.
-            Depuis Google Drive : Fichier → Télécharger → Microsoft Excel (.xlsx).{" "}
+            Fichier .xlsx ou .csv. La première ligne contient les titres des colonnes : <b>Nom</b> et <b>Prix</b> obligatoires, <b>Catégorie</b> sauf si une catégorie par défaut est choisie ;
+            les autres sont facultatives : Référence, Nom (arabe), Marque, Sous-catégorie, Genre, Prix promo, Début promo, Fin promo (JJ/MM/AAAA), Stock, Seuil d'alerte,
+            Options/Tailles, Description, Description (arabe), Images (liens, séparés par des virgules), État, Statut (actif/inactif), En avant, Fidélité (oui/non).
+            L'onglet « Aide » du modèle détaille chaque colonne. Depuis Google Drive : Fichier → Télécharger → Microsoft Excel (.xlsx).{" "}
             <a href="/modele-import-produits.xlsx" download className="y underline" data-testid="import-products-template">Télécharger le modèle Excel</a>
           </p>
           <div className="flex flex-wrap gap-3 items-end mb-4">
@@ -111,9 +113,11 @@ export default function ImportProducts({ cats, onClose, onSaved }) {
                       <tr key={r.line} style={r.errors.length ? { opacity: 0.6 } : undefined}>
                         <td className="mono">{r.line}</td>
                         <td>{r.product.images[0] && <img src={imgUrl(r.product.images[0])} alt="" className="w-10 h-10 object-cover rounded-sm bg-white" />}</td>
-                        <td><div className="brand">{r.product.brand}</div>{r.product.name}</td>
+                        <td><div className="brand">{r.product.brand}</div>{r.product.name}
+                          {(r.product.sku || r.product.status === "inactive") && <div className="meta">{[r.product.sku, r.product.status === "inactive" && "masqué"].filter(Boolean).join(" · ")}</div>}</td>
                         <td className="meta">{cats.find((c) => c.slug === r.product.category)?.name || "—"}</td>
-                        <td className="mono">{r.product.price ? tnd(r.product.price) : "—"}</td>
+                        <td className="mono">{r.product.price ? tnd(r.product.price) : "—"}
+                          {r.product.promo_price && <div className="y">{tnd(r.product.promo_price)}</div>}</td>
                         <td className="mono">{r.product.stock}</td>
                         <td className="text-xs">
                           {r.errors.map((e) => <div key={e} style={{ color: "#ff6b6b" }}>✕ {e}</div>)}

@@ -10,6 +10,7 @@ import re
 import unicodedata
 import zipfile
 import xml.etree.ElementTree as ET
+from datetime import date, timedelta
 from typing import Dict, List, Optional, Tuple
 
 MAX_ROWS = 1000
@@ -55,6 +56,9 @@ HEADERS: Dict[str, List[str]] = {
     "price": ["prix", "prixvente", "prixdevente", "prixttc", "prixtnd", "prixdt", "price", "pv", "tarif"],
     "old_price": ["ancienprix", "prixbarre", "prixavant", "prixinitial", "prixavantremise", "oldprice",
                   "compareatprice", "prixnormal"],
+    "promo_price": ["prixpromo", "prixpromotionnel", "prixsolde", "promo", "promotion", "promoprice", "saleprice"],
+    "promo_start": ["debutpromo", "datedebutpromo", "debutpromotion", "promodebut", "promostart"],
+    "promo_end": ["finpromo", "datefinpromo", "finpromotion", "promofin", "promoend"],
     "stock": ["stock", "quantite", "qte", "qty", "quantity", "qtestock", "enstock"],
     "low_stock_threshold": ["seuil", "seuilalerte", "seuildalerte", "alertestock", "stockmin", "stockminimum"],
     "description": ["description", "desc", "details", "descriptif"],
@@ -66,6 +70,8 @@ HEADERS: Dict[str, List[str]] = {
     "featured": ["enavant", "miseenavant", "featured", "vedette", "top"],
     "condition": ["etat", "condition"],
     "gender": ["genre", "gender", "sexe", "pour", "public"],
+    "status": ["statut", "status", "visible", "enligne", "publie"],
+    "loyalty_eligible": ["fidelite", "pointsfidelite", "loyalty", "loyaltyeligible"],
 }
 _HEADER_LOOKUP = {alias: field for field, aliases in HEADERS.items() for alias in aliases}
 
@@ -220,6 +226,38 @@ def match_category(s: str, categories: List[dict]) -> Optional[str]:
 
 
 _TRUE = {"oui", "yes", "true", "1", "x", "vrai", "o", "y"}
+_FALSE = {"non", "no", "false", "0", "faux", "n"}
+
+
+def parse_date(s) -> Optional[str]:
+    """'2026-12-31', '31/12/2026', '31-12-26', '31.12.2026' or an Excel date cell (days since 1899-12-30)
+    -> 'YYYY-MM-DD'. Raises ValueError when the text is not a date; '' -> None."""
+    s = str(s or "").strip()
+    if not s:
+        return None
+    try:
+        if re.fullmatch(r"\d{5}(\.\d+)?", s):  # Excel serial date (years 1927-2173)
+            return (date(1899, 12, 30) + timedelta(days=int(float(s)))).isoformat()
+        m = re.fullmatch(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T].*)?", s)
+        if m:
+            return date(int(m[1]), int(m[2]), int(m[3])).isoformat()
+        m = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})", s)
+        if m:
+            y = int(m[3]) + (2000 if len(m[3]) == 2 else 0)
+            return date(y, int(m[2]), int(m[1])).isoformat()
+    except (ValueError, OverflowError):
+        pass
+    raise ValueError(s)
+
+
+def parse_status(s) -> Optional[str]:
+    """'' / actif / en ligne / oui -> 'active', inactif / masqué / brouillon / non -> 'inactive', else None."""
+    n = norm(s)
+    if not n or n in _TRUE or n.startswith(("actif", "active", "enligne", "visible", "publie")):
+        return "active"
+    if n in _FALSE or n.startswith(("inactif", "inactive", "masque", "cache", "brouillon", "horsligne", "draft", "hidden")):
+        return "inactive"
+    return None
 
 
 def rows_to_products(rows: List[List[str]], categories: List[dict], default_category: Optional[str]):
@@ -242,6 +280,29 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
         old_price = parse_number(raw.get("old_price", ""))
         if old_price is not None and price and old_price <= price:
             old_price = None
+        promo_price = parse_number(raw.get("promo_price", ""))
+        if promo_price is not None and promo_price <= 0:
+            promo_price = None
+        if promo_price is not None:
+            old_price = None  # "Prix" is the normal price, "Prix promo" the reduced one
+            if price and promo_price >= price:
+                errors.append("Le prix promo doit être inférieur au prix")
+        dates = {}
+        for k, label in (("promo_start", "Début promo"), ("promo_end", "Fin promo")):
+            try:
+                dates[k] = parse_date(raw.get(k, ""))
+            except ValueError:
+                dates[k] = None
+                errors.append(f"{label} : date invalide « {raw.get(k)} » (format JJ/MM/AAAA)")
+        if promo_price is None and (dates["promo_start"] or dates["promo_end"]):
+            warnings.append("Dates de promo ignorées : pas de prix promo")
+            dates = {"promo_start": None, "promo_end": None}
+        if dates["promo_start"] and dates["promo_end"] and dates["promo_end"] < dates["promo_start"]:
+            errors.append("La fin de la promo est avant son début")
+        status = parse_status(raw.get("status", ""))
+        if status is None:
+            errors.append(f"Statut inconnu « {raw.get('status')} » (actif ou inactif)")
+        loyalty_text = norm(raw.get("loyalty_eligible", ""))
         stock_n = parse_number(raw.get("stock", ""))
         stock = max(0, int(stock_n)) if stock_n is not None else 10
         seuil_n = parse_number(raw.get("low_stock_threshold", ""))
@@ -266,6 +327,8 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
             "subcategory": raw.get("subcategory", "").strip()[:80],
             "price": round(price, 3) if price else None,
             "old_price": round(old_price, 3) if old_price else None,
+            "promo_price": round(promo_price, 3) if promo_price is not None else None,
+            **dates,
             "stock": stock,
             "low_stock_threshold": max(0, int(seuil_n)) if seuil_n is not None else 3,
             "description": raw.get("description", "").strip(),
@@ -275,6 +338,8 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
             "featured": norm(raw.get("featured", "")) in _TRUE,
             "condition": "occasion" if cond.startswith("occasion") or cond == "used" else "neuf",
             "gender": parse_gender(raw.get("gender", "")) if category in ("chaussures", "mode") else "",
+            "status": status or "active",
+            "loyalty_eligible": loyalty_text not in _FALSE,  # earns points unless "non"
         }
         out.append({"line": r + 1, "product": product, "errors": errors, "warnings": warnings})
         if len(out) >= MAX_ROWS:
