@@ -41,7 +41,7 @@ export default function LoyaltyPanel() {
           <h4 className="od-title" style={{ marginTop: 0 }}>Comment ça marche</h4>
           <ul className="grid gap-2 meta">
             <li><b className="y">1 DT = {pts(acc.points_per_dt)}</b> sur les articles éligibles (hors livraison), crédités à la livraison.</li>
-            <li><b className="y">{acc.welcome_bonus} points</b> offerts à l'ouverture de ta carte.</li>
+            <li><b className="y">{acc.welcome_bonus} points</b> offerts à l'inscription.</li>
             <li>Dès <b className="y">{pts(acc.min_balance)}</b> cumulés, convertis tes points en réduction au moment de commander.</li>
             <li>Une commande annulée te rend les points utilisés ; un article retourné retire ses points.</li>
           </ul>

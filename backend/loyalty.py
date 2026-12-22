@@ -3,7 +3,7 @@
 Rules
 - 1 DT spent on eligible products = 1 point (delivery excluded, loyalty discount prorated, returns deducted),
   credited when the order is delivered.
-- 50 welcome points, given once, when the loyalty account is created.
+- 50 welcome points, given once, when the loyalty account is created: at sign-up (server.load_member).
 - Points are converted into an order discount using the tiers configured in the back-office, only once the
   balance has reached the minimum set there (500 points by default).
 - Cancelling an order gives back the points used on it and takes back the points it earned;
