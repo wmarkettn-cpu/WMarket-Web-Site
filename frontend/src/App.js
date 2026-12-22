@@ -15,6 +15,16 @@ import ProductPage from "@/pages/ProductPage";
 import Checkout from "@/pages/Checkout";
 import Account from "@/pages/Account";
 import Admin from "@/pages/Admin";
+import { initAnalytics, trackPageView } from "@/lib/analytics";
+
+initAnalytics();
+
+// Sends a GA page view on each route change (single-page app)
+const PageViews = () => {
+  const { pathname, search } = useLocation();
+  useEffect(() => { trackPageView(pathname + search); }, [pathname, search]);
+  return null;
+};
 
 const ThemedToaster = () => {
   const { resolved } = useTheme();
@@ -46,6 +56,7 @@ const AuthPage = ({ children }) => {
 function App() {
   return (
     <BrowserRouter>
+      <PageViews />
       <ThemeProvider>
       <ClerkAuthProvider>
         <CartProvider>

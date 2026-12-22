@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Plus, Minus, ShoppingCart, Truck, Banknote, ShieldCheck, ChevronLeft } from "lucide-react";
 import { API, imgUrl, tnd, fmtDate, deliveryFor, GENDER_LABELS } from "@/lib/api";
 import { useCart } from "@/context/CartContext";
+import { trackViewItem } from "@/lib/analytics";
 import { Stamp } from "@/components/shop/ProductCard";
 import { groupKey, sizesOf } from "@/lib/variants";
 import WishlistButton from "@/components/shop/WishlistButton";
@@ -26,6 +27,7 @@ export default function ProductPage() {
     axios.get(`${API}/products/${id}`).then((r) => {
       const prod = r.data;
       setP(prod); setVariants([prod]);
+      trackViewItem(prod);
       const wanted = params.get("taille");
       setOption(prod.options?.includes(wanted) ? wanted : prod.options?.[0] || "");
       // The same model in other sizes (separate products, each with its own stock)

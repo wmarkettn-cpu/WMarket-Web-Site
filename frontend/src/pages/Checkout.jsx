@@ -6,6 +6,7 @@ import { CheckCircle2, Banknote, Award } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { useAuthedApi, tnd, pts, deliveryFor, GOUVERNORATS, imgUrl, addressLine, addressToCustomer } from "@/lib/api";
 import LocalityPicker from "@/components/shop/LocalityPicker";
+import { trackBeginCheckout, trackPurchase } from "@/lib/analytics";
 
 const Field = ({ label, children }) => <div className="field"><label>{label}</label>{children}</div>;
 
@@ -26,6 +27,8 @@ export default function Checkout() {
   const set = (k) => (e) => { setForm({ ...form, [k]: e.target.value, ...(k === "city" ? { locality_id: null } : {}) }); if (k !== "note") setPicked(""); };
   const pickLocality = (l) => { setForm({ ...form, locality_id: l ? l.locality_id : null, ...(l ? { delegation: l.delegation, locality: l.locality } : {}) }); setPicked(""); };
   const pick = (a) => { setForm((f) => ({ ...f, ...(a ? addressToCustomer(a) : blank) })); setPicked(a ? a.id : ""); };
+
+  useEffect(() => { if (items.length) trackBeginCheckout(items, subtotal); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Saved addresses: the default one fills the form
   useEffect(() => {
@@ -53,6 +56,7 @@ export default function Checkout() {
         const { note, city, ...rest } = form;
         api("post", "/addresses", { ...rest, gouvernorat: city }).catch(() => toast.error("Commande envoyée, mais l'adresse n'a pas pu être enregistrée"));
       }
+      trackPurchase(order, items);
       clear();
       setDone(order);
     } catch (err) {
