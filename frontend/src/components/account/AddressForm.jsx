@@ -1,14 +1,17 @@
 import { useState } from "react";
 import { GOUVERNORATS } from "@/lib/api";
+import LocalityPicker from "@/components/shop/LocalityPicker";
 
-const EMPTY = { label: "", full_name: "", phone: "", gouvernorat: "Tunis", delegation: "", locality: "", postal_code: "", address: "", is_default: false };
+const EMPTY = { label: "", full_name: "", phone: "", gouvernorat: "Tunis", delegation: "", locality: "", postal_code: "", address: "", locality_id: null, is_default: false };
 
 const Field = ({ label, children, wide }) => <div className={`field ${wide ? "sm:col-span-2" : ""}`}><label>{label}</label>{children}</div>;
 
 // Shared by the address book (client space) and the checkout
 export default function AddressForm({ initial, defaultName = "", onSubmit, onCancel, saving, submitLabel = "Enregistrer", showDefault = true }) {
   const [f, setF] = useState(() => ({ ...EMPTY, full_name: defaultName, ...initial }));
-  const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value, ...(k === "gouvernorat" ? { locality_id: null } : {}) });
+  // Choosing the carrier's locality fills the délégation and the ville with its names
+  const pickLocality = (l) => setF({ ...f, locality_id: l ? l.locality_id : null, ...(l ? { delegation: l.delegation, locality: l.locality } : {}) });
 
   return (
     <form onSubmit={(e) => { e.preventDefault(); onSubmit(f); }} data-testid="address-form">
@@ -21,6 +24,7 @@ export default function AddressForm({ initial, defaultName = "", onSubmit, onCan
             {GOUVERNORATS.map((g) => <option key={g}>{g}</option>)}
           </select>
         </Field>
+        <div className="sm:col-span-2"><LocalityPicker gouvernorat={f.gouvernorat} value={f.locality_id} onChange={pickLocality} required testid="address-locality" /></div>
         <Field label="Délégation"><input className="input" required minLength={2} placeholder="La Soukra" value={f.delegation} onChange={set("delegation")} data-testid="address-delegation-input" /></Field>
         <Field label="Ville"><input className="input" required minLength={2} placeholder="Chotrana" value={f.locality} onChange={set("locality")} data-testid="address-locality-input" /></Field>
         <Field label="Code postal"><input className="input" required pattern="\d{4}" inputMode="numeric" maxLength={4} title="4 chiffres" placeholder="2036" value={f.postal_code} onChange={set("postal_code")} data-testid="address-postal-input" /></Field>

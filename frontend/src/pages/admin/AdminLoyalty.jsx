@@ -1,24 +1,27 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Plus, Trash2, X, Search } from "lucide-react";
-import { useAuthedApi, pts, apiError, fmtDateTime, LOYALTY_TX_LABELS } from "@/lib/api";
+import { useAuthedApi, pts, apiError, fmtDateTime, can, LOYALTY_TX_LABELS } from "@/lib/api";
 
 const newOpId = () => (crypto.randomUUID ? crypto.randomUUID() : `op-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
 
 // US-05.4: conversion tiers configured by the admin
-function Tiers() {
+function Tiers({ editable }) {
   const api = useAuthedApi();
   const [tiers, setTiers] = useState(null);
+  const [minBalance, setMinBalance] = useState(500);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { api("get", "/admin/loyalty/settings").then((s) => setTiers(s.tiers)); }, [api]);
+  useEffect(() => { api("get", "/admin/loyalty/settings").then((s) => { setTiers(s.tiers); setMinBalance(s.min_balance); }); }, [api]);
   if (!tiers) return null;
   const set = (k, field, value) => setTiers(tiers.map((t, j) => (j === k ? { ...t, [field]: value } : t)));
   const save = async (e) => {
     e.preventDefault();
     setBusy(true);
     try {
-      const s = await api("put", "/admin/loyalty/settings", { tiers: tiers.map((t) => ({ ...t, points: Number(t.points), value: Number(t.value) })) });
+      const s = await api("put", "/admin/loyalty/settings", {
+        tiers: tiers.map((t) => ({ ...t, points: Number(t.points), value: Number(t.value) })), min_balance: Number(minBalance) || 0 });
       setTiers(s.tiers);
+      setMinBalance(s.min_balance);
       toast.success("Paliers enregistrés");
     } catch (err) { toast.error(apiError(err, "Échec de l'enregistrement")); }
     finally { setBusy(false); }
@@ -26,6 +29,13 @@ function Tiers() {
   return (
     <form className="panel" onSubmit={save} data-testid="admin-loyalty-tiers">
       <h3 className="display mb-1" style={{ fontSize: 18 }}>Paliers de conversion</h3>
+      {!editable && <div className="od-note mb-3">Lecture seule : seul un super admin modifie les règles du programme.</div>}
+      <fieldset disabled={!editable} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      <div className="flex gap-3 items-center flex-wrap mb-3">
+        <span className="meta">Points utilisables à partir de</span>
+        <input className="input" type="number" min={0} step={1} required value={minBalance} onChange={(e) => setMinBalance(e.target.value)} style={{ width: 110 }} aria-label="Seuil minimum" data-testid="admin-loyalty-min-balance" />
+        <span className="meta">points cumulés (solde du client)</span>
+      </div>
       <p className="meta mb-4">Règle de gain : 1 DT dépensé sur les produits éligibles (hors livraison) = 1 point, crédité à la livraison · 50 points de bienvenue.</p>
       {tiers.map((t, k) => (
         <div key={t.id || k} className="flex gap-3 items-center flex-wrap mb-2" data-testid={`admin-loyalty-tier-${k}`}>
@@ -41,6 +51,7 @@ function Tiers() {
         <button type="button" className="btn btn-ghost btn-sm" disabled={tiers.length >= 10} onClick={() => setTiers([...tiers, { points: 100, value: 5, active: true }])}><Plus size={13} /> Ajouter un palier</button>
         <button className="btn btn-primary btn-sm" disabled={busy} data-testid="admin-loyalty-tiers-save">Enregistrer</button>
       </div>
+      </fieldset>
     </form>
   );
 }
@@ -109,7 +120,7 @@ function AccountDrawer({ userId, onClose, onChanged }) {
   );
 }
 
-export default function AdminLoyalty() {
+export default function AdminLoyalty({ me }) {
   const api = useAuthedApi();
   const [data, setData] = useState(null);
   const [q, setQ] = useState("");
@@ -127,7 +138,7 @@ export default function AdminLoyalty() {
           ))}
         </div>
       )}
-      <Tiers />
+      <Tiers editable={can(me, "loyalty.settings")} />
       <div className="panel" style={{ padding: 0 }}>
         <div className="flex justify-between items-center gap-3 flex-wrap" style={{ padding: "16px 20px" }}>
           <h3 className="display" style={{ fontSize: 18 }}>Comptes clients</h3>

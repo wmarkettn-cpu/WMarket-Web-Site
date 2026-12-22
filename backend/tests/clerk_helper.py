@@ -46,7 +46,8 @@ def set_role(user_id, role, email=""):
 if __name__ == "__main__":
     import json
     out = {}
-    for key, email, role in [("admin", "admin+clerk_test@example.com", "admin"),
+    for key, email, role in [("superadmin", "superadmin+clerk_test@example.com", "superadmin"),
+                             ("admin", "admin+clerk_test@example.com", "admin"),
                              ("member", "member+clerk_test@example.com", "member"),
                              ("member2", "member2+clerk_test@example.com", "member")]:
         uid = get_or_create_user(email)

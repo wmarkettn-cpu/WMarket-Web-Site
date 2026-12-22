@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Search, RefreshCw, Download, Printer, Mail, MessageCircle, Phone, Bell, BellOff, Check } from "lucide-react";
-import { useAuthedApi, tnd, imgUrl, STATUS_LABELS } from "@/lib/api";
+import { useAuthedApi, tnd, imgUrl, STATUS_LABELS, apiError, fdTone, can } from "@/lib/api";
 import OrderDetail from "@/pages/admin/OrderDetail";
 import { NEXT_STEP, NEXT_LABEL, itemRef, waLink, timeAgo, exportCsv, printSlips } from "@/pages/admin/orderUtils";
 
@@ -39,7 +39,7 @@ const Thumbs = ({ items }) => (
   </div>
 );
 
-export default function AdminOrders({ compact = false }) {
+export default function AdminOrders({ compact = false, me }) {
   const api = useAuthedApi();
   const [orders, setOrders] = useState(null);
   const [summary, setSummary] = useState(null);
@@ -114,6 +114,20 @@ export default function AdminOrders({ compact = false }) {
     setSelected(new Set());
   };
 
+  // FD-04: one First Delivery batch (100 max) for the selected confirmed orders
+  const bulkShip = async () => {
+    const targets = selectedOrders.filter((o) => o.status === "confirmee" && !["sent", "sending"].includes(o.shipment?.status));
+    if (!targets.length) return toast.error("Sélectionne des commandes confirmées pas encore expédiées");
+    if (targets.length > 100) return toast.error("100 commandes maximum par lot First Delivery");
+    if (!window.confirm(`Créer ${targets.length} expédition(s) First Delivery ?`)) return;
+    try {
+      const r = await api("post", "/admin/shipments/bulk-create", { order_ids: targets.map((o) => o.id) });
+      r.results.filter((x) => !x.ok).forEach((x) => toast.error(`${x.number || x.order_id} : ${x.error}`));
+      toast.success(`${r.ok} expédition(s) créée(s)${r.failed ? ` · ${r.failed} en échec` : ""}`);
+      load(true);
+    } catch (e) { toast.error(apiError(e, "Création en masse impossible")); }
+  };
+
   const pageTotal = shown.filter((o) => o.status !== "annulee").reduce((s, o) => s + o.total, 0);
   const notif = summary?.notifications;
 
@@ -161,6 +175,7 @@ export default function AdminOrders({ compact = false }) {
               <div className="flex gap-2 flex-wrap">
                 <button className="btn btn-ghost btn-sm" onClick={() => bulk("confirmee")}>Confirmer</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => bulk("expediee")}>Expédier</button>
+                <button className="btn btn-ghost btn-sm" onClick={bulkShip} data-testid="admin-orders-bulk-ship">Créer expéditions First Delivery</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => bulk("livree")}>Livrer</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => { if (!printSlips(selectedOrders)) toast.error("Autorise les fenêtres pop-up pour imprimer"); }}><Printer size={13} /> Bons de livraison</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => exportCsv(selectedOrders)}><Download size={13} /> CSV</button>
@@ -199,6 +214,8 @@ export default function AdminOrders({ compact = false }) {
                 {o.client_action && <span className="tag-note">{o.client_action === "annulee" ? "Annulée par le client" : "Modifiée par le client"}</span>}
                 {o.customer.note && <span className="tag-note" title={o.customer.note}>Note client</span>}
                 {o.admin_note && <span className="tag-note admin" title={o.admin_note}>Note interne</span>}
+                {o.shipment?.status === "sent" && <span className={`status ${fdTone(o.shipment.state_code)}`} title={`First Delivery · ${o.shipment.barcode}`}>FD · {o.shipment.state_label}</span>}
+                {["failed", "unknown"].includes(o.shipment?.status) && <span className="tag-note" title="Expédition First Delivery en échec">Expédition en échec</span>}
               </div>
               <div className="text-sm mt-1"><b>{o.customer.full_name}</b> · <span className="mono">{o.customer.phone}</span> · <span className="meta">{o.customer.city}</span></div>
             </div>
@@ -224,7 +241,8 @@ export default function AdminOrders({ compact = false }) {
         ))}
       </div>
 
-      {open && <OrderDetail order={open} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus} />}
+      {open && <OrderDetail order={open} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus}
+        canDelete={can(me, "orders.delete")} onDeleted={(id) => { setOpenId(null); setOrders((list) => (list || []).filter((x) => x.id !== id)); load(true); }} />}
     </div>
   );
 }

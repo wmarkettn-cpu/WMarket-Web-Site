@@ -4,7 +4,8 @@ Rules
 - 1 DT spent on eligible products = 1 point (delivery excluded, loyalty discount prorated, returns deducted),
   credited when the order is delivered.
 - 50 welcome points, given once, when the loyalty account is created.
-- Points are converted into an order discount using the tiers configured in the back-office.
+- Points are converted into an order discount using the tiers configured in the back-office, only once the
+  balance has reached the minimum set there (500 points by default).
 - Cancelling an order gives back the points used on it and takes back the points it earned;
   returning items takes back their points; an admin can correct a balance with a reason.
 
@@ -26,6 +27,7 @@ from pymongo.errors import DuplicateKeyError
 POINTS_PER_DT = 1
 WELCOME_BONUS = 50
 MAX_TIERS = 10
+MIN_REDEEM_BALANCE = 500  # points to accumulate before any can be used (configurable)
 # Configurable in the back-office. Defaults: progressive tiers (see PRD).
 DEFAULT_TIERS = [
     {"id": "t100", "points": 100, "value": 5.0, "active": True},
@@ -119,13 +121,21 @@ def tx_view(tx: dict) -> dict:
 async def load_settings(db) -> dict:
     doc = await db.settings.find_one({"_id": "loyalty"}, {"_id": 0}) or {}
     return {"tiers": doc.get("tiers") or DEFAULT_TIERS, "points_per_dt": POINTS_PER_DT,
-            "welcome_bonus": WELCOME_BONUS, "updated_at": doc.get("updated_at")}
+            "welcome_bonus": WELCOME_BONUS, "min_balance": doc.get("min_balance", MIN_REDEEM_BALANCE),
+            "updated_at": doc.get("updated_at")}
 
 
-async def save_tiers(db, tiers: list) -> dict:
-    await db.settings.update_one({"_id": "loyalty"}, {"$set": {"tiers": clean_tiers(tiers), "updated_at": now_iso()}},
-                                 upsert=True)
+async def save_settings(db, tiers: list, min_balance: int) -> dict:
+    if min_balance < 0:
+        raise LoyaltyError(400, "Le seuil minimum ne peut pas être négatif")
+    await db.settings.update_one({"_id": "loyalty"}, {"$set": {"tiers": clean_tiers(tiers), "min_balance": int(min_balance),
+                                                               "updated_at": now_iso()}}, upsert=True)
     return await load_settings(db)
+
+
+def can_redeem(balance: int, min_balance: int) -> bool:
+    """Points can be used only once the balance has reached the minimum."""
+    return balance >= min_balance
 
 
 # ---------- Account ----------
@@ -180,11 +190,12 @@ async def _order_state(db, user_id: str, order_id: str) -> dict:
 
 
 async def move_order_points(db, order: dict, field: str, target: int, *, by: str = "system",
-                            cause: str = "") -> Optional[dict]:
+                            cause: str = "", min_balance: int = 0) -> Optional[dict]:
     """Brings `orders.<id>.<field>` (earned | redeemed) to `target`, moving the balance by the difference.
 
     Compare-and-set on the current value: idempotent and safe under concurrency. Using points
-    (redeemed going up) needs enough balance, else LoyaltyError 409. Returns the history line, or None."""
+    (redeemed going up) needs enough balance, and at least `min_balance` before the debit, else
+    LoyaltyError 409. Returns the history line, or None."""
     uid, oid = order["user_id"], order["id"]
     for _ in range(5):
         current = (await _order_state(db, uid, oid)).get(field, 0) or 0
@@ -194,7 +205,7 @@ async def move_order_points(db, order: dict, field: str, target: int, *, by: str
         flt = {"user_id": uid, f"orders.{oid}.{field}": _expect(current)}
         if field == "redeemed":
             if delta > 0:
-                flt["balance"] = {"$gte": delta}
+                flt["balance"] = {"$gte": max(delta, min_balance)}
             inc = {"balance": -delta, "used_total": delta}
         else:
             inc = {"balance": delta, "earned_total": delta}
@@ -211,8 +222,12 @@ async def move_order_points(db, order: dict, field: str, target: int, *, by: str
             fresh = await db.loyalty_accounts.find_one({"user_id": uid}, {"_id": 0, "balance": 1})
             if fresh is None:
                 raise LoyaltyError(404, "Compte fidélité introuvable")
-            if (await _order_state(db, uid, oid)).get(field, 0) == current and fresh["balance"] < delta:
-                raise LoyaltyError(409, f"Solde de points insuffisant ({fresh['balance']} / {delta} points)")
+            if (await _order_state(db, uid, oid)).get(field, 0) == current:
+                if fresh["balance"] < min_balance:
+                    raise LoyaltyError(409, f"Tes points sont utilisables à partir de {min_balance} points cumulés "
+                                            f"(solde actuel : {fresh['balance']})")
+                if fresh["balance"] < delta:
+                    raise LoyaltyError(409, f"Solde de points insuffisant ({fresh['balance']} / {delta} points)")
         # else: changed concurrently, read again
     raise LoyaltyError(409, "Points modifiés entre-temps, réessaie")
 

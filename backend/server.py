@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import os
 import logging
 import random
@@ -12,7 +13,7 @@ from typing import List, Optional
 import gridfs
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, APIRouter, Query, Depends, HTTPException, UploadFile, File, Response
+from fastapi import FastAPI, APIRouter, Query, Depends, Header, HTTPException, UploadFile, File, Response
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 from pydantic import BaseModel, Field
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument
@@ -30,7 +31,9 @@ load_dotenv(ROOT_DIR / '.env.development.local', override=True)
 try:
     from backend.clerk_auth import clerk_router, require_user
     from backend.storage import get_object, APP_NAME
-    from backend import product_import, notify, loyalty, reviews
+    from backend import product_import, notify, loyalty, reviews, notifications
+    from backend import first_delivery as fd
+    from backend import users_admin
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
     from storage import get_object, APP_NAME
@@ -38,6 +41,9 @@ except ModuleNotFoundError:
     import notify
     import loyalty
     import reviews
+    import notifications
+    import first_delivery as fd
+    import users_admin
 
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=10000, connectTimeoutMS=10000, appname="wmarket-api")
@@ -71,7 +77,18 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("items.product_id", ASCENDING)], name="items_product"),
         IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
     ],
-    "users": [IndexModel([("user_id", ASCENDING)], name="user_id", unique=True)],
+    "users": [
+        IndexModel([("user_id", ASCENDING)], name="user_id", unique=True),
+        IndexModel([("role", ASCENDING)], name="role"),
+        IndexModel([("created_at", DESCENDING)], name="created_desc"),
+    ],
+    # Audit log of administrative actions (roles, suspensions, notes, configuration)
+    "admin_audit": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("at", DESCENDING)], name="at_desc"),
+        IndexModel([("target_id", ASCENDING), ("at", DESCENDING)], name="target_at"),
+        IndexModel([("action", ASCENDING), ("at", DESCENDING)], name="action_at"),
+    ],
     "addresses": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("user_id", ASCENDING), ("created_at", ASCENDING)], name="user_created"),
@@ -99,6 +116,41 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created"),
         IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
         IndexModel([("status", ASCENDING), ("rating", ASCENDING), ("created_at", DESCENDING)], name="status_rating"),
+    ],
+    # Client notifications on the site: one « rate your order » notification per order
+    "notifications": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created"),
+        IndexModel([("user_id", ASCENDING), ("type", ASCENDING), ("order_id", ASCENDING)], name="user_type_order", unique=True),
+    ],
+    # First Delivery: one active shipment per order (double click / retry), one shipment per barcode
+    "shipments": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("active_order_id", ASCENDING)], name="active_order_id", unique=True,
+                   partialFilterExpression={"active_order_id": {"$type": "string"}}),
+        IndexModel([("barcode", ASCENDING)], name="barcode", unique=True,
+                   partialFilterExpression={"barcode": {"$type": "string"}}),
+        IndexModel([("order_id", ASCENDING), ("created_at", DESCENDING)], name="order_created"),
+        IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
+        IndexModel([("state_code", ASCENDING), ("created_at", DESCENDING)], name="state_created"),
+        IndexModel([("status", ASCENDING), ("retryable", ASCENDING), ("next_retry_at", ASCENDING)], name="retry_due"),
+        IndexModel([("created_at", DESCENDING)], name="created_desc"),
+    ],
+    "carrier_localities": [
+        IndexModel([("carrier", ASCENDING), ("locality_id", ASCENDING)], name="carrier_locality", unique=True),
+        IndexModel([("carrier", ASCENDING), ("gov_key", ASCENDING), ("active", ASCENDING)], name="carrier_gov"),
+    ],
+    "carrier_logs": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("at", DESCENDING)], name="at_desc"),
+        IndexModel([("ok", ASCENDING), ("at", DESCENDING)], name="ok_at"),
+        IndexModel([("shipment_ids", ASCENDING), ("at", DESCENDING)], name="shipment_at"),
+        IndexModel([("expires_at", ASCENDING)], name="expires", expireAfterSeconds=0),
+    ],
+    "pickups": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("pickup_id", ASCENDING)], name="pickup_id", unique=True),
+        IndexModel([("created_at", DESCENDING)], name="created_desc"),
     ],
 }
 
@@ -147,17 +199,16 @@ TN_TZ = timezone(timedelta(hours=1))  # Tunisia: UTC+1 all year
 DATE_RX = r"^\d{4}-\d{2}-\d{2}$"
 
 # ---------- Roles ----------
-ROLES = ["admin", "member"]
-DEFAULT_ROLE = "member"
+ROLES = users_admin.ROLES  # superadmin > admin > member
+DEFAULT_ROLE = users_admin.DEFAULT_ROLE
 RETIRED_ROLES = {}
-RANK = {r: len(ROLES) - i for i, r in enumerate(ROLES)}
+RANK = users_admin.RANK
 ENV = "live" if os.environ.get("CLERK_SECRET_KEY", "").startswith("sk_live_") else "preview"
 IN_ENV = {"env": {"$in": [ENV, None]}}
 
 
 def effective_role(role) -> str:
-    role = RETIRED_ROLES.get(role, role)
-    return role if role in ROLES else DEFAULT_ROLE
+    return users_admin.effective_role(role, RETIRED_ROLES)
 
 
 def _clerk_user(user_id: str) -> dict:
@@ -167,29 +218,74 @@ def _clerk_user(user_id: str) -> dict:
     return r.json()
 
 
-def _is_admin_email(data: dict) -> bool:
-    admins = {e.strip().lower() for e in os.environ.get("ADMIN_EMAIL", "").split(",") if e.strip()}
-    return any(e["email_address"].lower() in admins and (e.get("verification") or {}).get("status") == "verified"
-               for e in data["email_addresses"])
+def _emails(var: str) -> set:
+    return {e.strip().lower() for e in os.environ.get(var, "").split(",") if e.strip()}
 
 
-async def current_member(user: dict = Depends(require_user)) -> dict:
+def superadmin_emails() -> set:
+    # SUPERADMIN_EMAIL defaults to ADMIN_EMAIL: the site owner is super admin
+    return _emails("SUPERADMIN_EMAIL") if os.environ.get("SUPERADMIN_EMAIL", "").strip() else _emails("ADMIN_EMAIL")
+
+
+def _verified_emails(data: dict) -> set:
+    return {e["email_address"].lower() for e in data.get("email_addresses") or []
+            if (e.get("verification") or {}).get("status") == "verified"}
+
+
+def bootstrap_role(data: dict) -> str:
+    """Role of a new account: a verified address listed in SUPERADMIN_EMAIL / ADMIN_EMAIL gives the staff role."""
+    verified = _verified_emails(data)
+    if verified & superadmin_emails():
+        return "superadmin"
+    return "admin" if verified & _emails("ADMIN_EMAIL") else DEFAULT_ROLE
+
+
+def profile_from_clerk(data: dict) -> dict:
+    return {"email": (data.get("email_addresses") or [{}])[0].get("email_address", ""),
+            "name": " ".join(filter(None, [data.get("first_name"), data.get("last_name")]))}
+
+
+async def load_member(user: dict = Depends(require_user)) -> dict:
+    """The signed-in account, created on first use. Suspended accounts are returned too (see current_member)."""
     uid = user["user_id"]
     member = await db.users.find_one({"user_id": uid}, {"_id": 0})
     if member is None or not member.get("role"):
         data = await run_in_threadpool(_clerk_user, uid)
-        role = "admin" if _is_admin_email(data) else DEFAULT_ROLE
-        email = (data.get("email_addresses") or [{}])[0].get("email_address", "")
-        name = " ".join(filter(None, [data.get("first_name"), data.get("last_name")]))
+        role = bootstrap_role(data)
         await db.users.update_one({"user_id": uid, "role": {"$in": [None, ""]}}, {"$set": {"role": role}})
         member = await db.users.find_one_and_update(
             {"user_id": uid},
-            {"$setOnInsert": {"user_id": uid, "role": role, "email": email, "name": name,
+            {"$setOnInsert": {"user_id": uid, "role": role, **profile_from_clerk(data),
                               "created_at": datetime.now(timezone.utc).isoformat()}},
             upsert=True, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    elif effective_role(member["role"]) == "admin" and (member.get("email") or "").lower() in superadmin_emails():
+        # An existing admin listed in SUPERADMIN_EMAIL becomes super admin, once Clerk confirms the address is verified
+        if bootstrap_role(await run_in_threadpool(_clerk_user, uid)) == "superadmin":
+            await db.users.update_one({"user_id": uid}, {"$set": {"role": "superadmin"}})
+            await users_admin.log(db, None, "user.superadmin_bootstrap", member, {"from": "admin", "to": "superadmin"})
+            member = {**member, "role": "superadmin"}
+    updates = {}
     if member.get("env") != ENV:
-        await db.users.update_one({"user_id": uid}, {"$set": {"env": ENV}})
+        updates["env"] = ENV
+    if users_admin.seen_due(member):
+        updates["last_seen_at"] = member["last_seen_at"] = now_iso()
+    if updates:
+        await db.users.update_one({"user_id": uid}, {"$set": updates})
     return {**member, "env": ENV, "role": effective_role(member["role"])}
+
+
+async def current_member(member: dict = Depends(load_member)) -> dict:
+    if member.get("blocked"):
+        raise HTTPException(status_code=403, detail="Compte suspendu : contacte WMARKET")
+    return member
+
+
+def require_permission(permission: str):
+    async def check(member: dict = Depends(current_member)) -> dict:
+        if not users_admin.has(member, permission):
+            raise HTTPException(status_code=403, detail="Not allowed")
+        return member
+    return check
 
 
 def require_role(*roles: str):
@@ -200,7 +296,8 @@ def require_role(*roles: str):
     return check
 
 
-admin_only = require_role("admin")
+admin_only = require_permission("admin.access")  # admin and super admin
+superadmin_only = require_role("superadmin")
 
 # ---------- Models ----------
 class ProductIn(BaseModel):
@@ -250,6 +347,7 @@ class CustomerIn(BaseModel):
     delegation: str = Field(default="", max_length=80)
     locality: str = Field(default="", max_length=80)  # ville
     postal_code: str = Field(default="", pattern=r"^(|\d{4})$")
+    locality_id: Optional[int] = Field(default=None, ge=1)  # First Delivery locality (FD-02)
     note: str = ""
 
 
@@ -262,6 +360,7 @@ class AddressIn(BaseModel):
     locality: str = Field(min_length=2, max_length=80)  # ville
     postal_code: str = Field(pattern=r"^\d{4}$")
     address: str = Field(min_length=4, max_length=300)
+    locality_id: Optional[int] = Field(default=None, ge=1)  # First Delivery locality (FD-02)
     is_default: bool = False
 
 
@@ -307,6 +406,7 @@ class LoyaltyTierIn(BaseModel):
 
 class LoyaltySettingsIn(BaseModel):
     tiers: List[LoyaltyTierIn] = Field(max_length=loyalty.MAX_TIERS)
+    min_balance: int = Field(default=loyalty.MIN_REDEEM_BALANCE, ge=0, le=1_000_000)  # points needed before redeeming
 
 
 class LoyaltyAdjustIn(BaseModel):
@@ -514,7 +614,7 @@ async def get_settings():
 
 
 @api_router.put("/admin/settings")
-async def update_settings(body: SettingsIn, _: dict = Depends(admin_only)):
+async def update_settings(body: SettingsIn, admin: dict = Depends(require_permission("settings.manage"))):
     changes = body.model_dump(exclude_none=True)
     if "theme" in changes and changes["theme"] not in THEMES:
         raise HTTPException(status_code=400, detail="Thème inconnu")
@@ -522,6 +622,7 @@ async def update_settings(body: SettingsIn, _: dict = Depends(admin_only)):
         raise HTTPException(status_code=400, detail="Style inconnu")
     if changes:
         await db.settings.update_one({"_id": "site"}, {"$set": {**changes, "updated_at": now_iso()}}, upsert=True)
+        await users_admin.log(db, admin, "settings.update", details={"fields": sorted(changes), "theme": changes.get("theme")})
     return await load_settings()
 
 
@@ -593,8 +694,11 @@ async def download(path: str):
 
 # ---------- Customer ----------
 @api_router.get("/me")
-async def me(member: dict = Depends(current_member)):
-    return {"user_id": member["user_id"], "role": member["role"], "email": member.get("email", "")}
+async def me(member: dict = Depends(load_member)):
+    """Also answers for a suspended account, so the site can tell the client why nothing works."""
+    return {"user_id": member["user_id"], "role": member["role"], "email": member.get("email", ""),
+            "name": member.get("name", ""), "permissions": users_admin.permissions_for(member["role"]),
+            "blocked": bool(member.get("blocked")), "blocked_reason": member.get("blocked_reason", "")}
 
 
 async def priced_items(lines: List[OrderItemIn]):
@@ -619,7 +723,14 @@ async def priced_items(lines: List[OrderItemIn]):
     return items, subtotal
 
 
-CLIENT_HIDDEN = {"_id": 0, "admin_note": 0, "notifications": 0, "stock_taken": 0}
+CLIENT_HIDDEN = {"_id": 0, "admin_note": 0, "notifications": 0, "stock_taken": 0, "shipment": 0}
+
+
+async def checked_customer(c: CustomerIn) -> dict:
+    """The order's customer block; a First Delivery locality must exist and be in the chosen gouvernorat."""
+    d = c.model_dump()
+    d["locality_id"] = await fd.check_locality(db, d.get("locality_id"), d["city"])
+    return d
 
 
 def client_view(order: dict) -> dict:
@@ -652,10 +763,12 @@ async def sync_loyalty(order: dict, by: str = "system", cause: str = "") -> None
 @api_router.post("/orders")
 async def create_order(body: OrderIn, member: dict = Depends(current_member)):
     items, subtotal = await priced_items(body.items)
+    customer = await checked_customer(body.customer)
     await loyalty.ensure_account(db, member["user_id"], member.get("email", ""), body.customer.full_name)
-    redeem = None
+    redeem, min_balance = None, 0
     if body.loyalty_tier:
-        redeem = loyalty.redemption((await loyalty.load_settings(db))["tiers"], body.loyalty_tier, subtotal)
+        settings = await loyalty.load_settings(db)
+        redeem, min_balance = loyalty.redemption(settings["tiers"], body.loyalty_tier, subtotal), settings["min_balance"]
     totals = order_totals(subtotal, redeem)
     number = f"WM-{random.randint(100000, 999999)}"
     for _ in range(10):
@@ -665,13 +778,13 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
     created = now_iso()
     order = {
         "id": str(uuid.uuid4()), "number": number, "user_id": member["user_id"],
-        "email": member.get("email", ""), "items": items, "customer": body.customer.model_dump(), **totals,
+        "email": member.get("email", ""), "items": items, "customer": customer, **totals,
         "loyalty": redeem, "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
         "history": [{"status": "en_attente", "at": created, "by": "client"}],
         "admin_note": "", "notifications": [], "stock_taken": False,
     }
     if redeem:  # points are taken first (atomic, balance checked), and given back if the order is not saved
-        await loyalty.move_order_points(db, order, "redeemed", redeem["points_used"], by="client")
+        await loyalty.move_order_points(db, order, "redeemed", redeem["points_used"], by="client", min_balance=min_balance)
     try:
         await db.orders.insert_one(dict(order))
     except Exception:
@@ -733,7 +846,7 @@ async def update_my_order(order_id: str, body: OrderIn, member: dict = Depends(c
     current = await _pending_order(order_id, member)
     items, subtotal = await priced_items(body.items)
     # The points discount chosen at checkout is kept (it cannot be changed here)
-    return await _client_change(current, {"items": items, "customer": body.customer.model_dump(),
+    return await _client_change(current, {"items": items, "customer": await checked_customer(body.customer),
                                           **order_totals(subtotal, current.get("loyalty"))}, "modifiee")
 
 
@@ -790,7 +903,9 @@ async def add_address(body: AddressIn, member: dict = Depends(current_member)):
     if count >= MAX_ADDRESSES:
         raise HTTPException(status_code=400, detail=f"Maximum {MAX_ADDRESSES} adresses")
     now = now_iso()
-    doc = {**address_fields(body), "id": str(uuid.uuid4()), "user_id": uid, "is_default": False,
+    fields = address_fields(body)
+    fields["locality_id"] = await fd.check_locality(db, fields.get("locality_id"), fields["gouvernorat"])
+    doc = {**fields, "id": str(uuid.uuid4()), "user_id": uid, "is_default": False,
            "created_at": now, "updated_at": now}
     await db.addresses.insert_one(dict(doc))
     if body.is_default or count == 0:  # the first address is the default one
@@ -802,8 +917,9 @@ async def add_address(body: AddressIn, member: dict = Depends(current_member)):
 async def update_address(address_id: str, body: AddressIn, member: dict = Depends(current_member)):
     uid = member["user_id"]
     await _own_address(uid, address_id)
-    await db.addresses.update_one({"id": address_id, "user_id": uid},
-                                  {"$set": {**address_fields(body), "updated_at": now_iso()}})
+    fields = address_fields(body)
+    fields["locality_id"] = await fd.check_locality(db, fields.get("locality_id"), fields["gouvernorat"])
+    await db.addresses.update_one({"id": address_id, "user_id": uid}, {"$set": {**fields, "updated_at": now_iso()}})
     # Unticking "default" does nothing: there is always one default, changed by choosing another one
     if body.is_default:
         await _make_default(uid, address_id)
@@ -1249,6 +1365,90 @@ async def resend_order_notification(order_id: str, _: dict = Depends(admin_only)
     return with_refs(o)
 
 
+# ---------- Order deletion (super admin) ----------
+# A shipment still live at the carrier: deleting its order would leave a parcel without an order
+LIVE_SHIPMENT = ("sending", "sent", "unknown")
+
+
+class OrderDeleteIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=300)
+    restock: bool = True  # put back the stock the order holds (confirmed, shipped or delivered)
+    force: bool = False  # delete even with a shipment still live at the carrier
+
+
+async def order_dependencies(order: dict) -> dict:
+    """Everything attached to an order, as deleting it would remove or undo it."""
+    oid, uid = order["id"], order.get("user_id")
+    acc = await db.loyalty_accounts.find_one({"user_id": uid}, {"_id": 0, f"orders.{oid}": 1}) if uid else None
+    points = ((acc or {}).get("orders") or {}).get(oid) or {}
+    shipments = await db.shipments.find({"order_id": oid}, {"_id": 0, "id": 1, "status": 1, "barcode": 1,
+                                                            "active_order_id": 1}).to_list(100)
+    return {
+        "order_id": oid, "number": order.get("number", ""), "status": order["status"], "total": order.get("total", 0),
+        "email": order.get("email", ""), "user_id": uid,
+        "stock_units": sum(i["qty"] for i in order["items"]) if _holds_stock(order) else 0,
+        "loyalty_earned": points.get("earned", 0) or 0, "loyalty_redeemed": points.get("redeemed", 0) or 0,
+        "loyalty_transactions": await db.loyalty_transactions.count_documents({"order_id": oid}),
+        "reviews": await db.order_reviews.count_documents({"order_id": oid}),
+        "notifications": await db.notifications.count_documents({"order_id": oid}),
+        "shipments": len(shipments),
+        "live_shipments": [{"id": s["id"], "barcode": s.get("barcode"), "status": s["status"]} for s in shipments
+                           if s.get("active_order_id") and s["status"] in LIVE_SHIPMENT],
+    }
+
+
+@api_router.get("/admin/orders/{order_id}/delete-preview")
+async def order_delete_preview(order_id: str, _: dict = Depends(require_permission("orders.delete"))):
+    order = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not order:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    return await order_dependencies(order)
+
+
+@api_router.delete("/admin/orders/{order_id}")
+async def delete_order(order_id: str, body: OrderDeleteIn, admin: dict = Depends(require_permission("orders.delete"))):
+    """Deletes an order for good, with its dependencies: stock it holds put back, loyalty points it earned or used
+    undone and its loyalty lines removed, its review, its notifications and its shipments. The action is logged."""
+    order = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not order:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    deps = await order_dependencies(order)
+    if deps["live_shipments"] and not body.force:
+        codes = ", ".join(s["barcode"] or s["status"] for s in deps["live_shipments"])
+        raise HTTPException(status_code=409, detail=f"Expédition encore active chez le transporteur ({codes}) : "
+                                                    "annule-la d'abord, ou force la suppression")
+    # Removed first and atomically: a second click or a concurrent call cannot undo the stock or the points twice
+    order = await db.orders.find_one_and_delete({"id": order_id}, projection={"_id": 0})
+    if not order:
+        raise HTTPException(status_code=404, detail="Commande déjà supprimée")
+    by, uid, warnings = _by(admin), order.get("user_id"), []
+    restocked = body.restock and _holds_stock(order)
+    if restocked:
+        await _restock(order, +1)
+    if uid:
+        # The balance goes back to what it would be without this order (it may go below 0 if earned points were spent)
+        for field in ("earned", "redeemed"):
+            if deps[f"loyalty_{field}"]:
+                try:
+                    await loyalty.move_order_points(db, order, field, 0, by=by, cause="Commande supprimée")
+                except loyalty.LoyaltyError as exc:
+                    warnings.append(f"Points ({field}) non régularisés : {exc.detail}")
+        await db.loyalty_accounts.update_one({"user_id": uid}, {"$unset": {f"orders.{order_id}": ""}})
+    deleted = {
+        "loyalty_transactions": (await db.loyalty_transactions.delete_many({"order_id": order_id})).deleted_count,
+        "reviews": (await db.order_reviews.delete_many({"order_id": order_id})).deleted_count,
+        "notifications": (await db.notifications.delete_many({"order_id": order_id})).deleted_count,
+        "shipments": (await db.shipments.delete_many({"order_id": order_id})).deleted_count,
+    }
+    await users_admin.log(db, admin, "order.delete", {"user_id": uid, "email": order.get("email", "")}, {
+        "number": order.get("number"), "status": order["status"], "total": order.get("total", 0),
+        "reason": body.reason.strip(), "restocked_units": deps["stock_units"] if restocked else 0,
+        "loyalty_earned": deps["loyalty_earned"], "loyalty_redeemed": deps["loyalty_redeemed"],
+        "forced": bool(deps["live_shipments"]), "deleted": deleted, "warnings": warnings})
+    return {"ok": True, "number": order.get("number"), "restocked_units": deps["stock_units"] if restocked else 0,
+            "deleted": deleted, "warnings": warnings}
+
+
 @api_router.get("/admin/stats")
 async def admin_stats(_: dict = Depends(admin_only)):
     orders = await db.orders.find({"status": {"$ne": "annulee"}}, {"_id": 0, "total": 1, "status": 1}).to_list(5000)
@@ -1261,25 +1461,143 @@ async def admin_stats(_: dict = Depends(admin_only)):
             "revenue": round(sum(o["total"] for o in orders), 3)}
 
 
+# ---------- Users (back-office) ----------
+class BlockIn(BaseModel):
+    blocked: bool
+    reason: str = Field(default="", max_length=300)
+
+
+class UserNoteIn(BaseModel):
+    note: str = Field(default="", max_length=2000)
+
+
+async def staff_target(user_id: str) -> dict:
+    target = await db.users.find_one({"user_id": user_id, **IN_ENV}, {"_id": 0})
+    if target is None:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable")
+    return target
+
+
+def user_rights(actor: dict, target: dict) -> dict:
+    """What the actor may do on this account (the buttons the back-office shows)."""
+    try:
+        users_admin.check_can_act(actor, target)
+        can_act = True
+    except HTTPException:
+        can_act = False
+    return {"roles": users_admin.assignable_roles(actor) if can_act else [], "block": can_act, "note": can_act,
+            "self": actor["user_id"] == target["user_id"]}
+
+
 @api_router.get("/users")
-async def list_users(admin: dict = Depends(admin_only)):
-    people = await db.users.find(IN_ENV, {"_id": 0}).to_list(1000)
-    return {"roles": [r for r in ROLES if RANK[r] <= RANK[admin["role"]]],
-            "users": [{**p, "role": effective_role(p.get("role"))} for p in people]}
+async def list_users(q: Optional[str] = Query(default=None, max_length=80), role: Optional[str] = None,
+                     status: Optional[str] = None, sort: str = "new",
+                     page: int = Query(default=1, ge=1, le=10000), limit: int = Query(default=25, ge=1, le=100),
+                     admin: dict = Depends(require_permission("users.view"))):
+    out = await users_admin.list_users(db, IN_ENV, q, role, status, sort, page, limit)
+    for u in out["users"]:
+        u["can"] = user_rights(admin, u)
+    return {**out, "roles": users_admin.assignable_roles(admin), "all_roles": ROLES,
+            "summary": await users_admin.summary(db, IN_ENV),
+            "permissions": users_admin.PERMISSIONS, "permission_labels": users_admin.PERMISSION_LABELS}
+
+
+@api_router.get("/users/export")
+async def export_users(q: Optional[str] = Query(default=None, max_length=80), role: Optional[str] = None,
+                       status: Optional[str] = None, sort: str = "new",
+                       _: dict = Depends(require_permission("users.view"))):
+    return {"users": await users_admin.export_users(db, IN_ENV, q, role, status, sort)}
+
+
+@api_router.get("/users/{user_id}")
+async def user_detail(user_id: str, admin: dict = Depends(require_permission("users.view"))):
+    u = await staff_target(user_id)
+    stats = (await users_admin.order_stats(db, [user_id])).get(user_id)
+    acc = await db.loyalty_accounts.find_one({"user_id": user_id}, {"_id": 0, "card_number": 1, "balance": 1,
+                                                                     "earned_total": 1, "used_total": 1})
+    orders = await db.orders.find({"user_id": user_id}, {"_id": 0, "id": 1, "number": 1, "status": 1, "total": 1,
+                                                         "created_at": 1, "items": 1}).sort("created_at", -1).to_list(10)
+    return {
+        **users_admin.row(u, stats, (acc or {}).get("balance")),
+        "admin_note": u.get("admin_note", ""), "note_updated_at": u.get("note_updated_at"),
+        "note_updated_by": u.get("note_updated_by", ""), "blocked_by": u.get("blocked_by", ""),
+        "loyalty": acc,
+        "addresses": await db.addresses.count_documents({"user_id": user_id}),
+        "wishlist": await db.wishlist.count_documents({"user_id": user_id}),
+        "reviews": await db.order_reviews.count_documents({"user_id": user_id}),
+        "recent_orders": [{**{k: o.get(k) for k in ("id", "number", "status", "total", "created_at")},
+                           "items": sum(i.get("qty", 1) for i in o.get("items", []))} for o in orders],
+        "history": (await users_admin.audit_list(db, target_id=user_id, limit=50))["items"],
+        "permissions": users_admin.permissions_for(u.get("role")),
+        "can": user_rights(admin, u),
+    }
 
 
 @api_router.patch("/users/{user_id}/role")
-async def set_role(user_id: str, body: RoleIn, admin: dict = Depends(admin_only)):
-    if body.role not in ROLES or RANK[body.role] > RANK[admin["role"]]:
-        raise HTTPException(status_code=403, detail="Not allowed")
-    target = await db.users.find_one({"user_id": user_id, **IN_ENV}, {"_id": 0})
-    if target is None:
-        raise HTTPException(status_code=404, detail="Not found")
-    if (effective_role(target.get("role")) == "admin" and body.role != "admin"
-            and await db.users.count_documents({"role": "admin", **IN_ENV}) <= 1):
-        raise HTTPException(status_code=409, detail="Keep at least one admin")
-    await db.users.update_one({"user_id": user_id}, {"$set": {"role": body.role}})
+async def set_role(user_id: str, body: RoleIn, admin: dict = Depends(require_permission("users.view"))):
+    target = await staff_target(user_id)
+    before = effective_role(target.get("role"))
+    users_admin.check_role_change(admin, target, body.role, await users_admin.active_superadmins(db, IN_ENV))
+    if before != body.role:
+        await db.users.update_one({"user_id": user_id}, {"$set": {"role": body.role}})
+        await users_admin.log(db, admin, "user.role", target, {"from": before, "to": body.role})
     return {"user_id": user_id, "role": body.role}
+
+
+@api_router.patch("/users/{user_id}/block")
+async def set_blocked(user_id: str, body: BlockIn, admin: dict = Depends(require_permission("users.view"))):
+    target = await staff_target(user_id)
+    users_admin.check_block(admin, target, body.blocked, await users_admin.active_superadmins(db, IN_ENV))
+    reason = body.reason.strip()
+    if body.blocked and len(reason) < 3:
+        raise HTTPException(status_code=400, detail="Indique le motif de la suspension")
+    if body.blocked:
+        change = {"$set": {"blocked": True, "blocked_reason": reason, "blocked_at": now_iso(), "blocked_by": _by(admin)}}
+    else:
+        change = {"$set": {"blocked": False}, "$unset": {"blocked_reason": "", "blocked_at": "", "blocked_by": ""}}
+    if bool(target.get("blocked")) != body.blocked or (body.blocked and reason != target.get("blocked_reason")):
+        await db.users.update_one({"user_id": user_id}, change)
+        await users_admin.log(db, admin, "user.block" if body.blocked else "user.unblock", target,
+                              {"reason": reason} if reason else {})
+    return await user_detail(user_id, admin)
+
+
+@api_router.patch("/users/{user_id}/note")
+async def set_user_note(user_id: str, body: UserNoteIn, admin: dict = Depends(require_permission("users.view"))):
+    target = await staff_target(user_id)
+    users_admin.check_can_act(admin, target)
+    note = body.note.strip()
+    if note != (target.get("admin_note") or ""):
+        await db.users.update_one({"user_id": user_id}, {"$set": {"admin_note": note, "note_updated_at": now_iso(),
+                                                                  "note_updated_by": _by(admin)}})
+        await users_admin.log(db, admin, "user.note", target, {"length": len(note)})
+    return await user_detail(user_id, admin)
+
+
+@api_router.post("/users/{user_id}/sync")
+async def sync_user(user_id: str, admin: dict = Depends(require_permission("users.view"))):
+    """Takes the e-mail and name again from Clerk (they are only copied when the account is created)."""
+    target = await staff_target(user_id)
+    try:
+        data = await run_in_threadpool(_clerk_user, user_id)
+    except requests.HTTPError as e:
+        status = e.response.status_code if e.response is not None else 502
+        raise HTTPException(status_code=404 if status == 404 else 502,
+                            detail="Compte introuvable chez Clerk" if status == 404 else "Clerk indisponible")
+    profile = profile_from_clerk(data)
+    changed = {k: v for k, v in profile.items() if v and v != target.get(k)}
+    if changed:
+        await db.users.update_one({"user_id": user_id}, {"$set": changed})
+        await users_admin.log(db, admin, "user.sync", target, {"fields": sorted(changed)})
+    return await user_detail(user_id, admin)
+
+
+@api_router.get("/admin/audit")
+async def admin_audit(action: Optional[str] = None, target_id: Optional[str] = None, actor_id: Optional[str] = None,
+                      page: int = Query(default=1, ge=1, le=10000), limit: int = Query(default=50, ge=1, le=100),
+                      _: dict = Depends(require_permission("users.audit"))):
+    return {**await users_admin.audit_list(db, target_id, action, actor_id, page, limit),
+            "actions": list(users_admin.AUDIT_ACTIONS)}
 
 # ---------- Loyalty programme ----------
 async def loyalty_overview(user_id: str, account: dict) -> dict:
@@ -1287,8 +1605,10 @@ async def loyalty_overview(user_id: str, account: dict) -> dict:
     settings = await loyalty.load_settings(db)
     open_orders = await db.orders.find({"user_id": user_id, "status": {"$in": ["en_attente", "confirmee", "expediee"]}},
                                        {"_id": 0, "items": 1, "loyalty": 1}).to_list(200)
-    tiers = [{**t, "affordable": account["balance"] >= t["points"]} for t in settings["tiers"] if t["active"]]
+    unlocked = loyalty.can_redeem(account["balance"], settings["min_balance"])
+    tiers = [{**t, "affordable": unlocked and account["balance"] >= t["points"]} for t in settings["tiers"] if t["active"]]
     return {**account, "pending_points": sum(loyalty.order_points(o) for o in open_orders), "tiers": tiers,
+            "min_balance": settings["min_balance"], "can_redeem": unlocked,
             "points_per_dt": settings["points_per_dt"], "welcome_bonus": settings["welcome_bonus"],
             "history": await loyalty.history(db, user_id)}
 
@@ -1313,8 +1633,10 @@ async def admin_loyalty_settings(_: dict = Depends(admin_only)):
 
 
 @api_router.put("/admin/loyalty/settings")
-async def update_loyalty_settings(body: LoyaltySettingsIn, _: dict = Depends(admin_only)):
-    return await loyalty.save_tiers(db, [t.model_dump() for t in body.tiers])
+async def update_loyalty_settings(body: LoyaltySettingsIn, admin: dict = Depends(require_permission("loyalty.settings"))):
+    saved = await loyalty.save_settings(db, [t.model_dump() for t in body.tiers], body.min_balance)
+    await users_admin.log(db, admin, "loyalty.settings", details={"tiers": len(body.tiers), "min_balance": body.min_balance})
+    return saved
 
 
 @api_router.get("/admin/loyalty/accounts")
@@ -1346,15 +1668,339 @@ async def adjust_loyalty(user_id: str, body: LoyaltyAdjustIn, admin: dict = Depe
 
 # ---------- Seed ----------
 # ---------- Order reviews (EPIC 06) ----------
+# ---------- Transporteur First Delivery (FD-01 … FD-09): rules in first_delivery.py ----------
+FD = "/admin/carriers/first-delivery"
+SHIPMENT_LIST_HIDDEN = {"_id": 0, "payload": 0, "errors": 0}
+
+
+async def order_customers(order_ids) -> dict:
+    """Name, phone and place of the client of each order (read from the order, so always up to date)."""
+    ids = [i for i in dict.fromkeys(order_ids) if i]
+    if not ids:
+        return {}
+    docs = await db.orders.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "customer": 1, "email": 1}).to_list(len(ids))
+    out = {}
+    for o in docs:
+        c = o.get("customer") or {}
+        out[o["id"]] = {"name": c.get("full_name", ""), "phone": c.get("phone", ""), "email": o.get("email", ""),
+                        "city": ", ".join(filter(None, [c.get("locality"), c.get("delegation"), c.get("gouvernorat") or c.get("city")]))}
+    return out
+
+
+async def with_customers(shipments: list) -> list:
+    customers = await order_customers(s.get("order_id") for s in shipments)
+    return [{**s, "customer": customers.get(s.get("order_id"))} for s in shipments]
+
+
+async def orders_matching_customer(q: str) -> list:
+    """Orders whose client name or phone matches the search (digits compared without spaces)."""
+    rx = {"$regex": re.escape(q), "$options": "i"}
+    ors = [{"customer.full_name": rx}, {"customer.phone": rx}]
+    digits = re.sub(r"\D", "", q)
+    if len(digits) >= 4:  # « 20 123 456 » finds « 20123456 » and the other way round
+        ors.append({"customer.phone": {"$regex": r"\D*".join(digits)}})
+    docs = await db.orders.find({"$or": ors}, {"_id": 0, "id": 1}).to_list(500)
+    return [d["id"] for d in docs]
+
+
+class CarrierConfigIn(BaseModel):
+    enabled: Optional[bool] = None
+    api_url: Optional[str] = Field(default=None, max_length=200)
+    token: Optional[str] = Field(default=None, max_length=4000)  # "" removes the saved token; never sent back
+    fragile_default: Optional[bool] = None
+    open_parcel_default: Optional[bool] = None
+    auto_sync: Optional[bool] = None
+
+
+class ShipmentOptionsIn(BaseModel):
+    fragile: Optional[bool] = None  # None = default from the configuration
+    open_parcel: Optional[bool] = None
+    commentaire: Optional[str] = Field(default=None, max_length=250)  # None = the client's note
+    exchanges: int = Field(default=0, ge=0, le=20)
+
+
+class ShipmentCreateIn(ShipmentOptionsIn):
+    force: bool = False  # resend an uncertain shipment without looking for it at the carrier first
+
+
+class BulkShipmentIn(ShipmentOptionsIn):
+    order_ids: List[str] = Field(min_length=1, max_length=fd.MAX_BATCH)
+
+
+class ShipmentIdsIn(BaseModel):
+    shipment_ids: List[str] = Field(min_length=1, max_length=fd.MAX_BATCH)
+    reason: str = Field(default="", max_length=300)
+
+
+class LinkBarcodeIn(BaseModel):
+    barcode: str = Field(min_length=12, max_length=12, pattern=r"^\d{12}$")
+    order_id: str = Field(default="", max_length=60)
+    order_number: str = Field(default="", max_length=20)  # used when order_id is empty (search results)
+
+
+class OrderLocalityIn(BaseModel):
+    locality_id: int = Field(ge=1)
+
+
+class CarrierSearchIn(BaseModel):
+    barcode: str = Field(default="", max_length=12)
+    date_from: str = Field(default="", pattern=r"^(|\d{4}-\d{2}-\d{2})$")
+    date_to: str = Field(default="", pattern=r"^(|\d{4}-\d{2}-\d{2})$")
+    state: Optional[int] = None
+    page: int = Field(default=1, ge=1, le=10000)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+def _by(admin: dict) -> str:
+    return admin.get("email") or "admin"
+
+
+def _options(body: ShipmentOptionsIn) -> dict:
+    return body.model_dump(include={"fragile", "open_parcel", "commentaire", "exchanges"})
+
+
+def _date_range(date_from: Optional[str], date_to: Optional[str]) -> dict:
+    for d in (date_from, date_to):
+        if d and not re.match(DATE_RX, d):
+            raise HTTPException(status_code=400, detail="Date invalide (AAAA-MM-JJ)")
+    return {**({"$gte": date_from} if date_from else {}), **({"$lte": date_to + "T23:59:59.999999+00:00"} if date_to else {})}
+
+
+@api_router.get("/localities")
+async def public_localities(gouvernorat: Optional[str] = Query(default=None, max_length=40),
+                            q: Optional[str] = Query(default=None, max_length=80)):
+    """Delivery localities for the address forms (FD-US-006): only the carrier's ids and names."""
+    if not gouvernorat and not (q and q.strip()):
+        return {"items": []}
+    return {"items": await fd.list_localities(db, gouvernorat, q)}
+
+
+@api_router.get(f"{FD}/config")
+async def carrier_config(_: dict = Depends(admin_only)):
+    return fd.public_config(await fd.load_config(db))
+
+
+@api_router.put(f"{FD}/config")
+async def update_carrier_config(body: CarrierConfigIn, admin: dict = Depends(require_permission("carrier.config"))):
+    saved = await fd.save_config(db, body.model_dump(), _by(admin))
+    changed = body.model_dump(exclude_none=True)
+    # The token itself is never written to the log, only the fact that it changed
+    await users_admin.log(db, admin, "carrier.config", details={
+        "fields": sorted(changed), **{k: v for k, v in changed.items() if k != "token"}})
+    return saved
+
+
+@api_router.post(f"{FD}/test")
+async def test_carrier(_: dict = Depends(admin_only)):
+    return await fd.test_connection(db)
+
+
+@api_router.post(f"{FD}/localities/sync")
+async def sync_carrier_localities(_: dict = Depends(admin_only)):
+    return await fd.sync_localities(db, await fd.make_client(db, require_enabled=False))
+
+
+@api_router.get(f"{FD}/localities")
+async def carrier_localities(gouvernorat: Optional[str] = None, q: Optional[str] = Query(default=None, max_length=80),
+                             inactive: bool = False, _: dict = Depends(admin_only)):
+    items = await fd.list_localities(db, gouvernorat, q, include_inactive=inactive, limit=5000)
+    config = await fd.load_config(db)
+    return {"items": items, "count": len(items), "synced_at": config.get("localities_synced_at")}
+
+
+async def _to_ship(limit: int = 200) -> list:
+    """FD-US-033: confirmed orders with no shipment at the carrier yet, and why each one can or cannot be sent."""
+    query = {"status": "confirmee", "$or": [{"shipment": None}, {"shipment.status": {"$in": ["failed", "unknown", "cancelled"]}}]}
+    orders = await db.orders.find(query, {"_id": 0, "id": 1, "number": 1, "customer": 1, "total": 1, "status": 1, "items": 1,
+                                          "created_at": 1, "shipment": 1}).sort("created_at", 1).to_list(limit)
+    ids = {o["customer"].get("locality_id") for o in orders if o.get("customer", {}).get("locality_id")}
+    locs = {l["locality_id"]: l async for l in db.carrier_localities.find({"carrier": fd.CARRIER, "locality_id": {"$in": list(ids)}}, {"_id": 0})}
+    return [{"id": o["id"], "number": o["number"], "total": o["total"], "created_at": o["created_at"], "customer": o["customer"],
+             "units": sum(i["qty"] for i in o["items"]), "shipment": o.get("shipment"),
+             "locality": fd.locality_view(locs[o["customer"]["locality_id"]]) if o["customer"].get("locality_id") in locs else None,
+             "problems": fd.order_problems(o, locs.get(o["customer"].get("locality_id")))} for o in orders]
+
+
+@api_router.get(f"{FD}/overview")
+async def carrier_overview(_: dict = Depends(admin_only)):
+    by_status = {d["_id"]: d["n"] async for d in db.shipments.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
+    by_state = {str(d["_id"]): d["n"] async for d in db.shipments.aggregate(
+        [{"$match": {"status": "sent"}}, {"$group": {"_id": "$state_code", "n": {"$sum": 1}}}])}
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    errors_24h = await db.carrier_logs.count_documents({"ok": False, "at": {"$gte": since}})
+    config = fd.public_config(await fd.load_config(db))
+    return {"config": config, "by_status": {s: by_status.get(s, 0) for s in fd.SEND_STATUSES}, "by_state": by_state,
+            "errors_24h": errors_24h, "to_ship": await _to_ship(), "states": fd.STATES, "final_states": fd.FINAL_STATES,
+            "max_batch": fd.MAX_BATCH}
+
+
+@api_router.get("/admin/shipments")
+async def admin_shipments(status: Optional[str] = None, state: Optional[int] = None, q: Optional[str] = Query(default=None, max_length=80),
+                          date_from: Optional[str] = None, date_to: Optional[str] = None, pickup: Optional[str] = None,
+                          page: int = Query(default=1, ge=1, le=10000), limit: int = Query(default=50, ge=1, le=200),
+                          _: dict = Depends(admin_only)):
+    """FD-05/06: shipments known to WMARKET, by send status, carrier state, period, barcode or order number."""
+    query: dict = {}
+    if status:
+        query["status"] = status
+    if state is not None:
+        query["state_code"] = state
+    if q and q.strip():
+        rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+        query["$or"] = [{"barcode": rx}, {"order_number": rx}, {"order_id": {"$in": await orders_matching_customer(q.strip())}}]
+    if date_from or date_to:
+        query["created_at"] = _date_range(date_from, date_to)
+    if pickup == "none":
+        query["pickup_id"] = None
+    elif pickup == "any":
+        query["pickup_id"] = {"$type": "string"}
+    total = await db.shipments.count_documents(query)
+    items = await db.shipments.find(query, SHIPMENT_LIST_HIDDEN).sort("created_at", -1).skip((page - 1) * limit).to_list(limit)
+    return {"items": await with_customers(items), "total": total, "page": page, "pages": max(1, -(-total // limit)), "limit": limit}
+
+
+@api_router.get("/admin/shipments/{shipment_id}")
+async def admin_shipment(shipment_id: str, _: dict = Depends(admin_only)):
+    s = await db.shipments.find_one({"id": shipment_id}, {"_id": 0})
+    if not s:
+        raise HTTPException(status_code=404, detail="Expédition introuvable")
+    logs = await db.carrier_logs.find({"shipment_ids": shipment_id}, {"_id": 0, "expires_at": 0}).sort("at", -1).to_list(30)
+    return {**(await with_customers([s]))[0], "logs": logs}
+
+
+@api_router.get("/admin/orders/{order_id}/shipments")
+async def order_shipments(order_id: str, _: dict = Depends(admin_only)):
+    """Every shipment of an order (the cancelled ones too), newest first."""
+    return await db.shipments.find({"order_id": order_id}, {"_id": 0}).sort("created_at", -1).to_list(50)
+
+
+@api_router.post("/admin/orders/{order_id}/shipment/preview")
+async def preview_shipment(order_id: str, body: ShipmentOptionsIn, _: dict = Depends(admin_only)):
+    return await fd.preview(db, order_id, _options(body))
+
+
+@api_router.post("/admin/orders/{order_id}/shipment")
+async def create_shipment(order_id: str, body: ShipmentCreateIn, admin: dict = Depends(admin_only)):
+    return await fd.create_shipment(db, await fd.make_client(db), order_id, _by(admin), _options(body), force=body.force)
+
+
+@api_router.patch("/admin/orders/{order_id}/locality")
+async def set_order_locality(order_id: str, body: OrderLocalityIn, _: dict = Depends(admin_only)):
+    """FD-US-006: the back office picks a valid locality; the gouvernorat, délégation and ville follow it."""
+    loc = await fd.get_locality(db, body.locality_id)
+    if not loc or not loc.get("active", True):
+        raise HTTPException(status_code=400, detail="Localité inconnue")
+    gov = next((g for g in GOUVERNORATS if fd.gov_key(g) == loc["gov_key"]), None)
+    if not gov:
+        raise HTTPException(status_code=400, detail=f"Gouvernorat inconnu : {loc['governorate_name']}")
+    if await db.shipments.find_one({"order_id": order_id, "status": {"$in": ["sending", "sent"]}}, {"_id": 1}):
+        raise HTTPException(status_code=409, detail="Expédition déjà envoyée : annule-la avant de changer l'adresse")
+    o = await db.orders.find_one_and_update(
+        {"id": order_id}, {"$set": {"customer.locality_id": loc["locality_id"], "customer.city": gov,
+                                    "customer.delegation": loc["delegation_name"], "customer.locality": loc["locality_name"]}},
+        projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not o:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    return with_refs(o)
+
+
+@api_router.post("/admin/shipments/bulk-create")
+async def bulk_create_shipments(body: BulkShipmentIn, admin: dict = Depends(admin_only)):
+    return await fd.bulk_create(db, await fd.make_client(db), body.order_ids, _by(admin), _options(body))
+
+
+@api_router.post("/admin/shipments/link")
+async def link_shipment(body: LinkBarcodeIn, admin: dict = Depends(admin_only)):
+    """Attaches an existing First Delivery barcode to an order that was not synchronised."""
+    if not body.order_id and not body.order_number:
+        raise HTTPException(status_code=400, detail="Commande manquante")
+    return await fd.link_barcode(db, await fd.make_client(db), body.barcode, _by(admin), body.order_id, body.order_number)
+
+
+@api_router.post("/admin/shipments/sync")
+async def sync_shipments(_: dict = Depends(admin_only)):
+    return await fd.sync_statuses(db, await fd.make_client(db), budget_s=25)
+
+
+@api_router.post("/admin/shipments/retry-due")
+async def retry_shipments(_: dict = Depends(admin_only)):
+    return await fd.retry_due(db, await fd.make_client(db), limit=10, budget_s=25)
+
+
+@api_router.post("/admin/shipments/cancel")
+async def cancel_shipments(body: ShipmentIdsIn, admin: dict = Depends(admin_only)):
+    return await fd.cancel_shipments(db, await fd.make_client(db), body.shipment_ids, _by(admin), body.reason)
+
+
+@api_router.post("/admin/shipments/{shipment_id}/refresh")
+async def refresh_shipment(shipment_id: str, _: dict = Depends(admin_only)):
+    return await fd.refresh_one(db, await fd.make_client(db), shipment_id)
+
+
+@api_router.post(f"{FD}/search")
+async def search_carrier(body: CarrierSearchIn, _: dict = Depends(admin_only)):
+    return await fd.search_remote(db, await fd.make_client(db), body.barcode, body.date_from, body.date_to, body.state,
+                                  body.page, body.limit)
+
+
+@api_router.get("/admin/pickups")
+async def admin_pickups(page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(admin_only)):
+    total = await db.pickups.count_documents({})
+    items = await db.pickups.find({}, {"_id": 0}).sort("created_at", -1).skip((page - 1) * 50).to_list(50)
+    # The client of each parcel of the pickup, in the same order as its barcodes
+    ship = {s["id"]: s.get("order_id") for s in await db.shipments.find(
+        {"id": {"$in": [sid for p in items for sid in p.get("shipment_ids", [])]}}, {"_id": 0, "id": 1, "order_id": 1}).to_list(5000)}
+    customers = await order_customers(ship.values())
+    for p in items:
+        p["customers"] = [customers.get(ship.get(sid)) for sid in p.get("shipment_ids", [])]
+    return {"items": items, "total": total, "page": page, "pages": max(1, -(-total // 50))}
+
+
+@api_router.post("/admin/pickups")
+async def create_pickup(body: ShipmentIdsIn, admin: dict = Depends(admin_only)):
+    return await fd.create_pickup(db, await fd.make_client(db), body.shipment_ids, _by(admin))
+
+
+@api_router.post("/admin/pickups/{pickup_id}/print")
+async def print_pickup(pickup_id: str, admin: dict = Depends(admin_only)):
+    return await fd.print_pickup(db, await fd.make_client(db), pickup_id, _by(admin))
+
+
+@api_router.get(f"{FD}/logs")
+async def carrier_logs(ok: Optional[bool] = None, operation: Optional[str] = Query(default=None, max_length=30),
+                       page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(admin_only)):
+    """FD-US-030/031: every call to the carrier (request, answer, duration, error)."""
+    query: dict = {}
+    if ok is not None:
+        query["ok"] = ok
+    if operation:
+        query["operation"] = operation
+    total = await db.carrier_logs.count_documents(query)
+    items = await db.carrier_logs.find(query, {"_id": 0, "expires_at": 0}).sort("at", -1).skip((page - 1) * 50).to_list(50)
+    return {"items": items, "total": total, "page": page, "pages": max(1, -(-total // 50))}
+
+
+@api_router.get("/cron/first-delivery")
+async def cron_first_delivery(authorization: str = Header(default="")):
+    """Vercel Cron (vercel.json): sends `Authorization: Bearer $CRON_SECRET`."""
+    secret = os.environ.get("CRON_SECRET", "")
+    if not secret or not hmac.compare_digest(authorization, f"Bearer {secret}"):
+        raise HTTPException(status_code=401, detail="Non autorisé")
+    return await fd.run_scheduled(db)
+
+
 api_v1 = APIRouter(prefix="/api/v1")
 REVIEW_PAGE = 12
 
 
 async def ask_for_review(order: dict) -> None:
-    """The order is delivered: ask its client for a review, once per order (e-mail + prompt in /compte)."""
+    """The order is delivered: ask its client for a review, once per order (site notification + e-mail)."""
     try:
         o = await reviews.request_review(db, order)
-        if not o or not o.get("email") or not notify.email_enabled():
+        if not o:
+            return
+        await notifications.add_review_request(db, o)
+        if not o.get("email") or not notify.email_enabled():
             return
         sent = await run_notifications(notify.notify_review_request, o)
         await db.orders.update_one({"id": o["id"]}, {"$push": {"notifications": {"$each": sent}}})
@@ -1365,7 +2011,29 @@ async def ask_for_review(order: dict) -> None:
 @api_v1.post("/reviews", status_code=201)
 async def post_review(body: ReviewIn, member: dict = Depends(current_member)):
     """US-06.1: the client reviews one of their delivered orders, once. The review waits for moderation."""
-    return await reviews.create_review(db, member["user_id"], body.order_id, body.rating, body.comment)
+    review = await reviews.create_review(db, member["user_id"], body.order_id, body.rating, body.comment)
+    await notifications.close_review_request(db, member["user_id"], body.order_id)
+    return review
+
+
+@api_v1.get("/notifications")
+async def my_notifications(member: dict = Depends(current_member)):
+    """The client's site notifications (latest first) and how many are unread."""
+    await notifications.prune_review_requests(db, member["user_id"])
+    await notifications.backfill_review_requests(db, member["user_id"])
+    return await notifications.inbox(db, member["user_id"])
+
+
+@api_v1.post("/notifications/read")
+async def read_all_notifications(member: dict = Depends(current_member)):
+    await notifications.mark_read(db, member["user_id"])
+    return await notifications.inbox(db, member["user_id"])
+
+
+@api_v1.post("/notifications/{notification_id}/read")
+async def read_notification(notification_id: str, member: dict = Depends(current_member)):
+    await notifications.mark_read(db, member["user_id"], notification_id)
+    return await notifications.inbox(db, member["user_id"])
 
 
 @api_v1.get("/reviews")
@@ -1533,6 +2201,12 @@ async def seed_products():
 @app.exception_handler(loyalty.LoyaltyError)
 async def loyalty_error(_, exc: loyalty.LoyaltyError):
     return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
+
+
+@app.exception_handler(fd.CarrierError)
+async def carrier_error(_, exc: fd.CarrierError):
+    headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+    return JSONResponse(status_code=exc.status, content={"detail": exc.detail, "retryable": exc.retryable}, headers=headers)
 
 
 @app.exception_handler(reviews.ReviewError)

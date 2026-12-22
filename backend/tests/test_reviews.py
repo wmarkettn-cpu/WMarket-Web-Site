@@ -8,7 +8,7 @@ except ModuleNotFoundError:
     import reviews
     import server
 
-from test_loyalty import Collection, run
+from test_loyalty import Collection, _match, run
 
 
 class FakeDB:
@@ -166,6 +166,14 @@ class QueryCollection(Collection):
         d = await super().find_one(flt)
         return _project(d, projection) if d else None
 
+    async def update_many(self, flt, update):
+        for d in self.docs:
+            if _match(d, flt):
+                self._apply(d, update)
+
+    async def delete_many(self, flt):
+        self.docs = [d for d in self.docs if not _match(d, flt)]
+
     async def count_documents(self, flt):
         return len(super().find(flt).docs)
 
@@ -186,6 +194,7 @@ def test_review_flow_through_the_api(monkeypatch):
     from fastapi.testclient import TestClient
     db = FakeDB(order("expediee"), order("livree", oid="o2", user="u2", name="Amira K"))
     db.order_reviews = QueryCollection(unique=("id", "order_id"))
+    db.notifications = QueryCollection(unique=("id",))
     monkeypatch.setattr(server, "db", db)
     asked = []
 
@@ -210,12 +219,18 @@ def test_review_flow_through_the_api(monkeypatch):
         api.patch("/api/admin/orders/o1/status", json={"status": "expediee", "notify": False})
         api.patch("/api/admin/orders/o1/status", json={"status": "livree", "notify": False})
         assert asked == ["notify_review_request"]  # …and only once per order
+        inbox = api.get("/api/v1/notifications").json()  # site notification, also once per order
+        assert inbox["unread"] == 1 and len(inbox["items"]) == 1
+        n = inbox["items"][0]
+        assert n["type"] == "review_request" and n["link"] == "/compte?avis=o1" and "user_id" not in n
 
         r = api.post("/api/v1/reviews", json={"order_id": "o1", "rating": 4, "comment": "Rapide"})
         assert r.status_code == 201 and r.json()["status"] == "pending"
         assert api.post("/api/v1/reviews", json={"order_id": "o1", "rating": 1}).status_code == 409
         assert api.post("/api/v1/reviews", json={"order_id": "o1", "rating": 7}).status_code == 422
         rid = r.json()["id"]
+        inbox = api.get("/api/v1/notifications").json()  # reviewing closes the request
+        assert inbox["unread"] == 0 and inbox["items"][0]["done_at"]
         pub = api.get("/api/v1/reviews").json()
         assert pub["items"] == [] and pub["stats"]["count"] == 0  # pending: never public
         assert api.get("/api/v1/reviews/me").json()[0]["status"] == "pending"
@@ -235,3 +250,37 @@ def test_review_flow_through_the_api(monkeypatch):
         assert [m["to"] for m in queue["items"][0]["moderation"]] == ["pending", "approved", "rejected"]
     finally:
         server.app.dependency_overrides.clear()
+
+
+def test_notifications_read_and_backfill():
+    from notifications import add_review_request, backfill_review_requests, close_review_request, inbox, mark_read
+    db = FakeDB({**order(), "review_request": {"at": "x"}}, {**order(oid="o2"), "review_request": {"at": "x"}}, order(oid="o3"))
+    db.order_reviews = QueryCollection(unique=("id", "order_id"))
+    db.notifications = QueryCollection(unique=("id",))
+    run(db.order_reviews.insert_one({"id": "r", "order_id": "o2", "user_id": "u1"}))
+    run(backfill_review_requests(db, "u1"))  # o1 asked and not reviewed; o2 reviewed; o3 never asked
+    assert [n["order_id"] for n in db.notifications.docs] == ["o1"]
+    assert run(add_review_request(db, order())) is False and len(db.notifications.docs) == 1
+    assert run(inbox(db, "other"))["unread"] == 0  # a client only sees their own notifications
+    run(mark_read(db, "other"))
+    assert run(inbox(db, "u1"))["unread"] == 1
+    run(mark_read(db, "u1", db.notifications.docs[0]["id"]))
+    run(mark_read(db, "u1"))
+    box = run(inbox(db, "u1"))  # read, but no review yet: still shown and counted
+    assert box["unread"] == 1 and box["items"][0]["open"] is True
+    run(close_review_request(db, "u1", "o1"))
+    box = run(inbox(db, "u1"))
+    assert box["unread"] == 0 and box["items"][0]["open"] is False
+
+
+def test_review_request_removed_when_order_deleted_or_no_longer_delivered():
+    from notifications import add_review_request, inbox, prune_review_requests
+    db = FakeDB(order(), order(oid="o2"), order(oid="o3"))
+    db.notifications = QueryCollection(unique=("id",))
+    for oid in ("o1", "o2", "o3"):
+        run(add_review_request(db, order(oid=oid)))
+    db.orders.docs = [o for o in db.orders.docs if o["id"] != "o1"]  # deleted
+    db.orders.docs[0]["status"] = "annulee"  # o2 cancelled after delivery
+    run(prune_review_requests(db, "u1"))
+    box = run(inbox(db, "u1"))
+    assert [n["order_id"] for n in box["items"]] == ["o3"] and box["unread"] == 1

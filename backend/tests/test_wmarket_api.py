@@ -299,23 +299,37 @@ class TestOrders:
 # ---- Users / roles admin ----
 class TestUsers:
     def test_list_users(self):
-        r = requests.get(f"{API}/users", headers=hdr("admin"))
+        r = requests.get(f"{API}/users", headers=hdr("admin"), params={"limit": 100})
         assert r.status_code == 200
         d = r.json()
-        assert set(d["roles"]) == {"admin", "member"}
+        assert d["roles"] == []  # only a super admin changes roles
         assert TOK["member"]["user_id"] in [u["user_id"] for u in d["users"]]
+        r = requests.get(f"{API}/users", headers=hdr("superadmin"))
+        assert set(r.json()["roles"]) == {"superadmin", "admin", "member"}
 
-    def test_role_change_and_last_admin(self):
+    def test_role_change_and_last_superadmin(self):
         uid = TOK["member2"]["user_id"]
-        r = requests.patch(f"{API}/users/{uid}/role", headers=hdr("admin"), json={"role": "admin"})
+        assert requests.patch(f"{API}/users/{uid}/role", headers=hdr("admin"), json={"role": "admin"}).status_code == 403
+        r = requests.patch(f"{API}/users/{uid}/role", headers=hdr("superadmin"), json={"role": "admin"})
         assert r.status_code == 200 and r.json()["role"] == "admin"
         assert requests.get(f"{API}/me", headers=hdr("member2")).json()["role"] == "admin"
-        r = requests.patch(f"{API}/users/{uid}/role", headers=hdr("admin"), json={"role": "member"})
+        r = requests.patch(f"{API}/users/{uid}/role", headers=hdr("superadmin"), json={"role": "member"})
         assert r.status_code == 200
-        r = requests.patch(f"{API}/users/{TOK['admin']['user_id']}/role", headers=hdr("admin"), json={"role": "member"})
-        assert r.status_code == 409
-        assert requests.patch(f"{API}/users/nope/role", headers=hdr("admin"), json={"role": "member"}).status_code == 404
-        assert requests.patch(f"{API}/users/{uid}/role", headers=hdr("admin"), json={"role": "god"}).status_code == 403
+        r = requests.patch(f"{API}/users/{TOK['superadmin']['user_id']}/role", headers=hdr("superadmin"), json={"role": "member"})
+        assert r.status_code == 400  # own account
+        assert requests.patch(f"{API}/users/nope/role", headers=hdr("superadmin"), json={"role": "member"}).status_code == 404
+        assert requests.patch(f"{API}/users/{uid}/role", headers=hdr("superadmin"), json={"role": "god"}).status_code == 400
+
+    def test_block_member(self):
+        uid = TOK["member2"]["user_id"]
+        r = requests.patch(f"{API}/users/{uid}/block", headers=hdr("admin"), json={"blocked": True, "reason": "Test pytest"})
+        assert r.status_code == 200 and r.json()["blocked"]
+        assert requests.get(f"{API}/orders/me", headers=hdr("member2")).status_code == 403
+        assert requests.get(f"{API}/me", headers=hdr("member2")).json()["blocked"]
+        r = requests.patch(f"{API}/users/{uid}/block", headers=hdr("admin"), json={"blocked": False})
+        assert r.status_code == 200 and not r.json()["blocked"]
+        assert requests.get(f"{API}/admin/audit", headers=hdr("admin")).status_code == 403
+        assert requests.get(f"{API}/admin/audit", headers=hdr("superadmin")).status_code == 200
 
     def test_stats(self):
         r = requests.get(f"{API}/admin/stats", headers=hdr("admin"))
@@ -332,35 +346,36 @@ class TestSiteSettings:
         d = r.json()
         assert d["theme"] in d["themes"] and {"urbain", "elegance"} <= set(d["themes"])
 
-    def test_member_cannot_change(self):
-        r = requests.put(f"{API}/admin/settings", headers=hdr("member"), json={"theme": "elegance"})
-        assert r.status_code == 403
+    def test_member_and_admin_cannot_change(self):
+        for who in ("member", "admin"):  # site settings: super admin only
+            r = requests.put(f"{API}/admin/settings", headers=hdr(who), json={"theme": "elegance"})
+            assert r.status_code == 403
 
     def test_unknown_theme_rejected(self):
-        r = requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": "nope"})
+        r = requests.put(f"{API}/admin/settings", headers=hdr("superadmin"), json={"theme": "nope"})
         assert r.status_code == 400
 
     def test_admin_switch_and_restore(self):
         before = requests.get(f"{API}/settings").json()["theme"]
         try:
-            r = requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": "elegance"})
+            r = requests.put(f"{API}/admin/settings", headers=hdr("superadmin"), json={"theme": "elegance"})
             assert r.status_code == 200 and r.json()["theme"] == "elegance"
             assert requests.get(f"{API}/settings").json()["theme"] == "elegance"
         finally:
-            requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": before})
+            requests.put(f"{API}/admin/settings", headers=hdr("superadmin"), json={"theme": before})
 
     def test_custom_theme(self):
         before = requests.get(f"{API}/settings").json()
         custom = {"bg": "#faf7f2", "accent": "#8a5a2b", "text": "#1d1a16", "style": "raffine"}
         try:
-            r = requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": "custom", "custom": custom})
+            r = requests.put(f"{API}/admin/settings", headers=hdr("superadmin"), json={"theme": "custom", "custom": custom})
             assert r.status_code == 200 and r.json()["theme"] == "custom" and r.json()["custom"] == custom
-            bad = requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": "custom", "custom": {**custom, "bg": "red"}})
+            bad = requests.put(f"{API}/admin/settings", headers=hdr("superadmin"), json={"theme": "custom", "custom": {**custom, "bg": "red"}})
             assert bad.status_code == 422
-            bad = requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": "custom", "custom": {**custom, "style": "x"}})
+            bad = requests.put(f"{API}/admin/settings", headers=hdr("superadmin"), json={"theme": "custom", "custom": {**custom, "style": "x"}})
             assert bad.status_code == 400
         finally:
-            requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": before["theme"], "custom": before["custom"]})
+            requests.put(f"{API}/admin/settings", headers=hdr("superadmin"), json={"theme": before["theme"], "custom": before["custom"]})
 
 
 # ---- Espace client: addresses, wishlist, order tracking ----

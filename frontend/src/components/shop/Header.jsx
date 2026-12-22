@@ -4,7 +4,9 @@ import { Search, ShoppingCart, User, LayoutDashboard, Heart } from "lucide-react
 import { Show, UserButton } from "@clerk/react";
 import { useCart } from "@/context/CartContext";
 import { useMe } from "@/hooks/useMe";
+import { can } from "@/lib/api";
 import { useWishlist } from "@/context/WishlistContext";
+import NotificationBell from "@/components/shop/NotificationBell";
 
 export const Logo = () => (
   <Link to="/" className="logo" data-testid="header-logo" aria-label="WMARKET - accueil">
@@ -46,13 +48,14 @@ export default function Header() {
         </form>
         <nav className="nav"><NavLinks /></nav>
         <div className="header-actions">
-          {me?.role === "admin" && (
+          {can(me, "admin.access") && (
             <Link to="/admin" className="icon-btn" title="Administration" data-testid="header-admin-link"><LayoutDashboard size={17} /></Link>
           )}
           <Show when="signed-out">
             <Link to="/sign-in" className="icon-btn" title="Se connecter" data-testid="header-signin-link"><User size={17} /></Link>
           </Show>
           <Show when="signed-in">
+            <NotificationBell />
             <Link to="/compte?tab=favoris" className="icon-btn" title="Mes favoris" data-testid="header-wishlist-link">
               <Heart size={17} />
               {wishCount > 0 && <span className="badge-count" data-testid="header-wishlist-count">{wishCount}</span>}

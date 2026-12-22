@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { X, Phone, MessageCircle, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2 } from "lucide-react";
+import { X, Phone, MessageCircle, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2 } from "lucide-react";
 import { useAuthedApi, tnd, pts, imgUrl, STATUS_LABELS, addressLine, apiError } from "@/lib/api";
 import { FLOW, NEXT_STEP, NEXT_LABEL, itemRef, waLink, fmtDate, printSlips } from "@/pages/admin/orderUtils";
+import ShipmentPanel from "@/pages/admin/ShipmentPanel";
 
 const NO_DELIVERY = { carrier: "", tracking_number: "", tracking_url: "", expected_date: "", note: "" };
 
@@ -46,9 +47,80 @@ function Returns({ order: o, onUpdated }) {
   );
 }
 
+// Super admin: deletes the order for good, with what depends on it (shown before confirming)
+function DeleteOrder({ order: o, onClose, onDeleted }) {
+  const api = useAuthedApi();
+  const [p, setP] = useState(null);
+  const [form, setForm] = useState({ reason: "", restock: true, force: false, confirm: "" });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api("get", `/admin/orders/${o.id}/delete-preview`).then(setP).catch((e) => { toast.error(apiError(e)); onClose(); }); }, [api, o.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const live = p?.live_shipments?.length > 0;
+  const ok = p && form.confirm.trim().toUpperCase() === o.number.toUpperCase() && form.reason.trim().length >= 3 && (!live || form.force);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const r = await api("delete", `/admin/orders/${o.id}`, { reason: form.reason, restock: form.restock, force: form.force });
+      toast.success(`Commande ${r.number} supprimée${r.restocked_units ? ` · ${r.restocked_units} article(s) remis en stock` : ""}`);
+      r.warnings.forEach((w) => toast.warning(w));
+      onDeleted(o.id);
+    } catch (err) { toast.error(apiError(err, "Suppression impossible")); }
+    finally { setBusy(false); }
+  };
+  const lines = p ? [
+    ["Articles remis en stock", p.stock_units ? `${p.stock_units} unité(s)` : "aucun (stock non réservé)"],
+    ["Points gagnés retirés au client", p.loyalty_earned ? `${p.loyalty_earned} pts` : "—"],
+    ["Points utilisés rendus au client", p.loyalty_redeemed ? `${p.loyalty_redeemed} pts` : "—"],
+    ["Lignes d'historique fidélité", p.loyalty_transactions],
+    ["Avis client", p.reviews], ["Notifications client", p.notifications], ["Expéditions (locales)", p.shipments],
+  ] : [];
+  return (
+    <div className="modal" onClick={onClose} style={{ zIndex: 70 }}>
+      <form className="modal-box" onClick={(e) => e.stopPropagation()} onSubmit={submit} data-testid="admin-order-delete">
+        <div className="modal-head">
+          <h3 className="display" style={{ fontSize: 20 }}>Supprimer {o.number}</h3>
+          <button type="button" className="icon-btn" onClick={onClose} title="Fermer"><X size={16} /></button>
+        </div>
+        <div style={{ padding: "18px 22px" }} className="grid gap-3">
+          <div className="od-note">Suppression définitive, sans retour possible. La commande et tout ce qui en dépend sont effacés ; l'action est inscrite au journal d'activité.</div>
+          {!p ? <div className="meta">Chargement…</div> : (
+            <>
+              <div className="od-box grid gap-1">
+                <div className="line"><span>Client</span><span>{p.email || "—"}</span></div>
+                <div className="line"><span>Statut · total</span><span>{STATUS_LABELS[p.status]} · {tnd(p.total)}</span></div>
+                {lines.map(([k, v]) => <div className="line" key={k}><span>{k}</span><span>{v}</span></div>)}
+              </div>
+              {live && (
+                <label className="check od-note" style={{ display: "flex" }}>
+                  <input type="checkbox" checked={form.force} onChange={(e) => setForm({ ...form, force: e.target.checked })} data-testid="admin-order-delete-force" />
+                  Expédition encore active chez le transporteur ({p.live_shipments.map((s) => s.barcode || s.status).join(", ")}) : le colis ne sera pas annulé chez lui. Supprimer quand même.
+                </label>
+              )}
+              {p.stock_units > 0 && (
+                <label className="check">
+                  <input type="checkbox" checked={form.restock} onChange={(e) => setForm({ ...form, restock: e.target.checked })} data-testid="admin-order-delete-restock" />
+                  Remettre les {p.stock_units} article(s) en stock
+                </label>
+              )}
+              <input className="input" required minLength={3} maxLength={300} placeholder="Motif de la suppression (journal)" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} data-testid="admin-order-delete-reason" />
+              <input className="input" placeholder={`Tape ${o.number} pour confirmer`} value={form.confirm} onChange={(e) => setForm({ ...form, confirm: e.target.value })} data-testid="admin-order-delete-confirm" />
+              <div className="flex justify-end gap-2">
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>Annuler</button>
+                <button className="btn btn-primary btn-sm" disabled={!ok || busy} data-testid="admin-order-delete-submit"><Trash2 size={13} /> Supprimer définitivement</button>
+              </div>
+            </>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+}
+
 const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast.success(`${what} copié`), () => toast.error("Copie impossible"));
 
-export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdated, changeStatus }) {
+export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdated, changeStatus, canDelete = false, onDeleted }) {
+  const [deleting, setDeleting] = useState(false);
   const api = useAuthedApi();
   const [notifyClient, setNotifyClient] = useState(notifyDefault);
   const [note, setNote] = useState(o.admin_note || "");
@@ -70,10 +142,10 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
     finally { setBusy(false); }
   };
   useEffect(() => {
-    const onKey = (e) => e.key === "Escape" && (zoom ? setZoom(null) : onClose());
+    const onKey = (e) => e.key === "Escape" && (deleting ? setDeleting(false) : zoom ? setZoom(null) : onClose());
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, zoom]);
+  }, [onClose, zoom, deleting]);
 
   const act = async (status) => { setBusy(true); await changeStatus(o, status, notifyClient); setBusy(false); };
   const saveNote = async () => {
@@ -109,6 +181,7 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
           </div>
           <div className="flex gap-2">
             <button className="icon-btn" onClick={() => { if (!printSlips([o])) toast.error("Autorise les fenêtres pop-up pour imprimer"); }} title="Imprimer le bon de livraison"><Printer size={15} /></button>
+            {canDelete && <button className="icon-btn" onClick={() => setDeleting(true)} title="Supprimer la commande (super admin)" data-testid="admin-order-delete-open"><Trash2 size={15} /></button>}
             <button className="icon-btn" onClick={onClose} title="Fermer" data-testid="admin-order-detail-close"><X size={16} /></button>
           </div>
         </div>
@@ -212,6 +285,10 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
             </>
           )}
 
+          {/* Carrier: First Delivery shipment (its states are kept apart from the order status) */}
+          <h4 className="od-title">Expédition First Delivery</h4>
+          <ShipmentPanel order={o} onUpdated={onUpdated} />
+
           {/* Delivery details: shown to the client in their order tracking */}
           <h4 className="od-title">Suivi de livraison <span className="meta">(visible par le client)</span></h4>
           <form className="grid sm:grid-cols-2 gap-x-3" onSubmit={saveDelivery} data-testid="admin-order-delivery-form">
@@ -256,6 +333,7 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
         </div>
       </aside>
 
+      {deleting && <DeleteOrder order={o} onClose={() => setDeleting(false)} onDeleted={onDeleted} />}
       {zoom && (
         <div className="modal" onClick={() => setZoom(null)} style={{ zIndex: 70, alignItems: "center" }}>
           <div className="zoom-box" onClick={(e) => e.stopPropagation()}>

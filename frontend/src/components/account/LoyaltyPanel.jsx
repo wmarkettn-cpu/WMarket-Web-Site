@@ -42,7 +42,7 @@ export default function LoyaltyPanel() {
           <ul className="grid gap-2 meta">
             <li><b className="y">1 DT = {pts(acc.points_per_dt)}</b> sur les articles éligibles (hors livraison), crédités à la livraison.</li>
             <li><b className="y">{acc.welcome_bonus} points</b> offerts à l'ouverture de ta carte.</li>
-            <li>Convertis tes points en réduction au moment de commander.</li>
+            <li>Dès <b className="y">{pts(acc.min_balance)}</b> cumulés, convertis tes points en réduction au moment de commander.</li>
             <li>Une commande annulée te rend les points utilisés ; un article retourné retire ses points.</li>
           </ul>
         </div>
@@ -51,13 +51,23 @@ export default function LoyaltyPanel() {
       <div className="grid gap-6 h-fit">
         <div className="panel">
           <h4 className="od-title" style={{ marginTop: 0 }}><Gift size={14} className="inline y" /> Paliers de conversion</h4>
+          {!acc.can_redeem && (
+            <div className="mb-4" data-testid="loyalty-locked">
+              <div className="flex justify-between text-sm mb-1">
+                <span>Utilisables dès <b className="y">{pts(acc.min_balance)}</b> cumulés</span>
+                <span className="mono">{acc.balance} / {acc.min_balance}</span>
+              </div>
+              <div className="loyalty-progress"><span style={{ width: `${Math.max(0, Math.min(100, (acc.balance / acc.min_balance) * 100))}%` }} /></div>
+              <div className="meta mt-1">Encore {pts(acc.min_balance - acc.balance)} avant de pouvoir utiliser tes points.</div>
+            </div>
+          )}
           {acc.tiers.length === 0 ? <div className="meta">Aucun palier disponible pour le moment.</div> : (
             <div className="grid sm:grid-cols-3 gap-3" data-testid="loyalty-tiers">
               {acc.tiers.map((t) => (
                 <div key={t.id} className={`tier ${t.affordable ? "ok" : ""}`}>
                   <div className="tier-value">−{tnd(t.value)}</div>
                   <div className="meta">{pts(t.points)}</div>
-                  <div className="tier-state">{t.affordable ? "Disponible" : `Encore ${pts(t.points - acc.balance)}`}</div>
+                  <div className="tier-state">{t.affordable ? "Disponible" : !acc.can_redeem ? "Bloqué" : `Encore ${pts(t.points - acc.balance)}`}</div>
                 </div>
               ))}
             </div>

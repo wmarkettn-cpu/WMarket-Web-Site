@@ -482,3 +482,41 @@ input[type="date"].orders-select { padding-right: 10px; color-scheme: dark; }
 .review-card .review-comment { flex: 1; margin: 0; }
 .review-author { font-family: var(--mono); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--blanc); }
 @media (max-width: 860px) { .reviews-grid { grid-template-columns: 1fr; } }
+
+/* Transporteur First Delivery */
+.status.ship-sending, .status.ship-unknown { color: var(--jaune); border-color: var(--jaune-dim); }
+.status.ship-sent { color: #7cc4ff; border-color: #2d5a80; }
+.status.ship-failed, .status.ship-cancelled { color: #ff7b7b; border-color: #7a2d2d; }
+[data-mode="light"] .status.ship-sent { color: #1d5f99; border-color: #9cc3e6; }
+[data-mode="light"] .status.ship-failed, [data-mode="light"] .status.ship-cancelled { color: #b23b3b; border-color: #eab0b0; }
+svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
+.log-pre { margin-top: 6px; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 11px var(--mono); background: var(--noir); border: 1px solid var(--ligne); border-radius: 4px; }
+.loyalty-progress { height: 8px; border-radius: 4px; background: var(--ligne); overflow: hidden; }
+.loyalty-progress span { display: block; height: 100%; background: var(--jaune); border-radius: 4px; transition: width .4s; }
+
+/* ---------- Client notifications (bell) ---------- */
+.notif-wrap { position: relative; }
+.notif-panel { position: absolute; right: 0; top: calc(100% + 10px); width: min(360px, calc(100vw - 24px)); max-height: 70vh; overflow-y: auto; background: var(--noir-2); border: 1px solid var(--ligne); border-radius: 6px; box-shadow: 0 16px 40px rgba(0, 0, 0, .35); z-index: 60; }
+.notif-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--ligne); font-family: var(--mono); font-size: 12px; letter-spacing: .1em; text-transform: uppercase; }
+.notif-readall { display: inline-flex; align-items: center; gap: 4px; background: none; border: 0; cursor: pointer; text-transform: none; letter-spacing: 0; }
+.notif-readall:hover { color: var(--jaune); }
+.notif-empty { padding: 22px 14px; text-align: center; }
+.notif-item { display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; padding: 12px 14px; background: none; border: 0; border-bottom: 1px solid var(--ligne); color: var(--blanc); cursor: pointer; font-size: 13.5px; }
+.notif-item:last-child { border-bottom: 0; }
+.notif-item:hover { background: var(--noir); }
+.notif-item > span.min-w-0 { display: grid; gap: 3px; flex: 1; }
+.notif-item.unread { box-shadow: inset 3px 0 0 var(--jaune); }
+.notif-ico { color: var(--jaune); flex-shrink: 0; margin-top: 2px; }
+.notif-msg { color: var(--texte-2); line-height: 1.4; }
+.notif-cta { font-family: var(--mono); font-size: 11px; text-transform: uppercase; color: var(--sur-accent); background: var(--jaune); border-radius: 2px; padding: 4px 8px; align-self: center; }
+/* Admin > Utilisateurs: role badges, suspended rows, permission matrix */
+.status.role-superadmin { color: var(--sur-accent); background: var(--jaune); border-color: var(--jaune); }
+.status.role-admin { color: var(--jaune); border-color: var(--jaune-dim); }
+.status.role-member { color: var(--gris); border-color: var(--ligne); }
+.status.user-blocked { color: #ff7b7b; border-color: #7a2d2d; }
+[data-mode="light"] .status.user-blocked { color: #b23b3b; border-color: #eab0b0; }
+.user-row { cursor: pointer; }
+.user-row.blocked td { opacity: .6; }
+.user-row:hover td { background: rgba(var(--jaune-rgb), .04); }
+.perm-table td, .perm-table th { text-align: center; }
+.perm-table td:first-child, .perm-table th:first-child { text-align: left; }

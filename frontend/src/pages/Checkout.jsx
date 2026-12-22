@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { CheckCircle2, Banknote, Award } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { useAuthedApi, tnd, pts, deliveryFor, GOUVERNORATS, imgUrl, addressLine, addressToCustomer } from "@/lib/api";
+import LocalityPicker from "@/components/shop/LocalityPicker";
 
 const Field = ({ label, children }) => <div className="field"><label>{label}</label>{children}</div>;
 
@@ -12,7 +13,7 @@ export default function Checkout() {
   const { items, subtotal, clear } = useCart();
   const { user } = useUser();
   const api = useAuthedApi();
-  const blank = { full_name: user?.fullName || "", phone: "", city: "Tunis", delegation: "", locality: "", postal_code: "", address: "" };
+  const blank = { full_name: user?.fullName || "", phone: "", city: "Tunis", delegation: "", locality: "", postal_code: "", address: "", locality_id: null };
   const [form, setForm] = useState({ ...blank, note: "" });
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(null);
@@ -22,7 +23,8 @@ export default function Checkout() {
   const [loyalty, setLoyalty] = useState(null); // the client's loyalty account
   const [tierId, setTierId] = useState(""); // points converted into a discount, "" = none
   // Typing in a field means the order no longer uses the saved address as is
-  const set = (k) => (e) => { setForm({ ...form, [k]: e.target.value }); if (k !== "note") setPicked(""); };
+  const set = (k) => (e) => { setForm({ ...form, [k]: e.target.value, ...(k === "city" ? { locality_id: null } : {}) }); if (k !== "note") setPicked(""); };
+  const pickLocality = (l) => { setForm({ ...form, locality_id: l ? l.locality_id : null, ...(l ? { delegation: l.delegation, locality: l.locality } : {}) }); setPicked(""); };
   const pick = (a) => { setForm((f) => ({ ...f, ...(a ? addressToCustomer(a) : blank) })); setPicked(a ? a.id : ""); };
 
   // Saved addresses: the default one fills the form
@@ -34,8 +36,8 @@ export default function Checkout() {
     api("get", "/loyalty/me").then(setLoyalty).catch(() => {});
   }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
   const delivery = deliveryFor(subtotal);
-  // A tier is usable with enough points and when its value does not exceed the articles
-  const usable = (t) => loyalty && loyalty.balance >= t.points && t.value <= subtotal;
+  // A tier is usable once the minimum is reached, with enough points, and when its value does not exceed the articles
+  const usable = (t) => loyalty && loyalty.can_redeem && loyalty.balance >= t.points && t.value <= subtotal;
   const tier = loyalty?.tiers.find((t) => t.id === tierId && usable(t));
   const discount = tier ? tier.value : 0;
   const total = subtotal + delivery - discount;
@@ -104,6 +106,7 @@ export default function Checkout() {
               {GOUVERNORATS.map((g) => <option key={g}>{g}</option>)}
             </select>
           </Field>
+          <LocalityPicker gouvernorat={form.city} value={form.locality_id} onChange={pickLocality} required testid="checkout-locality" />
           <div className="grid sm:grid-cols-3 gap-x-4">
             <Field label="Délégation"><input className="input" value={form.delegation} onChange={set("delegation")} placeholder="La Soukra" data-testid="checkout-delegation-input" /></Field>
             <Field label="Ville"><input className="input" value={form.locality} onChange={set("locality")} placeholder="Chotrana" data-testid="checkout-locality-input" /></Field>
@@ -118,6 +121,11 @@ export default function Checkout() {
           {loyalty && loyalty.tiers.length > 0 && (
             <div className="field" data-testid="checkout-loyalty">
               <label><Award size={13} className="inline y" /> Mes points fidélité · <span className="y">{pts(loyalty.balance)}</span></label>
+              {!loyalty.can_redeem && (
+                <div className="meta mb-2" data-testid="checkout-loyalty-locked">
+                  Tes points sont utilisables à partir de {pts(loyalty.min_balance)} cumulés : encore {pts(loyalty.min_balance - loyalty.balance)}.
+                </div>
+              )}
               <div className="grid sm:grid-cols-2 gap-2">
                 <button type="button" className={`address-pick ${!tier ? "active" : ""}`} onClick={() => setTierId("")} data-testid="checkout-loyalty-none">
                   <b>Garder mes points</b><div className="meta">Pas de réduction</div>
@@ -126,7 +134,7 @@ export default function Checkout() {
                   <button type="button" key={t.id} disabled={!usable(t)} className={`address-pick ${tier?.id === t.id ? "active" : ""}`}
                     onClick={() => setTierId(t.id)} data-testid={`checkout-loyalty-${t.id}`}>
                     <b>−{tnd(t.value)}</b> <span className="meta">pour {pts(t.points)}</span>
-                    <div className="meta">{loyalty.balance < t.points ? `Il te manque ${pts(t.points - loyalty.balance)}` : t.value > subtotal ? "Supérieur au montant des articles" : `Reste ${pts(loyalty.balance - t.points)}`}</div>
+                    <div className="meta">{!loyalty.can_redeem ? `Dès ${pts(loyalty.min_balance)} cumulés` : loyalty.balance < t.points ? `Il te manque ${pts(t.points - loyalty.balance)}` : t.value > subtotal ? "Supérieur au montant des articles" : `Reste ${pts(loyalty.balance - t.points)}`}</div>
                   </button>
                 ))}
               </div>

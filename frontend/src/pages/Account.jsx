@@ -5,9 +5,11 @@ import { toast } from "sonner";
 import { Pencil, X, Minus, Plus, Trash2, Check, Truck, ExternalLink, ChevronDown, ChevronUp, Package, MapPin, Heart, Award } from "lucide-react";
 import { useAuthedApi, tnd, imgUrl, deliveryFor, STATUS_LABELS, GOUVERNORATS, ORDER_FLOW, addressLine, fmtDate, fmtDateTime, pts } from "@/lib/api";
 import { useWishlist } from "@/context/WishlistContext";
+import { useMe } from "@/hooks/useMe";
 import AddressBook from "@/components/account/AddressBook";
 import WishlistList from "@/components/account/WishlistList";
 import LoyaltyPanel from "@/components/account/LoyaltyPanel";
+import LocalityPicker from "@/components/shop/LocalityPicker";
 import OrderReview from "@/components/account/OrderReview";
 
 const errMsg = (err, fallback) => {
@@ -23,7 +25,8 @@ function OrderEditor({ order, onSaved, onClose }) {
   const [items, setItems] = useState(order.items.map((i) => ({ ...i })));
   const [form, setForm] = useState({ note: "", ...order.customer });
   const [saving, setSaving] = useState(false);
-  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value, ...(k === "city" ? { locality_id: null } : {}) });
+  const pickLocality = (l) => setForm({ ...form, locality_id: l ? l.locality_id : null, ...(l ? { delegation: l.delegation, locality: l.locality } : {}) });
   const setQty = (k, qty) => setItems(items.map((i, j) => (j === k ? { ...i, qty: Math.max(1, Math.min(50, qty)) } : i)));
   const subtotal = items.reduce((s, i) => s + i.price * i.qty, 0);
   const delivery = deliveryFor(subtotal);
@@ -75,6 +78,7 @@ function OrderEditor({ order, onSaved, onClose }) {
             {GOUVERNORATS.map((g) => <option key={g}>{g}</option>)}
           </select>
         </div>
+        <div className="sm:col-span-2"><LocalityPicker gouvernorat={form.city} value={form.locality_id} onChange={pickLocality} required testid="account-order-locality" /></div>
         <div className="field"><label>Délégation</label><input className="input" value={form.delegation || ""} onChange={set("delegation")} /></div>
         <div className="field"><label>Ville</label><input className="input" value={form.locality || ""} onChange={set("locality")} /></div>
         <div className="field"><label>Code postal</label><input className="input" pattern="\d{4}" maxLength={4} inputMode="numeric" title="4 chiffres" value={form.postal_code || ""} onChange={set("postal_code")} /></div>
@@ -250,6 +254,7 @@ const TABS = [
 export default function Account() {
   const { user } = useUser();
   const { count } = useWishlist();
+  const me = useMe();
   const [params, setParams] = useSearchParams();
   const tab = TABS.some(([k]) => k === params.get("tab")) ? params.get("tab") : "commandes";
   const title = TABS.find(([k]) => k === tab)[1];
@@ -258,6 +263,11 @@ export default function Account() {
     <div className="wrap" style={{ paddingTop: 56 }} data-testid="account-page">
       <span className="eyebrow">Espace client · {user?.primaryEmailAddress?.emailAddress}</span>
       <h1 className="section-title">{title}</h1>
+      {me?.blocked && (
+        <div className="od-note mb-6" data-testid="account-blocked">
+          Ton compte est suspendu{me.blocked_reason ? ` (motif : ${me.blocked_reason})` : ""} : tu ne peux plus commander ni consulter ton espace client. Contacte WMARKET pour en savoir plus.
+        </div>
+      )}
       <div className="pills account-tabs mb-6" role="tablist">
         {TABS.map(([k, label, Icon]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={`pill ${tab === k ? "active" : ""}`}

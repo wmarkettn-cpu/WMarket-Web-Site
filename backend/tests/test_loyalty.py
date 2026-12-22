@@ -287,6 +287,23 @@ def test_no_account_created_for_an_order_worth_nothing():
     assert db.loyalty_accounts.docs == []
 
 
+def test_points_usable_only_from_the_minimum_balance():
+    db = FakeDB()
+
+    async def go():
+        await loyalty.ensure_account(db, "u1")
+        await loyalty.adjust(db, "u1", 449, "Achats", "op-00000010", "admin")  # 499 points
+        o = order(redeem={"points_used": 100, "discount": 5})
+        with pytest.raises(loyalty.LoyaltyError) as e:
+            await loyalty.move_order_points(db, o, "redeemed", 100, min_balance=500)
+        await loyalty.adjust(db, "u1", 1, "Achats", "op-00000011", "admin")  # 500 points: unlocked
+        await loyalty.move_order_points(db, o, "redeemed", 100, min_balance=500)
+        return e.value, await balance(db)
+    err, left = run(go())
+    assert err.status == 409 and "500" in err.detail and left == 400
+    assert loyalty.can_redeem(500, 500) and not loyalty.can_redeem(499, 500)
+
+
 def test_admin_adjust_once_per_operation_and_never_negative():
     db = FakeDB()
 
@@ -324,25 +341,29 @@ def test_order_flow_through_the_api(monkeypatch):
         api = TestClient(server.app)
         body = {"items": [{"product_id": "p1", "qty": 1}], "loyalty_tier": "t100",
                 "customer": {"full_name": "Sami Ben Ali", "phone": "20000000", "city": "Tunis", "address": "12 rue X"}}
-        r = api.post("/api/orders", json=body)  # 50 welcome points < 100
-        assert r.status_code == 409 and "insuffisant" in r.json()["detail"]
+        me = api.get("/api/loyalty/me").json()
+        assert me["min_balance"] == 500 and not me["can_redeem"] and not any(t["affordable"] for t in me["tiers"])
+        api.post("/api/admin/loyalty/accounts/u1/adjust", json={"points": 100, "reason": "Geste", "op_id": "op-12345678"})
+        r = api.post("/api/orders", json=body)  # 150 points: enough for the tier, but below the 500 minimum
+        assert r.status_code == 409 and "500 points cumulés" in r.json()["detail"]
         assert api.post("/api/admin/loyalty/accounts/u1/adjust",
-                        json={"points": 100, "reason": "Geste", "op_id": "op-12345678"}).json()["balance"] == 150
+                        json={"points": 350, "reason": "Geste", "op_id": "op-12345679"}).json()["balance"] == 500
+        assert api.get("/api/loyalty/me").json()["can_redeem"]
 
         o = api.post("/api/orders", json=body).json()
         assert o["loyalty_discount"] == 5 and o["total"] == 150 + 8 - 5 and o["loyalty_points"] == 145
-        assert api.get("/api/loyalty/me").json()["balance"] == 50
+        assert api.get("/api/loyalty/me").json()["balance"] == 400
         assert api.post(f"/api/orders/{o['id']}/cancel").status_code == 200
         me = api.get("/api/loyalty/me").json()
-        assert me["balance"] == 150 and me["used_total"] == 0 and me["history"][0]["type"] == "refund"
+        assert me["balance"] == 500 and me["used_total"] == 0 and me["history"][0]["type"] == "refund"
 
         o2 = api.post("/api/orders", json={**body, "loyalty_tier": None}).json()
         for status in ("confirmee", "expediee", "livree"):
             assert api.patch(f"/api/admin/orders/{o2['id']}/status", json={"status": status, "notify": False}).status_code == 200
-        assert api.get("/api/loyalty/me").json()["balance"] == 150 + 150
+        assert api.get("/api/loyalty/me").json()["balance"] == 500 + 150
         r = api.post(f"/api/admin/orders/{o2['id']}/returns", json={"items": [{"index": 0, "qty": 1}]})
         assert r.status_code == 200 and r.json()["loyalty_points"] == 0
         me = api.get("/api/loyalty/me").json()
-        assert me["balance"] == 150 and me["history"][0]["type"] == "return" and me["history"][0]["by"] == "wmarket"
+        assert me["balance"] == 500 and me["history"][0]["type"] == "return" and me["history"][0]["by"] == "wmarket"
     finally:
         server.app.dependency_overrides.clear()

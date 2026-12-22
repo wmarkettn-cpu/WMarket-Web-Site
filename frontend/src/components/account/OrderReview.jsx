@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { MessageSquare, Send } from "lucide-react";
 import { useAuthedApi, apiError, fmtDate, REVIEW_STATUS_LABELS } from "@/lib/api";
 import { Stars, StarInput } from "@/components/reviews/Stars";
+import { refreshNotifications } from "@/components/shop/NotificationBell";
 
 const MAX = 1000;
 const OWN_STATUS_HINT = {
@@ -45,6 +46,7 @@ export default function OrderReview({ order, review, onCreated, autoOpen = false
       const r = await api("post", "/v1/reviews", { order_id: order.id, rating, comment: comment.trim() || null });
       toast.success("Merci pour ton avis ! Il sera publié après validation.");
       onCreated(r);
+      refreshNotifications(); // the « rate your order » notification is now closed
     } catch (err) {
       toast.error(apiError(err, "Impossible d'envoyer ton avis"));
     } finally { setBusy(false); }

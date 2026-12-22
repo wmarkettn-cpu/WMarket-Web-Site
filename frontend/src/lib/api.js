@@ -28,7 +28,7 @@ export const addressLine = (c = {}) => {
 /** A saved address as the `customer` of an order (the order keeps the gouvernorat in `city`). */
 export const addressToCustomer = (a) => ({
   full_name: a.full_name, phone: a.phone, city: a.gouvernorat, delegation: a.delegation,
-  locality: a.locality, postal_code: a.postal_code, address: a.address,
+  locality: a.locality, postal_code: a.postal_code, address: a.address, locality_id: a.locality_id ?? null,
 });
 
 export const GOUVERNORATS = [
@@ -64,6 +64,15 @@ export const REVIEW_STATUS_LABELS = { pending: "En attente", approved: "Publié"
 export const PRODUCT_STATUS_LABELS ={ active: "Actif", inactive: "Inactif", archived: "Archivé" };
 export const fmtDate = (iso) => (iso ? new Date(iso.length === 10 ? `${iso}T12:00:00` : iso).toLocaleDateString("fr-TN", { day: "2-digit", month: "2-digit", year: "numeric" }) : "");
 export const fmtDateTime = (iso) => (iso ? new Date(iso).toLocaleString("fr-TN", { dateStyle: "short", timeStyle: "short" }) : "");
+
+// Back-office roles: superadmin > admin > member (permissions come from GET /api/me)
+export const ROLE_LABELS = { superadmin: "Super admin", admin: "Admin", member: "Client" };
+export const can = (me, permission) => !!me?.permissions?.includes(permission);
+export const AUDIT_LABELS = {
+  "user.role": "Changement de rôle", "user.block": "Compte suspendu", "user.unblock": "Compte réactivé",
+  "user.note": "Note interne", "user.sync": "Profil synchronisé (Clerk)", "user.superadmin_bootstrap": "Super admin (SUPERADMIN_EMAIL)",
+  "settings.update": "Paramètres du site", "loyalty.settings": "Règles de fidélité", "carrier.config": "Configuration transporteur", "order.delete": "Commande supprimée",
+};
 // Today in Tunisia (UTC+1 all year), as YYYY-MM-DD: same rule as the backend for promotion periods
 export const todayTn = () => new Date(Date.now() + 3600e3).toISOString().slice(0, 10);
 
@@ -88,3 +97,14 @@ export function useAuthedApi() {
     [getToken]
   );
 }
+
+// Transporteur First Delivery: WMARKET-side sending status, and the carrier's own states (kept apart from the order status)
+export const SHIPMENT_STATUS_LABELS = { sending: "Envoi en cours", sent: "Envoyée", failed: "Échec", unknown: "Résultat incertain", cancelled: "Annulée" };
+export const FD_STATES = {
+  0: "En attente", 1: "En cours", 2: "Livré", 3: "Echange", 5: "Retour Expéditeur", 6: "Supprimé", 7: "Rtn client/agence",
+  8: "Au magasin", 11: "Rtn dépôt", 20: "A vérifier", 30: "Retour reçu", 31: "Rtn définitif", 100: "Demande d'enlèvement",
+  101: "Demande d'enlèvement assignée", 102: "En cours d'enlèvement", 103: "Enlevé", 104: "Demande d'enlèvement annulé",
+  201: "Retour assigné", 202: "Retour en cours d'expédition", 203: "Retour enlevé", 204: "Retour Annulé",
+};
+/** CSS tone of a carrier state: delivered, returned / deleted, or in progress */
+export const fdTone = (code) => (code === 2 ? "livree" : [5, 6, 7, 11, 30, 31, 104, 201, 202, 203].includes(code) ? "annulee" : code === 0 ? "en_attente" : "expediee");

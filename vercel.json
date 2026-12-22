@@ -14,6 +14,7 @@
       "outputDirectory": "build"
     }
   },
+  "crons": [{ "path": "/api/cron/first-delivery", "schedule": "0 5 * * *" }],
   "rewrites": [
     { "source": "/api/(.*)", "destination": { "service": "backend" } },
     { "source": "/(.*)", "destination": { "service": "frontend" } }

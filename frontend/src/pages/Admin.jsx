@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Show, useAuth } from "@clerk/react";
 import { Navigate } from "react-router-dom";
-import { useAuthedApi, tnd } from "@/lib/api";
+import { useAuthedApi, tnd, can, ROLE_LABELS } from "@/lib/api";
 import { useMe } from "@/hooks/useMe";
 import AdminProducts from "@/pages/admin/AdminProducts";
 import AdminOrders from "@/pages/admin/AdminOrders";
@@ -9,8 +9,11 @@ import AdminUsers from "@/pages/admin/AdminUsers";
 import SiteSettings from "@/pages/admin/SiteSettings";
 import AdminLoyalty from "@/pages/admin/AdminLoyalty";
 import AdminReviews from "@/pages/admin/AdminReviews";
+import AdminShipping from "@/pages/admin/AdminShipping";
 
-const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits"], ["orders", "Commandes"], ["loyalty", "Fidélité"], ["reviews", "Avis"], ["users", "Utilisateurs"], ["settings", "Paramètres du site"]];
+// [key, label, permission needed]: the site settings are for the super admin only
+const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits"], ["orders", "Commandes"], ["shipping", "Livraisons"], ["loyalty", "Fidélité"],
+  ["reviews", "Avis"], ["users", "Utilisateurs", "users.view"], ["settings", "Paramètres du site", "settings.manage"]];
 
 const Stats = () => {
   const api = useAuthedApi();
@@ -32,23 +35,26 @@ const Panel = () => {
   const { isLoaded } = useAuth();
   const [tab, setTab] = useState("dashboard");
   if (!isLoaded || !me) return <div className="wrap empty">Chargement…</div>;
-  if (me.role !== "admin") return <div className="wrap empty" data-testid="admin-forbidden">Accès réservé à l'administrateur.</div>;
+  if (!can(me, "admin.access")) return <div className="wrap empty" data-testid="admin-forbidden">Accès réservé à l'administrateur.</div>;
+  const tabs = TABS.filter(([, , perm]) => !perm || can(me, perm));
   return (
     <div className="wrap" style={{ paddingTop: 48 }} data-testid="admin-page">
       <span className="eyebrow">Administration</span>
       <h1 className="section-title">Gérer WMARKET</h1>
+      <div className="meta mb-4" style={{ marginTop: -20 }} data-testid="admin-role">Connecté en tant que <span className={`status role-${me.role}`}>{ROLE_LABELS[me.role]}</span> {me.email}</div>
       <div className="tabs">
-        {TABS.map(([k, l]) => (
+        {tabs.map(([k, l]) => (
           <button key={k} className={`pill ${tab === k ? "active" : ""}`} onClick={() => setTab(k)} data-testid={`admin-tab-${k}`}>{l}</button>
         ))}
       </div>
-      {tab === "dashboard" && <><Stats /><div className="mt-8"><AdminOrders compact /></div></>}
+      {tab === "dashboard" && <><Stats /><div className="mt-8"><AdminOrders compact me={me} /></div></>}
       {tab === "products" && <AdminProducts />}
-      {tab === "orders" && <AdminOrders />}
-      {tab === "loyalty" && <AdminLoyalty />}
+      {tab === "orders" && <AdminOrders me={me} />}
+      {tab === "shipping" && <AdminShipping me={me} />}
+      {tab === "loyalty" && <AdminLoyalty me={me} />}
       {tab === "reviews" && <AdminReviews />}
-      {tab === "users" && <AdminUsers />}
-      {tab === "settings" && <SiteSettings />}
+      {tab === "users" && can(me, "users.view") && <AdminUsers me={me} />}
+      {tab === "settings" && can(me, "settings.manage") && <SiteSettings />}
     </div>
   );
 };
