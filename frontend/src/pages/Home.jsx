@@ -64,7 +64,7 @@ const Hero = () => (
 const Categories = ({ cats, active, onPick }) => (
   <section className="section" id="categories">
     <div className="wrap">
-      <span className="eyebrow">Sept univers</span>
+      <span className="eyebrow">cinq univers</span>
       <h2 className="section-title">Choisis ta catégorie</h2>
       <div className="cat-grid">
         {cats.map((c, i) => {
