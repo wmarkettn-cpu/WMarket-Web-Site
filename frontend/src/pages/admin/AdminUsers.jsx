@@ -21,6 +21,7 @@ function auditText(e) {
   if (e.action === "order.create") return [d.number, d.customer, STATUS_LABELS[d.status]].filter(Boolean).join(" · ");
   if (e.action.startsWith("order.")) return d.number || "";
   if (e.action === "product.status") return [d.label, PRODUCT_STATUS_LABELS[d.status] || d.status].filter(Boolean).join(" · ");
+  if (e.action === "product.announce") return [d.label, `${d.sent} client(s) notifié(s)`].filter(Boolean).join(" · ");
   if (d.label) return d.label;
   if (d.fields) return `Champs : ${d.fields.join(", ")}`;
   return "";

@@ -1309,6 +1309,24 @@ async def bulk_product_status(body: BulkStatusIn, admin: dict = Depends(admin_on
     return {"updated": res.matched_count}
 
 
+@api_router.post("/admin/products/{product_id}/announce", dependencies=SENSITIVE)
+async def announce_product(product_id: str, admin: dict = Depends(admin_only)):
+    """Product form: tells every client (site notification, in the bell) that this product is new. Only a
+    product on sale can be announced; each client is told once per product, so sending again only reaches
+    the clients who signed up since."""
+    p = await db.products.find_one({"id": product_id, **VISIBLE}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=409, detail="Seul un produit actif (en vente sur la boutique) peut être annoncé")
+    clients = [u["user_id"] async for u in db.users.find(
+        {"role": DEFAULT_ROLE, "blocked": {"$ne": True}, **IN_ENV}, {"_id": 0, "user_id": 1})]
+    sent = await notifications.announce_product(db, p, clients)
+    at = now_iso()
+    total = await db.notifications.count_documents({"type": notifications.NEW_PRODUCT, "product_id": product_id})
+    await db.products.update_one({"id": product_id}, {"$set": {"announced_at": at, "announced_count": total}})
+    await users_admin.log(db, admin, "product.announce", details=product_details(p, sent=sent))
+    return {"sent": sent, "already": len(clients) - sent, "clients": len(clients), "announced_at": at, "announced_count": total}
+
+
 @api_router.delete("/admin/products/{product_id}", dependencies=SENSITIVE)
 async def delete_product(product_id: str, admin: dict = Depends(admin_only)):
     """Rule 7: a product that appears in orders is archived instead of deleted, so their history stays
@@ -2239,6 +2257,7 @@ async def my_notifications(member: dict = Depends(current_member)):
     """The client's site notifications (latest first) and how many are unread."""
     await notifications.prune_review_requests(db, member["user_id"])
     await notifications.backfill_review_requests(db, member["user_id"])
+    await notifications.prune_product_announcements(db, member["user_id"])
     return await notifications.inbox(db, member["user_id"])
 
 

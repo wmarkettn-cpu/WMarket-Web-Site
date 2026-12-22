@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import { X, Upload, Star, ChevronLeft, ChevronRight } from "lucide-react";
+import { X, Upload, Star, ChevronLeft, ChevronRight, Bell } from "lucide-react";
 import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, fmtDateTime, todayTn, GENDERS, GENDER_CATEGORIES, DEFAULT_DESCRIPTION } from "@/lib/api";
 
 const EMPTY = {
@@ -31,6 +31,7 @@ export default function ProductForm({ product, cats, subcategories = {}, onClose
   });
   const [optText, setOptText] = useState((product.options || []).join(", "));
   const [busy, setBusy] = useState(false);
+  const [announce, setAnnounce] = useState(false);  // notify every client once the product is saved
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
   const promo = promoInfo(f);
   const subs = subcategories[f.category] || [];
@@ -74,8 +75,14 @@ export default function ProductForm({ product, cats, subcategories = {}, onClose
       options: optText.split(",").map((s) => s.trim()).filter(Boolean),
     };
     try {
-      await (product.id ? api("put", `/admin/products/${product.id}`, body) : api("post", "/admin/products", body));
+      const saved = await (product.id ? api("put", `/admin/products/${product.id}`, body) : api("post", "/admin/products", body));
       toast.success("Produit enregistré");
+      if (announce && f.status === "active") {
+        try {
+          const r = await api("post", `/admin/products/${saved.id}/announce`);
+          toast.success(r.sent ? `Notification envoyée à ${r.sent} client(s)` : "Tous les clients avaient déjà été prévenus de ce produit");
+        } catch (err) { toast.error(`Produit enregistré, mais la notification n'est pas partie : ${apiError(err)}`); }
+      }
       onSaved();
     } catch (err) { toast.error(apiError(err)); }
     finally { setBusy(false); }
@@ -190,6 +197,18 @@ export default function ProductForm({ product, cats, subcategories = {}, onClose
           <div className="flex gap-6 flex-wrap mb-5">
             <label className="flex items-center gap-2 meta"><input type="checkbox" checked={f.featured} onChange={set("featured")} data-testid="product-form-featured" /> Mettre en avant</label>
             <label className="flex items-center gap-2 meta"><input type="checkbox" checked={f.loyalty_eligible !== false} onChange={set("loyalty_eligible")} data-testid="product-form-loyalty" /> Rapporte des points fidélité (1 DT = 1 point)</label>
+          </div>
+          <div className="form-section">Annonce aux clients</div>
+          <div className="mb-5" data-testid="product-form-announce-section">
+            <label className="flex items-center gap-2 meta">
+              <input type="checkbox" checked={announce && f.status === "active"} disabled={f.status !== "active"} onChange={(e) => setAnnounce(e.target.checked)} data-testid="product-form-announce" />
+              <Bell size={14} /> {product.announced_at ? "Prévenir aussi les clients inscrits depuis la dernière annonce" : "Notifier tous les clients de ce nouveau produit"}
+            </label>
+            <div className="form-hint">
+              {f.status !== "active" ? "Seul un produit actif peut être annoncé : passe-le en « Actif » pour prévenir les clients."
+                : "À l'enregistrement, chaque client reçoit une notification sur le site (cloche en haut de page) qui ouvre la fiche du produit. Un client n'est prévenu qu'une fois par produit."}
+              {product.announced_at && <> Déjà annoncé le {fmtDateTime(product.announced_at)} à {product.announced_count || 0} client(s).</>}
+            </div>
           </div>
           {product.id && (
             <div className="meta mb-4" data-testid="product-form-dates">

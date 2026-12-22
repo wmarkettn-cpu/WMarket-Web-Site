@@ -1,15 +1,23 @@
 """Client notifications shown on the site (bell in the header), independent of e-mail.
 
-Today one type: `review_request`, created when an order is delivered and closed when the client
-reviews it. It stays shown and counted until then: reading it does not dismiss it, only the review does. A notification is keyed by (user_id, type, order_id): it is created once per order,
-whatever the number of calls (upsert with $setOnInsert on a unique index).
+Two types:
+- `review_request`, created when an order is delivered and closed when the client reviews it. It stays
+  shown and counted until then: reading it does not dismiss it, only the review does.
+- `new_product`, sent by the shop from the product form to every client to announce a product. It is
+  counted until read, and removed once the product is no longer on sale.
+
+A notification is keyed by (user_id, type, order_id), unique: a review request is created once per order,
+a product announcement once per product and client (its key `order_id` is « produit:<product id> »),
+whatever the number of calls.
 """
 import uuid
 from datetime import datetime, timezone
 
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 REVIEW_REQUEST = "review_request"
+NEW_PRODUCT = "new_product"
+ANNOUNCE_BATCH = 500
 HIDDEN = {"_id": 0, "user_id": 0}
 MAX_LISTED = 30
 
@@ -69,6 +77,46 @@ async def prune_review_requests(db, user_id: str) -> None:
         {"user_id": user_id, "status": "livree", "id": {"$in": [n["order_id"] for n in open_requests]}},
         {"_id": 0, "id": 1}).to_list(500)}
     stale = [n["id"] for n in open_requests if n["order_id"] not in delivered]
+    if stale:
+        await db.notifications.delete_many({"user_id": user_id, "id": {"$in": stale}})
+
+
+def product_key(product_id: str) -> str:
+    return f"produit:{product_id}"
+
+
+def new_product_doc(user_id: str, product: dict, at: str) -> dict:
+    name = product.get("name", "")
+    return {"id": str(uuid.uuid4()), "user_id": user_id, "type": NEW_PRODUCT, "order_id": product_key(product["id"]),
+            "product_id": product["id"], "image": (product.get("images") or [""])[0],
+            "title": "Nouveau sur WMARKET", "message": f"Découvre {name}, il vient d'arriver dans la boutique."[:300],
+            "link": f"/produit/{product['id']}", "created_at": at, "read_at": None, "done_at": None}
+
+
+async def announce_product(db, product: dict, user_ids: list) -> int:
+    """Announces a product to these clients, once per client: those already told are skipped. Returns how
+    many were told now. Written in batches, unordered, so a duplicate never stops the others."""
+    at, sent = now_iso(), 0
+    for i in range(0, len(user_ids), ANNOUNCE_BATCH):
+        docs = [new_product_doc(uid, product, at) for uid in user_ids[i:i + ANNOUNCE_BATCH]]
+        try:
+            await db.notifications.insert_many(docs, ordered=False)
+            sent += len(docs)
+        except BulkWriteError as exc:  # clients already told about this product
+            sent += exc.details.get("nInserted", 0)
+    return sent
+
+
+async def prune_product_announcements(db, user_id: str) -> None:
+    """Removes announcements of products no longer on sale (deleted, archived or deactivated)."""
+    announced = await db.notifications.find({"user_id": user_id, "type": NEW_PRODUCT},
+                                            {"_id": 0, "id": 1, "product_id": 1}).to_list(500)
+    if not announced:
+        return
+    on_sale = {p["id"] for p in await db.products.find(
+        {"id": {"$in": [n["product_id"] for n in announced]}, "status": {"$in": ["active", None]}, "is_deleted": {"$ne": True}},
+        {"_id": 0, "id": 1}).to_list(500)}
+    stale = [n["id"] for n in announced if n["product_id"] not in on_sale]
     if stale:
         await db.notifications.delete_many({"user_id": user_id, "id": {"$in": stale}})
 
