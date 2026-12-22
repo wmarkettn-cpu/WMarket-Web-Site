@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Search, ShoppingCart, User, LayoutDashboard, Heart } from "lucide-react";
+import { Search, ShoppingCart, User, LayoutDashboard, Heart, BookOpen } from "lucide-react";
 import { Show, UserButton } from "@clerk/react";
 import { useCart } from "@/context/CartContext";
 import { useMe } from "@/hooks/useMe";
@@ -14,6 +14,9 @@ export const Logo = () => (
     <span className="logo-text"><b>W</b>MARKET</span>
   </Link>
 );
+
+// Client guides (PDF in public/guides), opened in a new tab from the account menu
+const openGuide = (lang) => window.open(`/guides/guide-client-${lang}.pdf`, "_blank", "noopener");
 
 const NavLinks = () => (
   <>
@@ -60,8 +63,15 @@ export default function Header() {
               <Heart size={17} />
               {wishCount > 0 && <span className="badge-count" data-testid="header-wishlist-count">{wishCount}</span>}
             </Link>
-            <Link to="/compte" className="icon-btn" title="Mon espace client" data-testid="header-account-link"><User size={17} /></Link>
-            <UserButton />
+            <UserButton>
+              <UserButton.MenuItems>
+                <UserButton.Link label="Mon espace client" labelIcon={<User size={15} />} href="/compte" />
+                <UserButton.Action label="Guide d'utilisation" labelIcon={<BookOpen size={15} />} onClick={() => openGuide("fr")} />
+                <UserButton.Action label="الدليل" labelIcon={<BookOpen size={15} />} onClick={() => openGuide("ar")} />
+                <UserButton.Action label="manageAccount" />
+                <UserButton.Action label="signOut" />
+              </UserButton.MenuItems>
+            </UserButton>
           </Show>
           <button className="icon-btn" onClick={() => setOpen(true)} data-testid="header-cart-button" aria-label="Panier">
             <ShoppingCart size={17} />
