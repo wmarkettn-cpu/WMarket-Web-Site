@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Search, ShoppingCart, User, LayoutDashboard } from "lucide-react";
+import { Search, ShoppingCart, User, LayoutDashboard, Heart } from "lucide-react";
 import { Show, UserButton } from "@clerk/react";
 import { useCart } from "@/context/CartContext";
 import { useMe } from "@/hooks/useMe";
+import { useWishlist } from "@/context/WishlistContext";
 
 export const Logo = () => (
   <Link to="/" className="logo" data-testid="header-logo" aria-label="WMARKET - accueil">
@@ -23,6 +24,7 @@ const NavLinks = () => (
 export default function Header() {
   const { count, setOpen } = useCart();
   const me = useMe();
+  const { count: wishCount } = useWishlist();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const [q, setQ] = useState(params.get("q") || "");
@@ -51,7 +53,11 @@ export default function Header() {
             <Link to="/sign-in" className="icon-btn" title="Se connecter" data-testid="header-signin-link"><User size={17} /></Link>
           </Show>
           <Show when="signed-in">
-            <Link to="/compte" className="icon-btn" title="Mes commandes" data-testid="header-account-link"><User size={17} /></Link>
+            <Link to="/compte?tab=favoris" className="icon-btn" title="Mes favoris" data-testid="header-wishlist-link">
+              <Heart size={17} />
+              {wishCount > 0 && <span className="badge-count" data-testid="header-wishlist-count">{wishCount}</span>}
+            </Link>
+            <Link to="/compte" className="icon-btn" title="Mon espace client" data-testid="header-account-link"><User size={17} /></Link>
             <UserButton />
           </Show>
           <button className="icon-btn" onClick={() => setOpen(true)} data-testid="header-cart-button" aria-label="Panier">

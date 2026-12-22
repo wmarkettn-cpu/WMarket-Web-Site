@@ -137,6 +137,8 @@ def _items_html(order: dict) -> str:
 
 def _wrap(title: str, intro: str, order: dict, extra: str = "") -> str:
     c = order["customer"]
+    discount = (f'<tr><td></td><td style="padding:8px;color:#666">Réduction fidélité</td>'
+                f'<td style="text-align:right">−{_fmt(order["loyalty_discount"])}</td></tr>') if order.get("loyalty_discount") else ""
     return f"""<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#111">
 <div style="background:#0a0a0a;color:#FFD300;padding:18px 22px;font-weight:bold;font-size:20px">WMARKET</div>
 <div style="padding:22px;border:1px solid #eee;border-top:0">
@@ -145,12 +147,19 @@ def _wrap(title: str, intro: str, order: dict, extra: str = "") -> str:
 <p style="font:bold 15px monospace">Commande {html.escape(order['number'])}</p>
 <table style="width:100%;border-collapse:collapse;font-size:14px">{_items_html(order)}
 <tr><td></td><td style="padding:8px;color:#666">Livraison</td><td style="text-align:right">{_fmt(order['delivery_fee'])}</td></tr>
+{discount}
 <tr><td></td><td style="padding:8px;font-weight:bold">Total à payer à la livraison</td><td style="text-align:right;font-weight:bold">{_fmt(order['total'])}</td></tr>
 </table>
 <p style="color:#444;font-size:14px;margin-top:16px"><b>Livraison :</b> {html.escape(c['full_name'])} · {html.escape(c['phone'])}<br>
-{html.escape(c['address'])}, {html.escape(c['city'])}</p>
+{html.escape(address_line(c))}</p>
 {extra}
 </div></div>"""
+
+
+def address_line(c: dict) -> str:
+    """Full delivery address: street, ville, délégation, code postal and gouvernorat (empty parts skipped)."""
+    town = " ".join(p for p in (c.get("postal_code", ""), c.get("locality", "")) if p)
+    return ", ".join(p for p in (c.get("address", ""), town, c.get("delegation", ""), c.get("city", "")) if p)
 
 
 def _items_text(order: dict) -> str:
@@ -162,7 +171,7 @@ def notify_new_order(order: dict) -> list[dict]:
     """Alert the shop (e-mail + WhatsApp) and confirm to the client (e-mail)."""
     c = order["customer"]
     results = []
-    alert_text = (f"🛒 Nouvelle commande {order['number']}\n{c['full_name']} · {c['phone']}\n{c['address']}, {c['city']}\n"
+    alert_text = (f"🛒 Nouvelle commande {order['number']}\n{c['full_name']} · {c['phone']}\n{address_line(c)}\n"
                   f"{_items_text(order)}\nTotal : {_fmt(order['total'])}"
                   + (f"\nNote : {c['note']}" if c.get("note") else "") + f"\n{site_url()}/admin")
     if whatsapp_enabled():
@@ -200,7 +209,7 @@ def notify_client_change(order: dict, action: str) -> list[dict]:
     word = CLIENT_ACTIONS.get(action, action)
     icon = "✏️" if action == "modifiee" else "❌"
     alert_text = (f"{icon} Commande {order['number']} {word} par le client\n{c['full_name']} · {c['phone']}\n"
-                  + (f"{c['address']}, {c['city']}\n{_items_text(order)}\nTotal : {_fmt(order['total'])}"
+                  + (f"{address_line(c)}\n{_items_text(order)}\nTotal : {_fmt(order['total'])}"
                      + (f"\nNote : {c['note']}" if c.get("note") else "") if action == "modifiee" else "")
                   + f"\n{site_url()}/admin")
     results = []
@@ -224,3 +233,20 @@ def notify_client_change(order: dict, action: str) -> list[dict]:
                           f'<p><a href="{site_url()}/compte" style="color:#111">Suivre mes commandes</a></p>'),
                     f"Bonjour {c['full_name']},\n\nTa commande {order['number']} a bien été modifiée.\n{_items_text(order)}\nTotal : {_fmt(order['total'])}\n\nWMARKET"))
     return results
+
+
+def notify_review_request(order: dict) -> list[dict]:
+    """The order was delivered: ask the client to rate it (one request per order)."""
+    name = order["customer"]["full_name"]
+    link = f"{site_url()}/compte?avis={order['id']}"
+    stars = "".join(f'<a href="{link}&note={n}" style="color:#FFD300;text-decoration:none;font-size:30px">★</a>' for n in range(1, 6))
+    text = (f"Bonjour {name},\n\nTa commande {order['number']} a été livrée. Comment s'est-elle passée ?\n"
+            f"Donne-nous ta note (1 à 5) et ton avis en une minute : {link}\n\nMerci !\nWMARKET")
+    return [send_email(
+        order.get("email", ""), f"Ton avis sur la commande {order['number']}",
+        _wrap("Ton avis compte", f"Bonjour {html.escape(name)},<br>Ta commande a été livrée. "
+              "Comment s'est-elle passée ? Ta note et ton commentaire aident les autres clients.", order,
+              f'<p style="margin:18px 0 6px">{stars}</p>'
+              f'<p><a href="{link}" style="background:#FFD300;color:#111;padding:10px 16px;text-decoration:none;'
+              f'font-weight:bold;display:inline-block">Donner mon avis</a></p>'),
+        text)]

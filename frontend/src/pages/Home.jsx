@@ -7,6 +7,7 @@ import { API } from "@/lib/api";
 import Marquee from "@/components/shop/Marquee";
 import ProductCard from "@/components/shop/ProductCard";
 import ShoesCatalogue from "@/components/shop/ShoesCatalogue";
+import Reviews from "@/components/shop/Reviews";
 import { groupProducts } from "@/lib/variants";
 
 const HERO_IMG = "/logo-512.png";
@@ -125,6 +126,7 @@ export default function Home() {
   const [cats, setCats] = useState([]);
   const [products, setProducts] = useState(null);
   const [category, setCategory] = useState("");
+  const [subcategory, setSubcategory] = useState("");
   const [sort, setSort] = useState("new");
   const [params] = useSearchParams();
   const q = params.get("q") || "";
@@ -133,8 +135,10 @@ export default function Home() {
 
   useEffect(() => { axios.get(`${API}/categories`).then((r) => setCats(r.data)); }, []);
   useEffect(() => {
-    axios.get(`${API}/products`, { params: { category: category || undefined, q: q || undefined, sort } }).then((r) => setProducts(r.data));
-  }, [category, q, sort]);
+    axios.get(`${API}/products`, { params: { category: category || undefined, subcategory: (category && subcategory) || undefined, q: q || undefined, sort } }).then((r) => setProducts(r.data));
+  }, [category, subcategory, q, sort]);
+  useEffect(() => { setSubcategory(""); }, [category]);
+  const subs = cats.find((c) => c.slug === category)?.subcategories || [];
   useEffect(() => {
     if (hash) setTimeout(() => document.querySelector(hash)?.scrollIntoView({ behavior: "smooth" }), 80);
   }, [hash, q]);
@@ -173,6 +177,14 @@ const pick = (slug) => {
           <button key={c.slug} className={`pill ${category === c.slug ? "active" : ""}`} onClick={() => setCategory(c.slug)} data-testid={`filter-category-${c.slug}`}>{c.name}</button>
         ))}
       </div>
+      {subs.length > 0 && (
+        <div className="pills mt-3" data-testid="filter-subcategories">
+          <button className={`pill pill-sm ${!subcategory ? "active" : ""}`} onClick={() => setSubcategory("")}>Tout</button>
+          {subs.map((s) => (
+            <button key={s} className={`pill pill-sm ${subcategory === s ? "active" : ""}`} onClick={() => setSubcategory(s)} data-testid={`filter-subcategory-${s}`}>{s}</button>
+          ))}
+        </div>
+      )}
       <div className="filter-label"><ArrowDownUp size={12} /> Trier</div>
       <div className="pills">
         {SORTS.map(([k, l]) => (
@@ -187,6 +199,7 @@ const pick = (slug) => {
   </section>
 )}
 
+<Reviews />
 <Steps />
     </div>
   );

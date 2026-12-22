@@ -1,8 +1,50 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { X, Phone, MessageCircle, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw } from "lucide-react";
-import { useAuthedApi, tnd, imgUrl, STATUS_LABELS } from "@/lib/api";
+import { X, Phone, MessageCircle, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2 } from "lucide-react";
+import { useAuthedApi, tnd, pts, imgUrl, STATUS_LABELS, addressLine, apiError } from "@/lib/api";
 import { FLOW, NEXT_STEP, NEXT_LABEL, itemRef, waLink, fmtDate, printSlips } from "@/pages/admin/orderUtils";
+
+const NO_DELIVERY = { carrier: "", tracking_number: "", tracking_url: "", expected_date: "", note: "" };
+
+// US-05.6: items brought back after delivery; their loyalty points are taken back
+function Returns({ order: o, onUpdated }) {
+  const api = useAuthedApi();
+  const [qty, setQty] = useState(o.items.map((i) => i.returned_qty || 0));
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setQty(o.items.map((i) => i.returned_qty || 0)); }, [o]);
+  const changed = qty.some((q, k) => q !== (o.items[k].returned_qty || 0));
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      onUpdated(await api("post", `/admin/orders/${o.id}/returns`, { items: qty.map((q, index) => ({ index, qty: q })), note }));
+      setNote("");
+      toast.success("Retour enregistré · points fidélité régularisés");
+    } catch (err) { toast.error(apiError(err, "Échec de l'enregistrement du retour")); }
+    finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={save} className="od-box" data-testid="admin-order-returns">
+      {o.items.map((i, k) => (
+        <div key={k} className="line items-center gap-3">
+          <span className="min-w-0">{i.name}{i.option && ` · ${i.option}`} <span className="meta">(× {i.qty})</span></span>
+          <span className="flex items-center gap-2 meta">Retourné
+            <input className="input" type="number" min={0} max={i.qty} value={qty[k]} style={{ width: 70, padding: "6px 8px" }}
+              onChange={(e) => setQty(qty.map((q, j) => (j === k ? Math.max(0, Math.min(i.qty, Number(e.target.value) || 0)) : q)))} data-testid={`admin-order-return-qty-${k}`} />
+          </span>
+        </div>
+      ))}
+      <input className="input mt-2" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Motif du retour (facultatif)" />
+      <button className="btn btn-ghost btn-sm mt-2" disabled={busy || !changed} data-testid="admin-order-returns-save"><Undo2 size={13} /> Enregistrer le retour</button>
+      {(o.returns || []).length > 0 && (
+        <ul className="timeline mt-3">
+          {[...o.returns].reverse().map((r, k) => <li key={k} className="meta">{fmtDate(r.at)} · {r.by}{r.note && ` · ${r.note}`}</li>)}
+        </ul>
+      )}
+    </form>
+  );
+}
 
 const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast.success(`${what} copié`), () => toast.error("Copie impossible"));
 
@@ -14,6 +56,19 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
   const [zoom, setZoom] = useState(null);
 
   useEffect(() => { setNote(o.admin_note || ""); }, [o.id, o.admin_note]);
+  const [delivery, setDelivery] = useState({ ...NO_DELIVERY, ...o.delivery });
+  useEffect(() => { setDelivery({ ...NO_DELIVERY, ...o.delivery }); }, [o.id, o.delivery]);
+  const setD = (k) => (e) => setDelivery({ ...delivery, [k]: e.target.value });
+  const saveDelivery = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const { updated_at, ...body } = delivery;
+      onUpdated(await api("patch", `/admin/orders/${o.id}/delivery`, { ...body, expected_date: body.expected_date || null }));
+      toast.success("Suivi de livraison enregistré");
+    } catch (err) { toast.error(apiError(err, "Échec de l'enregistrement")); }
+    finally { setBusy(false); }
+  };
   useEffect(() => {
     const onKey = (e) => e.key === "Escape" && (zoom ? setZoom(null) : onClose());
     window.addEventListener("keydown", onKey);
@@ -94,14 +149,14 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
           <div className="od-box">
             <div><b>{c.full_name}</b></div>
             <div className="mono mt-1">{c.phone}</div>
-            <div className="meta mt-1">{c.address}, {c.city}</div>
+            <div className="meta mt-1">{addressLine(c)}</div>
             {o.email && <div className="meta">{o.email}</div>}
             {c.note && <div className="od-note mt-2"><b>Note du client :</b> {c.note}</div>}
             <div className="flex gap-2 flex-wrap mt-3">
               <a className="btn btn-ghost btn-sm" href={`tel:${c.phone}`}><Phone size={13} /> Appeler</a>
               <a className="btn btn-sm btn-wa" href={waLink(o)} target="_blank" rel="noreferrer" data-testid="admin-order-whatsapp"><MessageCircle size={13} /> WhatsApp</a>
               {o.email && <a className="btn btn-ghost btn-sm" href={`mailto:${o.email}?subject=${encodeURIComponent(`Votre commande WMARKET ${o.number}`)}`}><Mail size={13} /> E-mail</a>}
-              <button className="btn btn-ghost btn-sm" onClick={() => copy(`${c.full_name}\n${c.phone}\n${c.address}, ${c.city}`, "Adresse")}><Copy size={13} /> Adresse</button>
+              <button className="btn btn-ghost btn-sm" onClick={() => copy(`${c.full_name}\n${c.phone}\n${addressLine(c)}`, "Adresse")}><Copy size={13} /> Adresse</button>
             </div>
             <div className="wa-templates mt-3">
               <span className="meta">Messages WhatsApp prêts :</span>
@@ -123,6 +178,8 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
                   <div className="flex gap-2 flex-wrap items-center mt-1">
                     <button className="ref-chip" onClick={() => copy(itemRef(i), "Référence")} title="Identifiant unique du produit — cliquer pour copier">{itemRef(i)}</button>
                     {i.option && <span className="opt-chip">{i.option}</span>}
+                    {i.returned_qty > 0 && <span className="opt-chip">{i.returned_qty} retourné{i.returned_qty > 1 ? "s" : ""}</span>}
+                    {i.loyalty_eligible === false && <span className="meta">sans points</span>}
                     <a className="meta od-link" href={`/produit/${i.product_id}`} target="_blank" rel="noreferrer">Fiche <ExternalLink size={11} /></a>
                   </div>
                 </div>
@@ -136,8 +193,35 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
           <div className="mt-2">
             <div className="line"><span>Sous-total</span><span>{tnd(o.subtotal)}</span></div>
             <div className="line"><span>Livraison</span><span>{o.delivery_fee ? tnd(o.delivery_fee) : "Offerte"}</span></div>
+            {o.loyalty_discount > 0 && <div className="line"><span>Réduction fidélité · {pts(o.loyalty?.points_used)}</span><span>−{tnd(o.loyalty_discount)}</span></div>}
             <div className="line total"><span>À encaisser</span><b>{tnd(o.total)}</b></div>
           </div>
+
+          {/* Loyalty points */}
+          <h4 className="od-title">Fidélité</h4>
+          <div className="meta" data-testid="admin-order-loyalty">
+            <Award size={13} className="inline y" />{" "}
+            {o.status === "annulee" ? "Commande annulée : aucun point gagné, points utilisés rendus au client."
+              : o.status === "livree" ? `${pts(o.loyalty_points)} crédités au client.`
+              : `${pts(o.loyalty_points)} seront crédités à la livraison.`}
+          </div>
+          {o.status === "livree" && (
+            <>
+              <h4 className="od-title">Retour d'articles <span className="meta">(retire les points correspondants)</span></h4>
+              <Returns order={o} onUpdated={onUpdated} />
+            </>
+          )}
+
+          {/* Delivery details: shown to the client in their order tracking */}
+          <h4 className="od-title">Suivi de livraison <span className="meta">(visible par le client)</span></h4>
+          <form className="grid sm:grid-cols-2 gap-x-3" onSubmit={saveDelivery} data-testid="admin-order-delivery-form">
+            <div className="field"><label>Transporteur</label><input className="input" maxLength={80} value={delivery.carrier} onChange={setD("carrier")} placeholder="Aramex, livreur WMARKET…" /></div>
+            <div className="field"><label>N° de suivi</label><input className="input" maxLength={80} value={delivery.tracking_number} onChange={setD("tracking_number")} /></div>
+            <div className="field"><label>Lien de suivi</label><input className="input" type="url" maxLength={500} value={delivery.tracking_url} onChange={setD("tracking_url")} placeholder="https://…" /></div>
+            <div className="field"><label>Livraison prévue</label><input className="input" type="date" value={delivery.expected_date || ""} onChange={setD("expected_date")} /></div>
+            <div className="field sm:col-span-2"><label>Message au client</label><input className="input" maxLength={500} value={delivery.note} onChange={setD("note")} placeholder="Ex. : le livreur t'appelle avant de passer" /></div>
+            <button className="btn btn-ghost btn-sm w-fit" disabled={busy} data-testid="admin-order-delivery-save">Enregistrer le suivi</button>
+          </form>
 
           {/* Internal note */}
           <h4 className="od-title">Note interne <span className="meta">(invisible pour le client)</span></h4>

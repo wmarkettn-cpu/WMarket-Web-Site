@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import { Ruler, Tag, Users } from "lucide-react";
-import { API, GENDERS } from "@/lib/api";
+import { API, GENDERS, matchesGender } from "@/lib/api";
 import ProductCard from "@/components/shop/ProductCard";
 import { groupProducts } from "@/lib/variants";
 
@@ -24,7 +24,7 @@ export default function ShoesCatalogue() {
   // the models that still have that size in stock.
   const shown = groups.filter(({ variants: [p], variants }) =>
     (!condition || (condition === "occasion" ? p.condition === "occasion" : p.condition !== "occasion")) &&
-    (!gender || p.gender === gender) &&
+    matchesGender(p, gender) &&
     (!size || variants.some((v) => v.stock > 0 && v.options?.includes(size))) &&
     (!brand || p.brand.trim().toLowerCase() === brand.toLowerCase()));
 

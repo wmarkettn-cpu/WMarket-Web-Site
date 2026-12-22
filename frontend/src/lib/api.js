@@ -16,16 +16,56 @@ export const STATUS_LABELS = {
   annulee: "Annulée",
 };
 
+// Order progress, in order (a cancelled order leaves this flow)
+export const ORDER_FLOW = ["en_attente", "confirmee", "expediee", "livree"];
+
+/** Full delivery address: street, ville, délégation, code postal and gouvernorat (same as the backend). */
+export const addressLine = (c = {}) => {
+  const town = [c.postal_code, c.locality].filter(Boolean).join(" ");
+  return [c.address, town, c.delegation, c.city ?? c.gouvernorat].filter(Boolean).join(", ");
+};
+
+/** A saved address as the `customer` of an order (the order keeps the gouvernorat in `city`). */
+export const addressToCustomer = (a) => ({
+  full_name: a.full_name, phone: a.phone, city: a.gouvernorat, delegation: a.delegation,
+  locality: a.locality, postal_code: a.postal_code, address: a.address,
+});
+
 export const GOUVERNORATS = [
   "Tunis", "Ariana", "Ben Arous", "Manouba", "Nabeul", "Zaghouan", "Bizerte", "Béja", "Jendouba", "Le Kef",
   "Siliana", "Sousse", "Monastir", "Mahdia", "Sfax", "Kairouan", "Kasserine", "Sidi Bouzid", "Gabès",
   "Médenine", "Tataouine", "Gafsa", "Tozeur", "Kébili",
 ];
 
-export const GENDERS = [["homme", "Homme"], ["femme", "Femme"], ["enfant", "Enfant"]];
+export const GENDERS = [["homme", "Homme"], ["femme", "Femme"], ["enfant", "Enfant"], ["unisexe", "Unisexe"]];
+// A unisex product also matches the "homme" and "femme" filters
+export const matchesGender = (p, g) => !g || p.gender === g || (p.gender === "unisexe" && (g === "homme" || g === "femme"));
 export const GENDER_LABELS = Object.fromEntries(GENDERS);
 export const GENDER_CATEGORIES = ["chaussures", "mode"];
 export const DEFAULT_DESCRIPTION = "Produit authentique, jamais porté\nLivraison dans tous les gouvernorats de la Tunisie et paiement à la livraison";
+
+/** Readable API error: plain message, or the fields rejected by validation (422). */
+export const apiError = (err, fallback = "Erreur") => {
+  const d = err?.response?.data?.detail;
+  if (Array.isArray(d)) return `Champ invalide : ${d.map((e) => (e.loc || []).filter((l) => l !== "body").join(".") || e.msg).join(", ")}`;
+  return d ? String(d) : fallback;
+};
+
+// Loyalty programme: 1 DT spent on eligible products = 1 point, credited at delivery
+export const pts = (n) => `${Number(n || 0).toLocaleString("fr-TN")} pt${Math.abs(n) > 1 ? "s" : ""}`;
+export const LOYALTY_TX_LABELS = {
+  welcome: "Bonus de bienvenue", earn: "Points gagnés", redeem: "Converti en réduction", refund: "Points rendus (annulation)",
+  reversal: "Points retirés (annulation)", return: "Points retirés (retour)", adjust: "Correction administrative",
+};
+
+// Order reviews (EPIC 06): every review is moderated before it is published
+export const REVIEW_STATUS_LABELS = { pending: "En attente", approved: "Publié", rejected: "Rejeté" };
+
+export const PRODUCT_STATUS_LABELS ={ active: "Actif", inactive: "Inactif", archived: "Archivé" };
+export const fmtDate = (iso) => (iso ? new Date(iso.length === 10 ? `${iso}T12:00:00` : iso).toLocaleDateString("fr-TN", { day: "2-digit", month: "2-digit", year: "numeric" }) : "");
+export const fmtDateTime = (iso) => (iso ? new Date(iso).toLocaleString("fr-TN", { dateStyle: "short", timeStyle: "short" }) : "");
+// Today in Tunisia (UTC+1 all year), as YYYY-MM-DD: same rule as the backend for promotion periods
+export const todayTn = () => new Date(Date.now() + 3600e3).toISOString().slice(0, 10);
 
 export const DELIVERY_FEE = 8;
 export const FREE_DELIVERY_FROM = 500;

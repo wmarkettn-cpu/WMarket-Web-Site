@@ -1,4 +1,4 @@
-import { imgUrl, tnd, STATUS_LABELS } from "@/lib/api";
+import { imgUrl, tnd, STATUS_LABELS, addressLine } from "@/lib/api";
 
 // Normal path an order follows; "annulee" can be reached from any non-final step.
 export const FLOW = ["en_attente", "confirmee", "expediee", "livree"];
@@ -18,7 +18,7 @@ export function waPhone(phone) {
 }
 
 const WA_TEMPLATES = {
-  en_attente: (o) => `Bonjour ${o.customer.full_name}, ici WMARKET 👋\nNous avons bien reçu ta commande ${o.number} (${tnd(o.total)}).\nPeux-tu nous confirmer la commande et l'adresse de livraison : ${o.customer.address}, ${o.customer.city} ?`,
+  en_attente: (o) => `Bonjour ${o.customer.full_name}, ici WMARKET 👋\nNous avons bien reçu ta commande ${o.number} (${tnd(o.total)}).\nPeux-tu nous confirmer la commande et l'adresse de livraison : ${addressLine(o.customer)} ?`,
   confirmee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est confirmée ✅\nNous la préparons pour l'expédition. Total à payer à la livraison : ${tnd(o.total)}.`,
   expediee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est en route 🚚\nLe livreur t'appellera avant de passer. Montant à préparer : ${tnd(o.total)}.`,
   livree: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} a été livrée. Merci pour ta confiance ! 🙏`,
@@ -46,11 +46,11 @@ export function timeAgo(iso) {
 const csvCell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
 
 export function exportCsv(orders) {
-  const head = ["Numéro", "Date", "Statut", "Client", "Téléphone", "E-mail", "Ville", "Adresse", "Articles", "Réfs", "Sous-total", "Livraison", "Total", "Note client", "Note admin"];
+  const head = ["Numéro", "Date", "Statut", "Client", "Téléphone", "E-mail", "Ville", "Adresse", "Articles", "Réfs", "Sous-total", "Livraison", "Réduction fidélité", "Total", "Note client", "Note admin"];
   const rows = orders.map((o) => [
     o.number, fmtDate(o.created_at), STATUS_LABELS[o.status], o.customer.full_name, o.customer.phone, o.email, o.customer.city, o.customer.address,
     o.items.map((i) => `${i.name}${i.option ? ` (${i.option})` : ""} x${i.qty}`).join(" | "), o.items.map(itemRef).join(" | "),
-    o.subtotal, o.delivery_fee, o.total, o.customer.note, o.admin_note,
+    o.subtotal, o.delivery_fee, o.loyalty_discount || 0, o.total, o.customer.note, o.admin_note,
   ]);
   const csv = "﻿" + [head, ...rows].map((r) => r.map(csvCell).join(";")).join("\r\n");
   const a = document.createElement("a");
@@ -69,12 +69,12 @@ export function printSlips(orders) {
     <section>
       <header><div class="logo">WMARKET</div><div><b>${esc(o.number)}</b><br>${esc(fmtDate(o.created_at))}</div></header>
       <h2>Bon de livraison</h2>
-      <div class="cust"><b>${esc(o.customer.full_name)}</b><br>Tél : ${esc(o.customer.phone)}<br>${esc(o.customer.address)}, ${esc(o.customer.city)}
+      <div class="cust"><b>${esc(o.customer.full_name)}</b><br>Tél : ${esc(o.customer.phone)}<br>${esc(addressLine(o.customer))}
       ${o.customer.note ? `<br><i>Note : ${esc(o.customer.note)}</i>` : ""}</div>
       <table><thead><tr><th></th><th>Article</th><th>Réf.</th><th>Qté</th><th>Prix</th></tr></thead><tbody>
       ${o.items.map((i) => `<tr><td><img src="${esc(absImg(i.image))}"></td><td>${esc(i.name)}${i.option ? ` · ${esc(i.option)}` : ""}<br><small>${esc(i.brand || "")}</small></td><td class="m">${esc(itemRef(i))}</td><td>${i.qty}</td><td class="r">${esc(tnd(i.price * i.qty))}</td></tr>`).join("")}
       </tbody></table>
-      <div class="tot"><div>Sous-total : ${esc(tnd(o.subtotal))}</div><div>Livraison : ${esc(tnd(o.delivery_fee))}</div><div class="big">À encaisser : ${esc(tnd(o.total))}</div></div>
+      <div class="tot"><div>Sous-total : ${esc(tnd(o.subtotal))}</div><div>Livraison : ${esc(tnd(o.delivery_fee))}</div>${o.loyalty_discount ? `<div>Réduction fidélité : −${esc(tnd(o.loyalty_discount))}</div>` : ""}<div class="big">À encaisser : ${esc(tnd(o.total))}</div></div>
       <footer>Paiement à la livraison · Merci pour votre commande !</footer>
     </section>`).join("");
   const w = window.open("", "_blank");

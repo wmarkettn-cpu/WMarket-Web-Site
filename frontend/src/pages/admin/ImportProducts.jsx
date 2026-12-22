@@ -4,8 +4,8 @@ import { X, FileSpreadsheet } from "lucide-react";
 import { useAuthedApi, imgUrl, tnd } from "@/lib/api";
 
 const COLUMN_LABELS = {
-  name: "Nom", brand: "Marque", category: "Catégorie", price: "Prix", old_price: "Ancien prix", stock: "Stock",
-  description: "Description", images: "Images", options: "Options", featured: "En avant", condition: "État", gender: "Genre",
+  sku: "Référence", name: "Nom", name_ar: "Nom (arabe)", brand: "Marque", subcategory: "Sous-catégorie", category: "Catégorie", price: "Prix", old_price: "Prix normal (promo)", stock: "Stock", low_stock_threshold: "Seuil d'alerte",
+  description: "Description", description_ar: "Description (arabe)", images: "Images", options: "Options", featured: "En avant", condition: "État", gender: "Genre",
 };
 
 export default function ImportProducts({ cats, onClose, onSaved }) {
@@ -70,7 +70,7 @@ export default function ImportProducts({ cats, onClose, onSaved }) {
         <div style={{ padding: 22 }}>
           <p className="meta mb-4">
             Fichier .xlsx ou .csv. La première ligne contient les titres des colonnes : <b>Nom</b> et <b>Prix</b> obligatoires ;
-            Marque, Catégorie, Ancien prix, Stock, Description, Images (liens, séparés par des virgules), Options/Tailles, État, Genre (homme, femme ou enfant — chaussures et mode) facultatifs.
+            Marque, Catégorie, Ancien prix, Stock, Description, Images (liens, séparés par des virgules), Options/Tailles, État, Genre (homme, femme, enfant ou unisexe — chaussures et mode) facultatifs.
             Depuis Google Drive : Fichier → Télécharger → Microsoft Excel (.xlsx).{" "}
             <a href="/modele-import-produits.xlsx" download className="y underline" data-testid="import-products-template">Télécharger le modèle Excel</a>
           </p>

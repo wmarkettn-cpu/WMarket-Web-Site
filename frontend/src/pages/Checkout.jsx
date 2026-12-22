@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useUser } from "@clerk/react";
 import { toast } from "sonner";
-import { CheckCircle2, Banknote } from "lucide-react";
+import { CheckCircle2, Banknote, Award } from "lucide-react";
 import { useCart } from "@/context/CartContext";
-import { useAuthedApi, tnd, deliveryFor, GOUVERNORATS, imgUrl } from "@/lib/api";
+import { useAuthedApi, tnd, pts, deliveryFor, GOUVERNORATS, imgUrl, addressLine, addressToCustomer } from "@/lib/api";
 
 const Field = ({ label, children }) => <div className="field"><label>{label}</label>{children}</div>;
 
@@ -12,18 +12,45 @@ export default function Checkout() {
   const { items, subtotal, clear } = useCart();
   const { user } = useUser();
   const api = useAuthedApi();
-  const [form, setForm] = useState({ full_name: user?.fullName || "", phone: "", city: "Tunis", address: "", note: "" });
+  const blank = { full_name: user?.fullName || "", phone: "", city: "Tunis", delegation: "", locality: "", postal_code: "", address: "" };
+  const [form, setForm] = useState({ ...blank, note: "" });
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(null);
-  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const [addresses, setAddresses] = useState([]);
+  const [picked, setPicked] = useState(""); // id of the saved address used, "" = typed by hand
+  const [saveAddress, setSaveAddress] = useState(false);
+  const [loyalty, setLoyalty] = useState(null); // the client's loyalty account
+  const [tierId, setTierId] = useState(""); // points converted into a discount, "" = none
+  // Typing in a field means the order no longer uses the saved address as is
+  const set = (k) => (e) => { setForm({ ...form, [k]: e.target.value }); if (k !== "note") setPicked(""); };
+  const pick = (a) => { setForm((f) => ({ ...f, ...(a ? addressToCustomer(a) : blank) })); setPicked(a ? a.id : ""); };
+
+  // Saved addresses: the default one fills the form
+  useEffect(() => {
+    api("get", "/addresses").then((list) => {
+      setAddresses(list);
+      if (list[0]) pick(list[0]); else setSaveAddress(true);
+    }).catch(() => {});
+    api("get", "/loyalty/me").then(setLoyalty).catch(() => {});
+  }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
   const delivery = deliveryFor(subtotal);
+  // A tier is usable with enough points and when its value does not exceed the articles
+  const usable = (t) => loyalty && loyalty.balance >= t.points && t.value <= subtotal;
+  const tier = loyalty?.tiers.find((t) => t.id === tierId && usable(t));
+  const discount = tier ? tier.value : 0;
+  const total = subtotal + delivery - discount;
 
   const submit = async (e) => {
     e.preventDefault();
     if (!/^[0-9+\s]{8,}$/.test(form.phone)) return toast.error("Numéro de téléphone invalide");
     setLoading(true);
     try {
-      const order = await api("post", "/orders", { items: items.map((i) => ({ product_id: i.id, qty: i.qty, option: i.option })), customer: form });
+      const order = await api("post", "/orders", {
+        items: items.map((i) => ({ product_id: i.id, qty: i.qty, option: i.option })), customer: form, loyalty_tier: tier ? tier.id : null });
+      if (!picked && saveAddress && form.delegation && form.locality && /^\d{4}$/.test(form.postal_code)) {
+        const { note, city, ...rest } = form;
+        api("post", "/addresses", { ...rest, gouvernorat: city }).catch(() => toast.error("Commande envoyée, mais l'adresse n'a pas pu être enregistrée"));
+      }
       clear();
       setDone(order);
     } catch (err) {
@@ -38,6 +65,7 @@ export default function Checkout() {
         <span className="eyebrow">Commande reçue</span>
         <h1 className="section-title" style={{ marginTop: 12 }}>Merci {done.customer.full_name.split(" ")[0]} !</h1>
         <p className="text-[color:var(--texte-2)]">Ta commande <b className="y mono" data-testid="order-success-number">{done.number}</b> d'un total de <b>{tnd(done.total)}</b> est en attente de confirmation. Nous t'appelons au {done.customer.phone}.</p>
+        {done.loyalty_points > 0 && <p className="meta mt-3"><Award size={13} className="inline y" /> {pts(done.loyalty_points)} fidélité à gagner à la livraison.</p>}
         <div className="flex gap-3 justify-center mt-8 flex-wrap">
           <Link to="/compte" className="btn btn-primary" data-testid="order-success-orders-link">Mes commandes</Link>
           <Link to="/" className="btn btn-ghost">Continuer mes achats</Link>
@@ -54,6 +82,21 @@ export default function Checkout() {
       <h1 className="section-title">Finaliser la commande</h1>
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-8">
         <form className="panel" onSubmit={submit} data-testid="checkout-form">
+          {addresses.length > 0 && (
+            <div className="field" data-testid="checkout-saved-addresses">
+              <label>Mes adresses</label>
+              <div className="grid sm:grid-cols-2 gap-2">
+                {addresses.map((a) => (
+                  <button type="button" key={a.id} className={`address-pick ${picked === a.id ? "active" : ""}`} onClick={() => pick(a)} data-testid={`checkout-address-${a.id}`}>
+                    <b>{a.label || a.full_name}</b>{a.is_default && <span className="meta"> · par défaut</span>}<div className="meta">{addressLine(a)}</div>
+                  </button>
+                ))}
+                <button type="button" className={`address-pick ${picked === "" ? "active" : ""}`} onClick={() => pick(null)} data-testid="checkout-address-new">
+                  <b>+ Nouvelle adresse</b><div className="meta">Saisir une autre adresse</div>
+                </button>
+              </div>
+            </div>
+          )}
           <Field label="Nom complet"><input className="input" required value={form.full_name} onChange={set("full_name")} data-testid="checkout-name-input" /></Field>
           <Field label="Téléphone"><input className="input" required placeholder="+216 20 000 000" value={form.phone} onChange={set("phone")} data-testid="checkout-phone-input" /></Field>
           <Field label="Gouvernorat">
@@ -61,10 +104,36 @@ export default function Checkout() {
               {GOUVERNORATS.map((g) => <option key={g}>{g}</option>)}
             </select>
           </Field>
-          <Field label="Adresse complète"><input className="input" required value={form.address} onChange={set("address")} placeholder="Rue, numéro, ville, code postal" data-testid="checkout-address-input" /></Field>
+          <div className="grid sm:grid-cols-3 gap-x-4">
+            <Field label="Délégation"><input className="input" value={form.delegation} onChange={set("delegation")} placeholder="La Soukra" data-testid="checkout-delegation-input" /></Field>
+            <Field label="Ville"><input className="input" value={form.locality} onChange={set("locality")} placeholder="Chotrana" data-testid="checkout-locality-input" /></Field>
+            <Field label="Code postal"><input className="input" value={form.postal_code} onChange={set("postal_code")} pattern="\d{4}" maxLength={4} inputMode="numeric" title="4 chiffres" placeholder="2036" data-testid="checkout-postal-input" /></Field>
+          </div>
+          <Field label="Adresse détaillée"><input className="input" required minLength={4} value={form.address} onChange={set("address")} placeholder="Rue, numéro, immeuble, étage…" data-testid="checkout-address-input" /></Field>
+          {!picked && (
+            <label className="check mb-4"><input type="checkbox" checked={saveAddress} onChange={(e) => setSaveAddress(e.target.checked)} data-testid="checkout-save-address" />
+              Enregistrer cette adresse dans mon espace client <span className="meta">(délégation, ville et code postal requis)</span></label>
+          )}
           <Field label="Note (optionnel)"><textarea className="input" value={form.note} onChange={set("note")} data-testid="checkout-note-input" /></Field>
+          {loyalty && loyalty.tiers.length > 0 && (
+            <div className="field" data-testid="checkout-loyalty">
+              <label><Award size={13} className="inline y" /> Mes points fidélité · <span className="y">{pts(loyalty.balance)}</span></label>
+              <div className="grid sm:grid-cols-2 gap-2">
+                <button type="button" className={`address-pick ${!tier ? "active" : ""}`} onClick={() => setTierId("")} data-testid="checkout-loyalty-none">
+                  <b>Garder mes points</b><div className="meta">Pas de réduction</div>
+                </button>
+                {loyalty.tiers.map((t) => (
+                  <button type="button" key={t.id} disabled={!usable(t)} className={`address-pick ${tier?.id === t.id ? "active" : ""}`}
+                    onClick={() => setTierId(t.id)} data-testid={`checkout-loyalty-${t.id}`}>
+                    <b>−{tnd(t.value)}</b> <span className="meta">pour {pts(t.points)}</span>
+                    <div className="meta">{loyalty.balance < t.points ? `Il te manque ${pts(t.points - loyalty.balance)}` : t.value > subtotal ? "Supérieur au montant des articles" : `Reste ${pts(loyalty.balance - t.points)}`}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="flex items-center gap-2 meta mb-5"><Banknote size={15} className="y" /> Tu paies en espèces au livreur à la réception.</div>
-          <button className="btn btn-primary w-full" disabled={loading} data-testid="checkout-submit-button">{loading ? "Envoi…" : `Confirmer · ${tnd(subtotal + delivery)}`}</button>
+          <button className="btn btn-primary w-full" disabled={loading} data-testid="checkout-submit-button">{loading ? "Envoi…" : `Confirmer · ${tnd(total)}`}</button>
         </form>
         <div className="panel h-fit" data-testid="checkout-summary">
           <h3 className="display mb-4" style={{ fontSize: 20 }}>Récapitulatif</h3>
@@ -78,7 +147,8 @@ export default function Checkout() {
           <div className="mt-4">
             <div className="line"><span>Sous-total</span><span>{tnd(subtotal)}</span></div>
             <div className="line"><span>Livraison</span><span>{delivery === 0 ? "Gratuite" : tnd(delivery)}</span></div>
-            <div className="line total"><span>Total</span><b data-testid="checkout-total">{tnd(subtotal + delivery)}</b></div>
+            {tier && <div className="line"><span>Réduction fidélité · {pts(tier.points)}</span><span className="y" data-testid="checkout-loyalty-discount">−{tnd(discount)}</span></div>}
+            <div className="line total"><span>Total</span><b data-testid="checkout-total">{tnd(total)}</b></div>
           </div>
         </div>
       </div>

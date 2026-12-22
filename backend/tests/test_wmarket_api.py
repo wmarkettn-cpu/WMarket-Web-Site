@@ -30,7 +30,7 @@ def tiny_png():
 @pytest.fixture(scope="module")
 def test_product():
     payload = {"name": "TEST_Produit Pytest", "brand": "TEST", "category": "maison", "price": 100.0,
-               "old_price": 120.0, "images": [], "description": "test", "stock": 5, "options": ["A", "B"], "featured": False}
+               "images": [], "description": "test", "stock": 5, "options": ["A", "B"], "featured": False}
     r = requests.post(f"{API}/admin/products", json=payload, headers=hdr("admin"))
     assert r.status_code == 200, r.text
     p = r.json()
@@ -111,11 +111,24 @@ class TestAdminProducts:
         assert r.status_code == 400
 
     def test_update(self, test_product):
-        body = {**{k: test_product[k] for k in ["name", "brand", "category", "price", "old_price", "images", "description", "stock", "options", "featured"]}, "price": 110.0}
+        body = {**{k: test_product[k] for k in ["name", "brand", "category", "price", "images", "description", "stock", "options", "featured"]}, "price": 110.0}
         r = requests.put(f"{API}/admin/products/{test_product['id']}", headers=hdr("admin"), json=body)
         assert r.status_code == 200 and r.json()["price"] == 110.0
         assert requests.get(f"{API}/products/{test_product['id']}").json()["price"] == 110.0
         body["price"] = 100.0
+        requests.put(f"{API}/admin/products/{test_product['id']}", headers=hdr("admin"), json=body)
+
+    def test_promo_and_status(self, test_product):
+        body = {k: test_product[k] for k in ["name", "brand", "category", "price", "images", "description", "stock", "options", "featured"]}
+        r = requests.put(f"{API}/admin/products/{test_product['id']}", headers=hdr("admin"), json={**body, "promo_price": test_product["price"]})
+        assert r.status_code == 400  # promo price must be below the normal price
+        r = requests.put(f"{API}/admin/products/{test_product['id']}", headers=hdr("admin"), json={**body, "promo_price": 90.0})
+        pub = requests.get(f"{API}/products/{test_product['id']}").json()
+        assert r.status_code == 200 and pub["price"] == 90.0 and pub["old_price"] == test_product["price"]
+        assert requests.patch(f"{API}/admin/products/{test_product['id']}/status", headers=hdr("admin"), json={"status": "inactive"}).status_code == 200
+        assert test_product["id"] not in [p["id"] for p in requests.get(f"{API}/products").json()]
+        assert requests.get(f"{API}/products/{test_product['id']}").json()["available"] is False
+        requests.patch(f"{API}/admin/products/{test_product['id']}/status", headers=hdr("admin"), json={"status": "active"})
         requests.put(f"{API}/admin/products/{test_product['id']}", headers=hdr("admin"), json=body)
 
     def test_soft_delete(self):
@@ -348,3 +361,74 @@ class TestSiteSettings:
             assert bad.status_code == 400
         finally:
             requests.put(f"{API}/admin/settings", headers=hdr("admin"), json={"theme": before["theme"], "custom": before["custom"]})
+
+
+# ---- Espace client: addresses, wishlist, order tracking ----
+ADDR = {"full_name": "TEST Adresse", "phone": "+216 20 000 000", "gouvernorat": "Ariana", "delegation": "La Soukra",
+        "locality": "Chotrana", "postal_code": "2036", "address": "12 rue des Jasmins"}
+
+
+class TestCustomerSpace:
+    def test_addresses_crud_and_default(self):
+        for a in requests.get(f"{API}/addresses", headers=hdr("member")).json():
+            requests.delete(f"{API}/addresses/{a['id']}", headers=hdr("member"))
+        assert requests.get(f"{API}/addresses").status_code == 401
+        first = requests.post(f"{API}/addresses", headers=hdr("member"), json=ADDR)
+        assert first.status_code == 200, first.text
+        a1 = first.json()[0]
+        assert a1["is_default"] and "user_id" not in a1  # the first address is the default one
+        lst = requests.post(f"{API}/addresses", headers=hdr("member"), json={**ADDR, "label": "Travail", "is_default": True}).json()
+        a2 = next(a for a in lst if a["label"] == "Travail")
+        assert lst[0]["id"] == a2["id"] and sum(a["is_default"] for a in lst) == 1
+        # edit, then switch the default back
+        lst = requests.put(f"{API}/addresses/{a1['id']}", headers=hdr("member"), json={**ADDR, "address": "14 rue des Jasmins"}).json()
+        assert next(a for a in lst if a["id"] == a1["id"])["address"] == "14 rue des Jasmins"
+        lst = requests.post(f"{API}/addresses/{a1['id']}/default", headers=hdr("member")).json()
+        assert lst[0]["id"] == a1["id"] and sum(a["is_default"] for a in lst) == 1
+        # another client can neither see nor change them
+        assert a1["id"] not in [a["id"] for a in requests.get(f"{API}/addresses", headers=hdr("member2")).json()]
+        assert requests.put(f"{API}/addresses/{a1['id']}", headers=hdr("member2"), json=ADDR).status_code == 404
+        assert requests.delete(f"{API}/addresses/{a1['id']}", headers=hdr("member2")).status_code == 404
+        # invalid data
+        assert requests.post(f"{API}/addresses", headers=hdr("member"), json={**ADDR, "gouvernorat": "Paris"}).status_code == 400
+        assert requests.post(f"{API}/addresses", headers=hdr("member"), json={**ADDR, "postal_code": "12"}).status_code == 422
+        # deleting the default hands it to the remaining address
+        lst = requests.delete(f"{API}/addresses/{a1['id']}", headers=hdr("member")).json()
+        assert [a["id"] for a in lst] == [a2["id"]] and lst[0]["is_default"]
+        requests.delete(f"{API}/addresses/{a2['id']}", headers=hdr("member"))
+
+    def test_wishlist_unique_and_availability(self, test_product):
+        pid = test_product["id"]
+        assert requests.post(f"{API}/wishlist/{pid}").status_code == 401
+        for _ in range(2):  # adding twice keeps one entry
+            assert requests.post(f"{API}/wishlist/{pid}", headers=hdr("member")).status_code == 200
+        mine = [w for w in requests.get(f"{API}/wishlist", headers=hdr("member")).json() if w["product_id"] == pid]
+        assert len(mine) == 1 and mine[0]["available"]
+        assert pid not in [w["product_id"] for w in requests.get(f"{API}/wishlist", headers=hdr("member2")).json()]
+        assert requests.post(f"{API}/wishlist/nope-xyz", headers=hdr("member")).status_code == 404
+        try:  # a deactivated product stays in the list but is not available
+            requests.patch(f"{API}/admin/products/{pid}/status", headers=hdr("admin"), json={"status": "inactive"})
+            w = next(w for w in requests.get(f"{API}/wishlist", headers=hdr("member")).json() if w["product_id"] == pid)
+            assert not w["available"] and w["product"] is None
+        finally:
+            requests.patch(f"{API}/admin/products/{pid}/status", headers=hdr("admin"), json={"status": "active"})
+        assert requests.delete(f"{API}/wishlist/{pid}", headers=hdr("member")).status_code == 200
+        assert pid not in [w["product_id"] for w in requests.get(f"{API}/wishlist", headers=hdr("member")).json()]
+
+    def test_order_tracking_own_orders_only(self, test_product):
+        o = requests.post(f"{API}/orders", headers=hdr("member"), json={
+            "items": [{"product_id": test_product["id"], "qty": 1}],
+            "customer": {**{k: ADDR[k] for k in ("full_name", "phone", "address", "delegation", "locality", "postal_code")}, "city": "Ariana"}}).json()
+        assert o["customer"]["postal_code"] == "2036"
+        requests.patch(f"{API}/admin/orders/{o['id']}/status", headers=hdr("admin"), json={"status": "confirmee", "notify": False})
+        d = requests.patch(f"{API}/admin/orders/{o['id']}/delivery", headers=hdr("admin"),
+                           json={"carrier": "Aramex", "tracking_number": "AX123", "expected_date": "2026-12-30"})
+        assert d.status_code == 200 and d.json()["delivery"]["carrier"] == "Aramex"
+        assert requests.patch(f"{API}/admin/orders/{o['id']}/delivery", headers=hdr("member"), json={"carrier": "x"}).status_code == 403
+        mine = requests.get(f"{API}/orders/me/{o['id']}", headers=hdr("member"))
+        assert mine.status_code == 200
+        v = mine.json()
+        assert v["delivery"]["tracking_number"] == "AX123" and [h["status"] for h in v["history"]] == ["en_attente", "confirmee"]
+        assert v["history"][1]["by"] == "wmarket" and "admin_note" not in v  # no admin e-mail exposed
+        assert requests.get(f"{API}/orders/me/{o['id']}", headers=hdr("member2")).status_code == 404
+        requests.patch(f"{API}/admin/orders/{o['id']}/status", headers=hdr("admin"), json={"status": "annulee", "notify": False})

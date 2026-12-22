@@ -5,7 +5,7 @@ import random
 import re
 import uuid
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -16,8 +16,10 @@ from fastapi import FastAPI, APIRouter, Query, Depends, HTTPException, UploadFil
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 from pydantic import BaseModel, Field
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import JSONResponse
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -28,12 +30,14 @@ load_dotenv(ROOT_DIR / '.env.development.local', override=True)
 try:
     from backend.clerk_auth import clerk_router, require_user
     from backend.storage import get_object, APP_NAME
-    from backend import product_import, notify
+    from backend import product_import, notify, loyalty, reviews
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
     from storage import get_object, APP_NAME
     import product_import
     import notify
+    import loyalty
+    import reviews
 
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=10000, connectTimeoutMS=10000, appname="wmarket-api")
@@ -55,16 +59,47 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("category", ASCENDING)], name="category"),
         IndexModel([("category", ASCENDING), ("gender", ASCENDING)], name="category_gender"),
         IndexModel([("created_at", DESCENDING)], name="created_desc"),
+        IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
+        IndexModel([("sku", ASCENDING)], name="sku", unique=True,
+                   partialFilterExpression={"sku": {"$type": "string"}}),
     ],
     "orders": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created"),
         IndexModel([("created_at", DESCENDING)], name="created_desc"),
         IndexModel([("number", ASCENDING)], name="number"),
+        IndexModel([("items.product_id", ASCENDING)], name="items_product"),
         IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
     ],
     "users": [IndexModel([("user_id", ASCENDING)], name="user_id", unique=True)],
+    "addresses": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("user_id", ASCENDING), ("created_at", ASCENDING)], name="user_created"),
+    ],
+    # Rule: a wishlist never holds the same product twice
+    "wishlist": [IndexModel([("user_id", ASCENDING), ("product_id", ASCENDING)], name="user_product", unique=True)],
     "files": [IndexModel([("storage_path", ASCENDING)], name="storage_path")],
+    # Loyalty: one account per client, one card number per account
+    "loyalty_accounts": [
+        IndexModel([("user_id", ASCENDING)], name="user_id", unique=True),
+        IndexModel([("card_number", ASCENDING)], name="card_number", unique=True),
+        IndexModel([("updated_at", DESCENDING)], name="updated_desc"),
+    ],
+    "loyalty_transactions": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("user_id", ASCENDING), ("at", DESCENDING)], name="user_at"),
+        IndexModel([("order_id", ASCENDING)], name="order_id"),
+        # Keyed operations (welcome bonus, admin corrections) are written to the history only once
+        IndexModel([("key", ASCENDING)], name="key", unique=True, partialFilterExpression={"key": {"$type": "string"}}),
+    ],
+    # Order reviews: one review per order; public lists read approved reviews by date or by rating
+    "order_reviews": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("order_id", ASCENDING)], name="order_id", unique=True),
+        IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created"),
+        IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
+        IndexModel([("status", ASCENDING), ("rating", ASCENDING), ("created_at", DESCENDING)], name="status_rating"),
+    ],
 }
 
 
@@ -93,7 +128,23 @@ CATEGORIES = [
      # {"slug": "enfants", "name": "Enfants & Jouets", "ar": "صغار", "icon": "Baby"},
 ]
 CATEGORY_SLUGS = {c["slug"] for c in CATEGORIES}
-ACTIVE = {"is_deleted": {"$ne": True}}
+GOUVERNORATS = ["Tunis", "Ariana", "Ben Arous", "Manouba", "Nabeul", "Zaghouan", "Bizerte", "Béja", "Jendouba",
+                "Le Kef", "Siliana", "Sousse", "Monastir", "Mahdia", "Sfax", "Kairouan", "Kasserine", "Sidi Bouzid",
+                "Gabès", "Médenine", "Tataouine", "Gafsa", "Tozeur", "Kébili"]
+MAX_ADDRESSES = 20
+MAX_WISHLIST = 200
+
+# Product status: "active" = on sale, "inactive" = hidden from the shop, "archived" = removed from the
+# catalogue but kept for the order history. `is_deleted` is the legacy flag for archived products.
+PRODUCT_STATUSES = ["active", "inactive", "archived"]
+NOT_ARCHIVED = {"status": {"$ne": "archived"}, "is_deleted": {"$ne": True}}
+ACTIVE = NOT_ARCHIVED  # kept for init_db.py
+# `None` also matches products created before the status field existed (they are active)
+VISIBLE = {"status": {"$in": ["active", None]}, "is_deleted": {"$ne": True}}
+ARCHIVED = {"$or": [{"status": "archived"}, {"is_deleted": True}]}
+DEFAULT_LOW_STOCK = 3
+TN_TZ = timezone(timedelta(hours=1))  # Tunisia: UTC+1 all year
+DATE_RX = r"^\d{4}-\d{2}-\d{2}$"
 
 # ---------- Roles ----------
 ROLES = ["admin", "member"]
@@ -153,23 +204,36 @@ admin_only = require_role("admin")
 
 # ---------- Models ----------
 class ProductIn(BaseModel):
-    name: str = Field(min_length=1)
-    brand: str = ""
+    sku: str = Field(default="", max_length=64)  # empty = generated from the id (P-XXXXXXXX)
+    name: str = Field(min_length=1, max_length=200)
+    name_ar: str = Field(default="", max_length=200)
+    brand: str = Field(default="", max_length=100)
     category: str
-    price: float = Field(gt=0)
-    old_price: Optional[float] = None
-    images: List[str] = []
+    subcategory: str = Field(default="", max_length=80)
+    price: float = Field(gt=0)  # normal selling price (DT)
+    promo_price: Optional[float] = Field(default=None, gt=0)
+    promo_start: Optional[str] = Field(default=None, pattern=DATE_RX)  # YYYY-MM-DD, inclusive
+    promo_end: Optional[str] = Field(default=None, pattern=DATE_RX)
+    old_price: Optional[float] = None  # legacy input (crossed-out price): turned into a promotion
+    images: List[str] = []  # the first one is the main image
     description: str = ""
+    description_ar: str = ""
     stock: int = Field(ge=0, default=10)
+    low_stock_threshold: int = Field(ge=0, le=100000, default=DEFAULT_LOW_STOCK)
     options: List[str] = []
     featured: bool = False
     condition: str = Field(default="neuf", pattern="^(neuf|occasion)$")
-    gender: str = Field(default="", pattern="^(|homme|femme|enfant)$")
+    gender: str = Field(default="", pattern="^(|homme|femme|enfant|unisexe)$")
+    status: str = Field(default="active", pattern="^(active|inactive)$")
+    loyalty_eligible: bool = True  # earns loyalty points
 
 
-class Product(ProductIn):
-    id: str
-    created_at: str
+class ProductStatusIn(BaseModel):
+    status: str = Field(pattern="^(active|inactive|archived)$")
+
+
+class BulkStatusIn(ProductStatusIn):
+    ids: List[str] = Field(min_length=1, max_length=500)
 
 
 class OrderItemIn(BaseModel):
@@ -181,14 +245,38 @@ class OrderItemIn(BaseModel):
 class CustomerIn(BaseModel):
     full_name: str = Field(min_length=2)
     phone: str = Field(min_length=8)
-    city: str = Field(min_length=2)
+    city: str = Field(min_length=2)  # the gouvernorat
     address: str = Field(min_length=4)
+    delegation: str = Field(default="", max_length=80)
+    locality: str = Field(default="", max_length=80)  # ville
+    postal_code: str = Field(default="", pattern=r"^(|\d{4})$")
     note: str = ""
+
+
+class AddressIn(BaseModel):
+    label: str = Field(default="", max_length=40)  # e.g. "Maison", "Travail"
+    full_name: str = Field(min_length=2, max_length=120)
+    phone: str = Field(pattern=r"^[0-9+\s]{8,20}$")
+    gouvernorat: str
+    delegation: str = Field(min_length=2, max_length=80)
+    locality: str = Field(min_length=2, max_length=80)  # ville
+    postal_code: str = Field(pattern=r"^\d{4}$")
+    address: str = Field(min_length=4, max_length=300)
+    is_default: bool = False
+
+
+class DeliveryIn(BaseModel):
+    carrier: str = Field(default="", max_length=80)
+    tracking_number: str = Field(default="", max_length=80)
+    tracking_url: str = Field(default="", max_length=500, pattern=r"^(|https?://\S+)$")
+    expected_date: Optional[str] = Field(default=None, pattern=DATE_RX)
+    note: str = Field(default="", max_length=500)  # shown to the client
 
 
 class OrderIn(BaseModel):
     items: List[OrderItemIn] = Field(min_length=1)
     customer: CustomerIn
+    loyalty_tier: Optional[str] = Field(default=None, max_length=40)  # points converted into a discount
 
 
 class StatusIn(BaseModel):
@@ -200,6 +288,44 @@ class AdminNoteIn(BaseModel):
     note: str = Field(default="", max_length=2000)
 
 
+class ReturnLineIn(BaseModel):
+    index: int = Field(ge=0)  # position of the line in the order
+    qty: int = Field(ge=0, le=50)  # total quantity returned for this line (0 = none)
+
+
+class ReturnsIn(BaseModel):
+    items: List[ReturnLineIn] = Field(min_length=1, max_length=100)
+    note: str = Field(default="", max_length=300)
+
+
+class LoyaltyTierIn(BaseModel):
+    id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,40}$")
+    points: int = Field(gt=0, le=1_000_000)
+    value: float = Field(gt=0, le=100_000)  # DT
+    active: bool = True
+
+
+class LoyaltySettingsIn(BaseModel):
+    tiers: List[LoyaltyTierIn] = Field(max_length=loyalty.MAX_TIERS)
+
+
+class LoyaltyAdjustIn(BaseModel):
+    points: int = Field(ge=-1_000_000, le=1_000_000)
+    reason: str = Field(min_length=3, max_length=300)
+    op_id: str = Field(pattern=r"^[A-Za-z0-9-]{8,64}$")  # sent again on a retry: applied once
+
+
+class ReviewIn(BaseModel):
+    order_id: str = Field(min_length=1, max_length=64)
+    rating: int = Field(ge=1, le=5, strict=True)  # required, whole stars only
+    comment: Optional[str] = Field(default=None, max_length=reviews.MAX_COMMENT)
+
+
+class ModerationIn(BaseModel):
+    decision: str = Field(pattern=r"^(approved|rejected)$")
+    reason: str = Field(default="", max_length=300)  # required to reject
+
+
 def product_ref(product_id: str) -> str:
     """Short, stable, human-readable product reference derived from the product's unique id."""
     return "P-" + (product_id or "").replace("-", "")[:8].upper()
@@ -209,6 +335,7 @@ def with_refs(order: dict) -> dict:
     # Orders placed before refs existed: derive them from product_id
     for i in order.get("items", []):
         i.setdefault("ref", product_ref(i.get("product_id", "")))
+    order["loyalty_points"] = loyalty.order_points(order)  # what the order earns once delivered
     return order
 
 
@@ -234,6 +361,108 @@ def now_iso() -> str:
 def delivery_for(subtotal: float) -> float:
     return 0.0 if subtotal >= FREE_DELIVERY_FROM else DELIVERY_FEE
 
+# ---------- Products: rules shared by the shop and the back-office ----------
+PRODUCT_DEFAULTS = {"sku": "", "name_ar": "", "brand": "", "subcategory": "", "promo_price": None, "promo_start": None,
+                    "promo_end": None, "images": [], "description": "", "description_ar": "", "stock": 0,
+                    "low_stock_threshold": DEFAULT_LOW_STOCK, "options": [], "featured": False, "condition": "neuf",
+                    "gender": "", "status": "active", "loyalty_eligible": True}
+
+
+def today_tn() -> str:
+    return datetime.now(TN_TZ).date().isoformat()
+
+
+def with_defaults(p: dict) -> dict:
+    p = {**PRODUCT_DEFAULTS, **{k: v for k, v in p.items() if k != "_id"}}
+    if p.pop("is_deleted", False):
+        p["status"] = "archived"
+    p["sku"] = p["sku"] or product_ref(p.get("id", ""))
+    p.setdefault("updated_at", p.get("created_at"))
+    old = p.pop("old_price", None)  # not migrated yet: read the crossed-out price as a promotion
+    if old and p["promo_price"] is None and old > p["price"]:
+        p["price"], p["promo_price"] = float(old), p["price"]
+    return p
+
+
+def promo_is_active(p: dict, today: Optional[str] = None) -> bool:
+    """Rules 4 and 5: a promotion counts only below the normal price and inside its period."""
+    promo, today = p.get("promo_price"), today or today_tn()
+    return (promo is not None and promo < p["price"]
+            and (not p.get("promo_start") or p["promo_start"] <= today)
+            and (not p.get("promo_end") or p["promo_end"] >= today))
+
+
+def effective_price_expr(today: str) -> dict:
+    """MongoDB expression of the price a customer pays today (same rule as promo_is_active)."""
+    active = {"$and": [{"$ne": [{"$ifNull": ["$promo_price", None]}, None]},
+                       {"$lt": ["$promo_price", "$price"]},
+                       {"$lte": [{"$ifNull": ["$promo_start", ""]}, today]},
+                       {"$gte": [{"$ifNull": ["$promo_end", "9999-12-31"]}, today]}]}
+    return {"$cond": [active, "$promo_price", "$price"]}
+
+
+PUBLIC_FIELDS = ["id", "sku", "name", "name_ar", "brand", "category", "subcategory", "images", "description",
+                 "description_ar", "stock", "options", "featured", "condition", "gender", "loyalty_eligible", "created_at"]
+
+
+def public_view(p: dict) -> dict:
+    """What the shop sees: `price` is the price to pay, `old_price` the crossed-out normal price."""
+    p = with_defaults(p)
+    out = {k: p.get(k) for k in PUBLIC_FIELDS}
+    promo = promo_is_active(p)
+    out["price"] = p["promo_price"] if promo else p["price"]
+    out["old_price"] = p["price"] if promo else None
+    out["promo_end"] = p["promo_end"] if promo else None
+    # Rule 3: an inactive product is never shown as available
+    out["available"] = p["status"] == "active"
+    if not out["available"]:
+        out["stock"] = 0
+    return out
+
+
+def admin_view(p: dict, today: Optional[str] = None) -> dict:
+    p = with_defaults(p)
+    promo = promo_is_active(p, today)
+    return {**p, "promo_active": promo, "effective_price": p["promo_price"] if promo else p["price"],
+            "out_of_stock": p["stock"] <= 0, "low_stock": 0 < p["stock"] <= p["low_stock_threshold"]}
+
+
+def product_fields(body: ProductIn) -> dict:
+    """Validated product fields to store (raises 400 when a business rule is broken)."""
+    d = body.model_dump()
+    legacy = d.pop("old_price", None)
+    if legacy and d["promo_price"] is None and legacy > d["price"]:
+        d["price"], d["promo_price"] = float(legacy), d["price"]
+    if d["category"] not in CATEGORY_SLUGS:
+        raise HTTPException(status_code=400, detail="Catégorie invalide")
+    for k in ("sku", "name", "name_ar", "brand", "subcategory"):
+        d[k] = d[k].strip()
+    if not d["name"]:
+        raise HTTPException(status_code=400, detail="Le nom est obligatoire")
+    d["images"] = list(dict.fromkeys(i for i in d["images"] if i))
+    if d["promo_price"] is None:
+        d["promo_start"] = d["promo_end"] = None
+    else:
+        if d["promo_price"] >= d["price"]:
+            raise HTTPException(status_code=400, detail="Le prix promotionnel doit être inférieur au prix normal")
+        if d["promo_start"] and d["promo_end"] and d["promo_end"] < d["promo_start"]:
+            raise HTTPException(status_code=400, detail="La fin de la promotion doit être après son début")
+    return d
+
+
+async def check_sku(sku: str, exclude_id: Optional[str] = None) -> None:
+    query = {"sku": {"$regex": f"^{re.escape(sku)}$", "$options": "i"}}
+    if exclude_id:
+        query["id"] = {"$ne": exclude_id}
+    if await db.products.find_one(query, {"_id": 1}):
+        raise HTTPException(status_code=409, detail=f"La référence « {sku} » est déjà utilisée par un autre produit")
+
+
+def new_product_doc(fields: dict) -> dict:
+    pid, now = str(uuid.uuid4()), now_iso()
+    return {**fields, "id": pid, "sku": fields.get("sku") or product_ref(pid), "created_at": now, "updated_at": now}
+
+
 # ---------- Public ----------
 @api_router.get("/")
 async def root():
@@ -242,8 +471,12 @@ async def root():
 
 @api_router.get("/categories")
 async def categories():
-    counts = {d["_id"]: d["n"] async for d in db.products.aggregate([{"$match": ACTIVE}, {"$group": {"_id": "$category", "n": {"$sum": 1}}}])}
-    return [{**c, "count": counts.get(c["slug"], 0)} for c in CATEGORIES]
+    stats = {d["_id"]: d async for d in db.products.aggregate([
+        {"$match": VISIBLE},
+        {"$group": {"_id": "$category", "n": {"$sum": 1}, "subs": {"$addToSet": "$subcategory"}}}])}
+    return [{**c, "count": stats.get(c["slug"], {}).get("n", 0),
+             "subcategories": sorted((s for s in stats.get(c["slug"], {}).get("subs", []) if s), key=str.lower)}
+            for c in CATEGORIES]
 
 
 # ---------- Site settings ----------
@@ -292,14 +525,17 @@ async def update_settings(body: SettingsIn, _: dict = Depends(admin_only)):
     return await load_settings()
 
 
-@api_router.get("/products", response_model=List[Product])
+@api_router.get("/products")
 async def list_products(category: Optional[str] = None, q: Optional[str] = None, sort: str = "new",
                         featured: Optional[bool] = None, condition: Optional[str] = None,
                         size: Optional[str] = None, brand: Optional[str] = None,
-                        gender: Optional[str] = None, limit: int = Query(100, ge=1, le=200)):
-    query: dict = dict(ACTIVE)
+                        gender: Optional[str] = None, subcategory: Optional[str] = None,
+                        limit: int = Query(100, ge=1, le=200)):
+    query: dict = dict(VISIBLE)
     if category:
         query["category"] = category
+    if subcategory:
+        query["subcategory"] = subcategory
     if featured is not None:
         query["featured"] = featured
     if condition:
@@ -307,22 +543,28 @@ async def list_products(category: Optional[str] = None, q: Optional[str] = None,
     if size:
         query["options"] = size
     if gender:
-        query["gender"] = gender
+        # A unisex product is for men and for women too
+        query["gender"] = {"$in": [gender, "unisexe"]} if gender in ("homme", "femme") else gender
     if brand:
         query["brand"] = {"$regex": f"^{re.escape(brand.strip())}$", "$options": "i"}
     if q:
         rx = re.escape(q)
-        query["$or"] = [{"name": {"$regex": rx, "$options": "i"}}, {"brand": {"$regex": rx, "$options": "i"}}]
-    order = {"new": [("created_at", -1)], "price_asc": [("price", 1)], "price_desc": [("price", -1)]}.get(sort, [("created_at", -1)])
-    return await db.products.find(query, {"_id": 0}).sort(order).limit(limit).to_list(limit)
+        query["$or"] = [{f: {"$regex": rx, "$options": "i"}} for f in ("name", "name_ar", "brand", "sku")]
+    order = {"new": {"created_at": -1}, "price_asc": {"_price": 1, "created_at": -1},
+             "price_desc": {"_price": -1, "created_at": -1}}.get(sort, {"created_at": -1})
+    docs = await db.products.aggregate([
+        {"$match": query}, {"$addFields": {"_price": effective_price_expr(today_tn())}},
+        {"$sort": order}, {"$limit": limit}, {"$project": {"_id": 0, "_price": 0}}]).to_list(limit)
+    return [public_view(p) for p in docs]
 
 
-@api_router.get("/products/{product_id}", response_model=Product)
+@api_router.get("/products/{product_id}")
 async def get_product(product_id: str):
-    p = await db.products.find_one({"id": product_id, **ACTIVE}, {"_id": 0})
+    # Inactive products stay reachable (old links, carts) but are shown as unavailable
+    p = await db.products.find_one({"id": product_id, **NOT_ARCHIVED}, {"_id": 0})
     if not p:
         raise HTTPException(status_code=404, detail="Produit introuvable")
-    return p
+    return public_view(p)
 
 
 @api_router.get("/files/{path:path}")
@@ -359,12 +601,16 @@ async def priced_items(lines: List[OrderItemIn]):
     """Order lines at server prices, after checking there is enough stock. Returns (items, subtotal)."""
     items, subtotal, totals = [], 0.0, {}
     for it in lines:
-        p = await db.products.find_one({"id": it.product_id, **ACTIVE}, {"_id": 0})
+        p = await db.products.find_one({"id": it.product_id, **NOT_ARCHIVED}, {"_id": 0})
         if not p:
             raise HTTPException(status_code=400, detail="Produit introuvable")
+        p = public_view(p)
+        if not p["available"]:
+            raise HTTPException(status_code=400, detail=f"{p['name']} n'est plus disponible")
         totals[p["id"]] = (totals.get(p["id"], (0, p["name"]))[0] + it.qty, p["name"])
-        items.append({"product_id": p["id"], "ref": product_ref(p["id"]), "name": p["name"], "brand": p.get("brand", ""), "price": p["price"],
-                      "qty": it.qty, "option": it.option, "image": (p.get("images") or [""])[0]})
+        items.append({"product_id": p["id"], "ref": p["sku"], "name": p["name"], "brand": p.get("brand", ""), "price": p["price"],
+                      "qty": it.qty, "option": it.option, "image": (p.get("images") or [""])[0],
+                      "loyalty_eligible": p.get("loyalty_eligible", True) is not False})
         subtotal += p["price"] * it.qty
     # Stock is only checked here; it is taken when the admin confirms the order.
     for pid, (qty, name) in totals.items():
@@ -376,10 +622,41 @@ async def priced_items(lines: List[OrderItemIn]):
 CLIENT_HIDDEN = {"_id": 0, "admin_note": 0, "notifications": 0, "stock_taken": 0}
 
 
+def client_view(order: dict) -> dict:
+    """What a client sees of their order: no internal fields, and no admin e-mail in the history."""
+    o = with_refs({k: v for k, v in order.items() if k not in CLIENT_HIDDEN})
+    history = o.get("history") or [{"status": "en_attente", "at": o.get("created_at"), "by": "client"}]
+    o["history"] = [{**h, "by": "client" if h.get("by") == "client" else "wmarket"} for h in history]
+    o["delivery"] = o.get("delivery") or None
+    return o
+
+
+def order_totals(subtotal: float, redeem: Optional[dict]) -> dict:
+    """Amounts of an order: free delivery is decided on the articles, before the loyalty discount."""
+    delivery = delivery_for(subtotal)
+    discount = (redeem or {}).get("discount", 0)
+    if discount > subtotal:
+        raise HTTPException(status_code=400, detail="La réduction fidélité dépasse le montant des articles")
+    return {"subtotal": round(subtotal, 3), "delivery_fee": delivery, "loyalty_discount": discount,
+            "total": round(subtotal + delivery - discount, 3)}
+
+
+async def sync_loyalty(order: dict, by: str = "system", cause: str = "") -> None:
+    """Applies the order's points to the client's account; a failure is logged, never fails the request."""
+    try:
+        await loyalty.sync_order(db, order, by=by, cause=cause)
+    except Exception as exc:
+        logger.error("loyalty sync failed for order %s: %s", order.get("number"), exc)
+
+
 @api_router.post("/orders")
 async def create_order(body: OrderIn, member: dict = Depends(current_member)):
     items, subtotal = await priced_items(body.items)
-    delivery = delivery_for(subtotal)
+    await loyalty.ensure_account(db, member["user_id"], member.get("email", ""), body.customer.full_name)
+    redeem = None
+    if body.loyalty_tier:
+        redeem = loyalty.redemption((await loyalty.load_settings(db))["tiers"], body.loyalty_tier, subtotal)
+    totals = order_totals(subtotal, redeem)
     number = f"WM-{random.randint(100000, 999999)}"
     for _ in range(10):
         if not await db.orders.find_one({"number": number}, {"_id": 1}):
@@ -388,26 +665,38 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
     created = now_iso()
     order = {
         "id": str(uuid.uuid4()), "number": number, "user_id": member["user_id"],
-        "email": member.get("email", ""), "items": items, "customer": body.customer.model_dump(),
-        "subtotal": round(subtotal, 3), "delivery_fee": delivery, "total": round(subtotal + delivery, 3),
-        "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
+        "email": member.get("email", ""), "items": items, "customer": body.customer.model_dump(), **totals,
+        "loyalty": redeem, "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
         "history": [{"status": "en_attente", "at": created, "by": "client"}],
         "admin_note": "", "notifications": [], "stock_taken": False,
     }
-    await db.orders.insert_one(dict(order))
+    if redeem:  # points are taken first (atomic, balance checked), and given back if the order is not saved
+        await loyalty.move_order_points(db, order, "redeemed", redeem["points_used"], by="client")
+    try:
+        await db.orders.insert_one(dict(order))
+    except Exception:
+        if redeem:
+            await loyalty.move_order_points(db, order, "redeemed", 0, by="system", cause="Commande non enregistrée")
+        raise
     sent = await run_notifications(notify.notify_new_order, order)
     if sent:
         await db.orders.update_one({"id": order["id"]}, {"$push": {"notifications": {"$each": sent}}})
-    order.pop("admin_note", None)
-    order.pop("notifications", None)
-    order.pop("stock_taken", None)
-    return order
+    return client_view(order)
 
 
 @api_router.get("/orders/me")
 async def my_orders(member: dict = Depends(current_member)):
     orders = await db.orders.find({"user_id": member["user_id"]}, CLIENT_HIDDEN).sort("created_at", -1).to_list(200)
-    return [with_refs(o) for o in orders]
+    return [client_view(o) for o in orders]
+
+
+@api_router.get("/orders/me/{order_id}")
+async def my_order(order_id: str, member: dict = Depends(current_member)):
+    # Rule: a client only ever sees their own orders (someone else's id answers 404)
+    o = await db.orders.find_one({"id": order_id, "user_id": member["user_id"]}, CLIENT_HIDDEN)
+    if not o:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    return client_view(o)
 
 
 async def _pending_order(order_id: str, member: dict) -> dict:
@@ -431,20 +720,21 @@ async def _client_change(current: dict, changes: dict, action: str) -> dict:
         raise HTTPException(status_code=409, detail="Cette commande vient d'être confirmée : contacte-nous pour la modifier")
     if _holds_stock(current):  # orders from before stock was taken on confirmation
         await _restock(current, +1)
+    if action == "annulee":
+        await sync_loyalty(o, by="client", cause="Commande annulée par le client")
     sent = await run_notifications(notify.notify_client_change, o, action)
     if sent:
         await db.orders.update_one({"id": o["id"]}, {"$push": {"notifications": {"$each": sent}}})
-    return with_refs({k: v for k, v in o.items() if k not in CLIENT_HIDDEN})
+    return client_view(o)
 
 
 @api_router.put("/orders/{order_id}")
 async def update_my_order(order_id: str, body: OrderIn, member: dict = Depends(current_member)):
     current = await _pending_order(order_id, member)
     items, subtotal = await priced_items(body.items)
-    delivery = delivery_for(subtotal)
-    return await _client_change(current, {
-        "items": items, "customer": body.customer.model_dump(), "subtotal": round(subtotal, 3),
-        "delivery_fee": delivery, "total": round(subtotal + delivery, 3)}, "modifiee")
+    # The points discount chosen at checkout is kept (it cannot be changed here)
+    return await _client_change(current, {"items": items, "customer": body.customer.model_dump(),
+                                          **order_totals(subtotal, current.get("loyalty"))}, "modifiee")
 
 
 @api_router.post("/orders/{order_id}/cancel")
@@ -452,14 +742,239 @@ async def cancel_my_order(order_id: str, member: dict = Depends(current_member))
     current = await _pending_order(order_id, member)
     return await _client_change(current, {"status": "annulee"}, "annulee")
 
+# ---------- Customer: delivery addresses ----------
+# Addresses belong to the signed-in Clerk user (user_id): no separate account system.
+ADDRESS_HIDDEN = {"_id": 0, "user_id": 0}
+
+
+def address_fields(body: AddressIn) -> dict:
+    d = body.model_dump()
+    d.pop("is_default")
+    d = {k: v.strip() if isinstance(v, str) else v for k, v in d.items()}
+    d["phone"] = re.sub(r"\s+", " ", d["phone"])
+    if d["gouvernorat"] not in GOUVERNORATS:
+        raise HTTPException(status_code=400, detail="Gouvernorat invalide")
+    return d
+
+
+def sort_addresses(docs: list) -> list:
+    """Default address first, then the others oldest first."""
+    return sorted(docs, key=lambda a: (not a.get("is_default"), a.get("created_at", "")))
+
+
+async def _user_addresses(user_id: str) -> list:
+    return sort_addresses(await db.addresses.find({"user_id": user_id}, ADDRESS_HIDDEN).to_list(MAX_ADDRESSES))
+
+
+async def _make_default(user_id: str, address_id: str) -> None:
+    await db.addresses.update_many({"user_id": user_id, "id": {"$ne": address_id}}, {"$set": {"is_default": False}})
+    await db.addresses.update_one({"user_id": user_id, "id": address_id}, {"$set": {"is_default": True}})
+
+
+async def _own_address(user_id: str, address_id: str) -> dict:
+    a = await db.addresses.find_one({"id": address_id, "user_id": user_id}, ADDRESS_HIDDEN)
+    if not a:
+        raise HTTPException(status_code=404, detail="Adresse introuvable")
+    return a
+
+
+@api_router.get("/addresses")
+async def list_addresses(member: dict = Depends(current_member)):
+    return await _user_addresses(member["user_id"])
+
+
+@api_router.post("/addresses")
+async def add_address(body: AddressIn, member: dict = Depends(current_member)):
+    uid = member["user_id"]
+    count = await db.addresses.count_documents({"user_id": uid})
+    if count >= MAX_ADDRESSES:
+        raise HTTPException(status_code=400, detail=f"Maximum {MAX_ADDRESSES} adresses")
+    now = now_iso()
+    doc = {**address_fields(body), "id": str(uuid.uuid4()), "user_id": uid, "is_default": False,
+           "created_at": now, "updated_at": now}
+    await db.addresses.insert_one(dict(doc))
+    if body.is_default or count == 0:  # the first address is the default one
+        await _make_default(uid, doc["id"])
+    return await _user_addresses(uid)
+
+
+@api_router.put("/addresses/{address_id}")
+async def update_address(address_id: str, body: AddressIn, member: dict = Depends(current_member)):
+    uid = member["user_id"]
+    await _own_address(uid, address_id)
+    await db.addresses.update_one({"id": address_id, "user_id": uid},
+                                  {"$set": {**address_fields(body), "updated_at": now_iso()}})
+    # Unticking "default" does nothing: there is always one default, changed by choosing another one
+    if body.is_default:
+        await _make_default(uid, address_id)
+    return await _user_addresses(uid)
+
+
+@api_router.post("/addresses/{address_id}/default")
+async def set_default_address(address_id: str, member: dict = Depends(current_member)):
+    await _own_address(member["user_id"], address_id)
+    await _make_default(member["user_id"], address_id)
+    return await _user_addresses(member["user_id"])
+
+
+@api_router.delete("/addresses/{address_id}")
+async def delete_address(address_id: str, member: dict = Depends(current_member)):
+    uid = member["user_id"]
+    a = await _own_address(uid, address_id)
+    await db.addresses.delete_one({"id": address_id, "user_id": uid})
+    if a.get("is_default"):  # hand the default over to the most recent remaining address
+        latest = await db.addresses.find_one({"user_id": uid}, {"_id": 0, "id": 1}, sort=[("created_at", -1)])
+        if latest:
+            await _make_default(uid, latest["id"])
+    return await _user_addresses(uid)
+
+# ---------- Customer: wishlist ----------
+def is_archived(p: dict) -> bool:
+    return p.get("status") == "archived" or bool(p.get("is_deleted"))
+
+
+def wishlist_entry(entry: dict, product: Optional[dict]) -> dict:
+    """A favourite with the product as the shop sees it today. Rule: a product that was deleted,
+    archived or deactivated is never presented as available (only its saved name and image remain)."""
+    view = public_view(product) if product and not is_archived(product) else None
+    available = bool(view and view["available"])
+    return {"product_id": entry["product_id"], "added_at": entry["added_at"],
+            "name": view["name"] if view else entry.get("name", ""),
+            "image": (view.get("images") or [""])[0] if view else entry.get("image", ""),
+            "available": available, "in_stock": available and view["stock"] > 0,
+            "product": view if available else None}
+
+
+@api_router.get("/wishlist")
+async def get_wishlist(member: dict = Depends(current_member)):
+    entries = await db.wishlist.find({"user_id": member["user_id"]}, {"_id": 0}).sort("added_at", -1).to_list(MAX_WISHLIST)
+    ids = [e["product_id"] for e in entries]
+    products = {p["id"]: p async for p in db.products.find({"id": {"$in": ids}}, {"_id": 0})}
+    return [wishlist_entry(e, products.get(e["product_id"])) for e in entries]
+
+
+@api_router.post("/wishlist/{product_id}")
+async def add_to_wishlist(product_id: str, member: dict = Depends(current_member)):
+    uid = member["user_id"]
+    p = await db.products.find_one({"id": product_id, **NOT_ARCHIVED}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Produit introuvable")
+    if await db.wishlist.count_documents({"user_id": uid}) >= MAX_WISHLIST:
+        raise HTTPException(status_code=400, detail=f"Maximum {MAX_WISHLIST} favoris")
+    # Upsert + unique index: adding the same product twice keeps a single entry
+    with suppress(DuplicateKeyError):
+        await db.wishlist.update_one(
+            {"user_id": uid, "product_id": product_id},
+            {"$setOnInsert": {"user_id": uid, "product_id": product_id, "added_at": now_iso(),
+                              "name": p["name"], "image": (p.get("images") or [""])[0]}},
+            upsert=True)
+    return {"product_id": product_id, "in_wishlist": True}
+
+
+@api_router.delete("/wishlist/{product_id}")
+async def remove_from_wishlist(product_id: str, member: dict = Depends(current_member)):
+    await db.wishlist.delete_one({"user_id": member["user_id"], "product_id": product_id})
+    return {"product_id": product_id, "in_wishlist": False}
+
 # ---------- Admin ----------
-@api_router.post("/admin/products", response_model=Product)
+ADMIN_SORTS = {"new": {"created_at": -1}, "old": {"created_at": 1}, "updated": {"updated_at": -1, "created_at": -1},
+               "name": {"name": 1}, "price_asc": {"_price": 1}, "price_desc": {"_price": -1},
+               "stock_asc": {"stock": 1, "name": 1}, "stock_desc": {"stock": -1, "name": 1}}
+LOW_STOCK_EXPR = {"$and": [{"$gt": ["$stock", 0]},
+                           {"$lte": ["$stock", {"$ifNull": ["$low_stock_threshold", DEFAULT_LOW_STOCK]}]}]}
+
+
+def _promo_cond(today: str) -> dict:
+    return {"$expr": {"$ne": [effective_price_expr(today), "$price"]}}
+
+
+@api_router.get("/admin/products")
+async def admin_products(q: Optional[str] = None, category: Optional[str] = None, subcategory: Optional[str] = None,
+                         status: str = "", stock: str = "", promo: str = "", featured: Optional[bool] = None,
+                         sort: str = "new", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+                         _: dict = Depends(admin_only)):
+    """Back-office product table: search, filters, sort and pagination done by the database."""
+    today = today_tn()
+    conds: list = [{"active": VISIBLE, "inactive": {"status": "inactive", "is_deleted": {"$ne": True}},
+                    "archived": ARCHIVED, "all": {}}.get(status, NOT_ARCHIVED)]
+    if q and q.strip():
+        rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+        conds.append({"$or": [{f: rx} for f in ("name", "name_ar", "sku", "brand", "subcategory")]})
+    if category:
+        conds.append({"category": category})
+    if subcategory:
+        conds.append({"subcategory": subcategory})
+    if stock == "out":
+        conds.append({"stock": {"$lte": 0}})
+    elif stock == "in":
+        conds.append({"stock": {"$gt": 0}})
+    elif stock == "low":
+        conds.append({"$expr": LOW_STOCK_EXPR})
+    if promo == "yes":
+        conds.append(_promo_cond(today))
+    elif promo == "no":
+        conds.append({"$nor": [_promo_cond(today)]})
+    if featured is not None:
+        conds.append({"featured": featured})
+    query = {"$and": conds}
+    total = await db.products.count_documents(query)
+    docs = await db.products.aggregate([
+        {"$match": query}, {"$addFields": {"_price": effective_price_expr(today)}},
+        {"$sort": {**ADMIN_SORTS.get(sort, ADMIN_SORTS["new"]), "id": 1}},
+        {"$skip": (page - 1) * page_size}, {"$limit": page_size}, {"$project": {"_id": 0, "_price": 0}}]).to_list(page_size)
+    ids = [p["id"] for p in docs]
+    used = {d["_id"]: d["n"] async for d in db.orders.aggregate([
+        {"$match": {"items.product_id": {"$in": ids}}}, {"$unwind": "$items"},
+        {"$match": {"items.product_id": {"$in": ids}}},
+        {"$group": {"_id": "$items.product_id", "orders": {"$addToSet": "$id"}}},
+        {"$project": {"n": {"$size": "$orders"}}}])}
+    subs = {d["_id"]: sorted((s for s in d["subs"] if s), key=str.lower) async for d in db.products.aggregate([
+        {"$match": NOT_ARCHIVED}, {"$group": {"_id": "$category", "subs": {"$addToSet": "$subcategory"}}}])}
+    return {"items": [{**admin_view(p, today), "order_count": used.get(p["id"], 0)} for p in docs],
+            "total": total, "page": page, "page_size": page_size, "pages": max(1, -(-total // page_size)),
+            "counts": await product_counts(), "subcategories": subs}
+
+
+async def product_counts() -> dict:
+    return {
+        "active": await db.products.count_documents(VISIBLE),
+        "inactive": await db.products.count_documents({"status": "inactive", "is_deleted": {"$ne": True}}),
+        "archived": await db.products.count_documents(ARCHIVED),
+        "low_stock": await db.products.count_documents({**NOT_ARCHIVED, "$expr": LOW_STOCK_EXPR}),
+        "out_of_stock": await db.products.count_documents({**NOT_ARCHIVED, "stock": {"$lte": 0}}),
+    }
+
+
+@api_router.get("/admin/products/{product_id}")
+async def admin_product(product_id: str, _: dict = Depends(admin_only)):
+    p = await db.products.find_one({"id": product_id}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Produit introuvable")
+    return {**admin_view(p), "order_count": await db.orders.count_documents({"items.product_id": product_id})}
+
+
+@api_router.post("/admin/products")
 async def create_product(body: ProductIn, _: dict = Depends(admin_only)):
-    if body.category not in CATEGORY_SLUGS:
-        raise HTTPException(status_code=400, detail="Catégorie invalide")
-    doc = {**body.model_dump(), "id": str(uuid.uuid4()), "created_at": now_iso()}
+    fields = product_fields(body)
+    if fields["sku"]:
+        await check_sku(fields["sku"])
+    doc = new_product_doc(fields)
     await db.products.insert_one(dict(doc))
-    return doc
+    return admin_view(doc)
+
+
+async def _check_import_skus(rows: list) -> None:
+    """Flags rows whose reference is repeated in the file or already used in the catalogue."""
+    seen: dict = {}
+    for r in rows:
+        sku = (r["product"].get("sku") or "").strip()
+        if not sku:
+            continue
+        if sku.lower() in seen:
+            r["errors"].append(f"Référence « {sku} » en double (ligne {seen[sku.lower()]})")
+        elif await db.products.find_one({"sku": {"$regex": f"^{re.escape(sku)}$", "$options": "i"}}, {"_id": 1}):
+            r["errors"].append(f"Référence « {sku} » déjà utilisée")
+        seen.setdefault(sku.lower(), r["line"])
 
 
 @api_router.post("/admin/products/import")
@@ -480,6 +995,7 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
         if not chosen:  # first sheet that has the needed columns
             chosen = next((s for s in sheets if {"name", "price"} <= set(product_import.find_header(s[1])[1].values())), sheets[0])
         columns, rows = product_import.rows_to_products(chosen[1], CATEGORIES, default_category)
+        await _check_import_skus(rows)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -487,30 +1003,64 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
         raise HTTPException(status_code=400, detail="Impossible de lire ce fichier")
     created = 0
     if not dry_run:
-        docs = [{**ProductIn(**r["product"]).model_dump(), "id": str(uuid.uuid4()), "created_at": now_iso()}
-                for r in rows if not r["errors"]]
+        docs = [new_product_doc(product_fields(ProductIn(**r["product"]))) for r in rows if not r["errors"]]
         if docs:
             await db.products.insert_many(docs)
         created = len(docs)
     return {"sheets": [name for name, _rows in sheets], "sheet": chosen[0], "columns": columns, "rows": rows, "created": created}
 
 
-@api_router.put("/admin/products/{product_id}", response_model=Product)
+@api_router.put("/admin/products/{product_id}")
 async def update_product(product_id: str, body: ProductIn, _: dict = Depends(admin_only)):
-    if body.category not in CATEGORY_SLUGS:
-        raise HTTPException(status_code=400, detail="Catégorie invalide")
-    p = await db.products.find_one_and_update({"id": product_id, **ACTIVE}, {"$set": body.model_dump()},
+    fields = product_fields(body)
+    fields["sku"] = fields["sku"] or product_ref(product_id)
+    await check_sku(fields["sku"], exclude_id=product_id)
+    p = await db.products.find_one_and_update(
+        {"id": product_id, **NOT_ARCHIVED}, {"$set": {**fields, "updated_at": now_iso()}, "$unset": {"old_price": ""}},
+        projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not p:
+        raise HTTPException(status_code=404, detail="Produit introuvable (ou archivé : restaure-le d'abord)")
+    return admin_view(p)
+
+
+def _status_update(status: str) -> dict:
+    update: dict = {"$set": {"status": status, "updated_at": now_iso()}}
+    if status != "archived":
+        update["$unset"] = {"is_deleted": ""}  # restoring a product archived the legacy way
+    return update
+
+
+@api_router.patch("/admin/products/{product_id}/status")
+async def set_product_status(product_id: str, body: ProductStatusIn, _: dict = Depends(admin_only)):
+    """Quick actions: activate, deactivate, archive, restore."""
+    p = await db.products.find_one_and_update({"id": product_id}, _status_update(body.status),
                                               projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not p:
         raise HTTPException(status_code=404, detail="Produit introuvable")
-    return p
+    return admin_view(p)
+
+
+@api_router.post("/admin/products/status")
+async def bulk_product_status(body: BulkStatusIn, _: dict = Depends(admin_only)):
+    res = await db.products.update_many({"id": {"$in": body.ids}}, _status_update(body.status))
+    return {"updated": res.matched_count}
 
 
 @api_router.delete("/admin/products/{product_id}")
 async def delete_product(product_id: str, _: dict = Depends(admin_only)):
-    if (await db.products.update_one({"id": product_id, **ACTIVE}, {"$set": {"is_deleted": True}})).matched_count == 0:
+    """Rule 7: a product that appears in orders is archived instead of deleted, so their history stays
+    complete (orders also keep their own copy of name, reference, price and image)."""
+    p = await db.products.find_one({"id": product_id}, {"_id": 0, "status": 1, "is_deleted": 1})
+    if not p:
         raise HTTPException(status_code=404, detail="Produit introuvable")
-    return {"ok": True}
+    n = await db.orders.count_documents({"items.product_id": product_id})
+    if n:
+        if with_defaults({"price": 0, **p})["status"] == "archived":
+            raise HTTPException(status_code=409, detail=f"Produit présent dans {n} commande(s) : il reste archivé pour garder leur historique")
+        await db.products.update_one({"id": product_id}, _status_update("archived"))
+        return {"ok": True, "archived": True, "orders": n}
+    await db.products.delete_one({"id": product_id})
+    return {"ok": True, "deleted": True}
 
 
 @api_router.post("/admin/upload")
@@ -604,7 +1154,18 @@ async def set_order_status(order_id: str, body: StatusIn, admin: dict = Depends(
     move = -1 if want and not had else (+1 if had and not want else 0)
     if move:
         await _restock(current, move)
-    entry = {"status": body.status, "at": now_iso(), "by": admin.get("email") or "admin"}
+    by = admin.get("email") or "admin"
+    # Reactivating a cancelled order takes its points again: done first, so a short balance refuses the change
+    used = (current.get("loyalty") or {}).get("points_used", 0)
+    retake = current["status"] == "annulee" and used > 0
+    if retake:
+        try:
+            await loyalty.move_order_points(db, current, "redeemed", used, by=by, cause="Commande réactivée")
+        except loyalty.LoyaltyError as exc:
+            if move:
+                await _restock(current, -move)
+            raise HTTPException(status_code=409, detail=f"Impossible de réactiver avec la réduction fidélité : {exc.detail}")
+    entry = {"status": body.status, "at": now_iso(), "by": by}
     o = await db.orders.find_one_and_update(
         {"id": order_id, "status": current["status"]},
         {"$set": {"status": body.status, "stock_taken": want}, "$push": {"history": entry},
@@ -613,7 +1174,12 @@ async def set_order_status(order_id: str, body: StatusIn, admin: dict = Depends(
     if not o:  # changed concurrently: undo our stock move
         if move:
             await _restock(current, -move)
+        if retake:
+            await loyalty.move_order_points(db, current, "redeemed", 0, by=by, cause="Réactivation annulée")
         raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
+    await sync_loyalty(o, by=by, cause=f"Statut : {body.status}")
+    if body.status == "livree":
+        await ask_for_review(o)
     if body.notify and o.get("email") and notify.email_enabled():
         sent = await run_notifications(notify.notify_client_status, o, body.status)
         o = await db.orders.find_one_and_update({"id": order_id}, {"$push": {"notifications": {"$each": sent}}},
@@ -627,6 +1193,44 @@ async def set_order_note(order_id: str, body: AdminNoteIn, _: dict = Depends(adm
                                             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not o:
         raise HTTPException(status_code=404, detail="Commande introuvable")
+    return with_refs(o)
+
+
+@api_router.patch("/admin/orders/{order_id}/delivery")
+async def set_order_delivery(order_id: str, body: DeliveryIn, _: dict = Depends(admin_only)):
+    """Delivery details the client sees in their order tracking (carrier, tracking number, date)."""
+    d = {k: v.strip() if isinstance(v, str) else v for k, v in body.model_dump().items()}
+    delivery = {**d, "updated_at": now_iso()} if any(d.values()) else None
+    o = await db.orders.find_one_and_update({"id": order_id}, {"$set": {"delivery": delivery}},
+                                            projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not o:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    return with_refs(o)
+
+
+@api_router.post("/admin/orders/{order_id}/returns")
+async def set_order_returns(order_id: str, body: ReturnsIn, admin: dict = Depends(admin_only)):
+    """Items brought back after delivery: their loyalty points are taken back (and given again if corrected)."""
+    current = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not current:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    if current["status"] != "livree":
+        raise HTTPException(status_code=409, detail="Un retour n'est possible que sur une commande livrée")
+    changes = {}
+    for line in body.items:
+        if line.index >= len(current["items"]):
+            raise HTTPException(status_code=400, detail="Ligne de commande inconnue")
+        if line.qty > current["items"][line.index]["qty"]:
+            raise HTTPException(status_code=400, detail=f"Quantité retournée trop élevée : {current['items'][line.index]['name']}")
+        changes[f"items.{line.index}.returned_qty"] = line.qty
+    by = admin.get("email") or "admin"
+    log = {"at": now_iso(), "by": by, "note": body.note.strip(), "items": [l.model_dump() for l in body.items]}
+    o = await db.orders.find_one_and_update({"id": order_id, "status": "livree"},
+                                            {"$set": changes, "$push": {"returns": log}},
+                                            projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not o:
+        raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
+    await loyalty.sync_order(db, o, by=by, cause="return")
     return with_refs(o)
 
 
@@ -648,7 +1252,11 @@ async def resend_order_notification(order_id: str, _: dict = Depends(admin_only)
 @api_router.get("/admin/stats")
 async def admin_stats(_: dict = Depends(admin_only)):
     orders = await db.orders.find({"status": {"$ne": "annulee"}}, {"_id": 0, "total": 1, "status": 1}).to_list(5000)
-    return {"products": await db.products.count_documents(ACTIVE), "orders": len(orders),
+    counts = await product_counts()
+    reviews_pending = await db.order_reviews.count_documents({"status": "pending"})
+    return {"products": counts["active"] + counts["inactive"], **{f"products_{k}": v for k, v in counts.items()},
+            "reviews_pending": reviews_pending,
+            "orders": len(orders),
             "pending": sum(1 for o in orders if o["status"] == "en_attente"),
             "revenue": round(sum(o["total"] for o in orders), 3)}
 
@@ -673,7 +1281,139 @@ async def set_role(user_id: str, body: RoleIn, admin: dict = Depends(admin_only)
     await db.users.update_one({"user_id": user_id}, {"$set": {"role": body.role}})
     return {"user_id": user_id, "role": body.role}
 
+# ---------- Loyalty programme ----------
+async def loyalty_overview(user_id: str, account: dict) -> dict:
+    """Balance, totals, tiers and history of one account, plus the points of orders not delivered yet."""
+    settings = await loyalty.load_settings(db)
+    open_orders = await db.orders.find({"user_id": user_id, "status": {"$in": ["en_attente", "confirmee", "expediee"]}},
+                                       {"_id": 0, "items": 1, "loyalty": 1}).to_list(200)
+    tiers = [{**t, "affordable": account["balance"] >= t["points"]} for t in settings["tiers"] if t["active"]]
+    return {**account, "pending_points": sum(loyalty.order_points(o) for o in open_orders), "tiers": tiers,
+            "points_per_dt": settings["points_per_dt"], "welcome_bonus": settings["welcome_bonus"],
+            "history": await loyalty.history(db, user_id)}
+
+
+@api_router.get("/loyalty/program")
+async def loyalty_program():
+    s = await loyalty.load_settings(db)
+    return {**s, "tiers": [t for t in s["tiers"] if t["active"]]}
+
+
+@api_router.get("/loyalty/me")
+async def my_loyalty(member: dict = Depends(current_member)):
+    acc = await loyalty.ensure_account(db, member["user_id"], member.get("email", ""), member.get("name", ""))
+    out = await loyalty_overview(member["user_id"], acc)
+    out["history"] = [loyalty.tx_view(t) for t in out["history"]]
+    return out
+
+
+@api_router.get("/admin/loyalty/settings")
+async def admin_loyalty_settings(_: dict = Depends(admin_only)):
+    return await loyalty.load_settings(db)
+
+
+@api_router.put("/admin/loyalty/settings")
+async def update_loyalty_settings(body: LoyaltySettingsIn, _: dict = Depends(admin_only)):
+    return await loyalty.save_tiers(db, [t.model_dump() for t in body.tiers])
+
+
+@api_router.get("/admin/loyalty/accounts")
+async def admin_loyalty_accounts(q: Optional[str] = None, _: dict = Depends(admin_only)):
+    query: dict = {}
+    if q and q.strip():
+        rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+        query["$or"] = [{"email": rx}, {"name": rx}, {"card_number": rx}]
+    accounts = await db.loyalty_accounts.find(query, loyalty.ACCOUNT_HIDDEN).sort("updated_at", -1).to_list(300)
+    totals = await db.loyalty_accounts.aggregate([{"$group": {"_id": None, "n": {"$sum": 1}, "balance": {"$sum": "$balance"},
+                                                              "earned": {"$sum": "$earned_total"}, "used": {"$sum": "$used_total"}}}]).to_list(1)
+    t = totals[0] if totals else {}
+    return {"accounts": accounts, "summary": {"accounts": t.get("n", 0), "balance": t.get("balance", 0),
+                                              "earned": t.get("earned", 0), "used": t.get("used", 0)}}
+
+
+@api_router.get("/admin/loyalty/accounts/{user_id}")
+async def admin_loyalty_account(user_id: str, _: dict = Depends(admin_only)):
+    acc = await loyalty.get_account(db, user_id)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Compte fidélité introuvable")
+    return await loyalty_overview(user_id, acc)
+
+
+@api_router.post("/admin/loyalty/accounts/{user_id}/adjust")
+async def adjust_loyalty(user_id: str, body: LoyaltyAdjustIn, admin: dict = Depends(admin_only)):
+    await loyalty.adjust(db, user_id, body.points, body.reason.strip(), body.op_id, admin.get("email") or "admin")
+    return await admin_loyalty_account(user_id, admin)
+
 # ---------- Seed ----------
+# ---------- Order reviews (EPIC 06) ----------
+api_v1 = APIRouter(prefix="/api/v1")
+REVIEW_PAGE = 12
+
+
+async def ask_for_review(order: dict) -> None:
+    """The order is delivered: ask its client for a review, once per order (e-mail + prompt in /compte)."""
+    try:
+        o = await reviews.request_review(db, order)
+        if not o or not o.get("email") or not notify.email_enabled():
+            return
+        sent = await run_notifications(notify.notify_review_request, o)
+        await db.orders.update_one({"id": o["id"]}, {"$push": {"notifications": {"$each": sent}}})
+    except Exception as exc:  # a review request must never fail the status change
+        logger.error("review request failed for order %s: %s", order.get("number"), exc)
+
+
+@api_v1.post("/reviews", status_code=201)
+async def post_review(body: ReviewIn, member: dict = Depends(current_member)):
+    """US-06.1: the client reviews one of their delivered orders, once. The review waits for moderation."""
+    return await reviews.create_review(db, member["user_id"], body.order_id, body.rating, body.comment)
+
+
+@api_v1.get("/reviews")
+async def public_reviews(rating: Optional[int] = Query(default=None, ge=1, le=5), page: int = Query(default=1, ge=1, le=1000),
+                         limit: int = Query(default=REVIEW_PAGE, ge=1, le=50)):
+    """US-06.3: approved reviews only (never pending or rejected), newest first, with the statistics."""
+    flt = reviews.public_filter(rating)
+    total = await db.order_reviews.count_documents(flt)
+    items = await db.order_reviews.find(flt, reviews.PUBLIC_FIELDS).sort("created_at", -1) \
+        .skip((page - 1) * limit).limit(limit).to_list(limit)
+    return {"items": items, "total": total, "page": page, "pages": max(1, -(-total // limit)), "rating": rating,
+            "stats": await reviews.stats(db)}
+
+
+@api_v1.get("/reviews/stats")
+async def public_review_stats():
+    return await reviews.stats(db)
+
+
+@api_v1.get("/reviews/me")
+async def my_reviews(member: dict = Depends(current_member)):
+    """The client's own reviews, with their moderation status (but not the moderators' notes)."""
+    return await db.order_reviews.find({"user_id": member["user_id"]}, reviews.OWNER_FIELDS) \
+        .sort("created_at", -1).to_list(500)
+
+
+@api_v1.get("/admin/reviews")
+async def admin_reviews(status: Optional[str] = None, rating: Optional[int] = Query(default=None, ge=1, le=5),
+                        page: int = Query(default=1, ge=1), limit: int = Query(default=20, ge=1, le=100),
+                        _: dict = Depends(admin_only)):
+    """US-06.2: moderation queue (pending first by default), with counts per status."""
+    if status and status not in reviews.STATUSES:
+        raise HTTPException(status_code=400, detail="Statut invalide")
+    flt = {**({"status": status} if status else {}), **({"rating": rating} if rating else {})}
+    total = await db.order_reviews.count_documents(flt)
+    items = await db.order_reviews.find(flt, reviews.ADMIN_FIELDS).sort("created_at", 1 if status == "pending" else -1) \
+        .skip((page - 1) * limit).limit(limit).to_list(limit)
+    counts = {d["_id"]: d["n"] async for d in db.order_reviews.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
+    return {"items": items, "total": total, "page": page, "pages": max(1, -(-total // limit)),
+            "counts": {s: counts.get(s, 0) for s in reviews.STATUSES}, "stats": await reviews.stats(db)}
+
+
+@api_v1.patch("/admin/reviews/{review_id}/moderation")
+async def moderate_review(review_id: str, body: ModerationIn, admin: dict = Depends(admin_only)):
+    """US-06.2: approve or reject; every decision is added to the review's moderation history."""
+    return await reviews.moderate(db, review_id, body.decision, admin.get("email") or "admin", body.reason)
+
+
 U = "https://images.unsplash.com/photo-{}?crop=entropy&cs=srgb&fm=jpg&w=900&q=80"
 SEED = [
     ("Casque Studio Pro", "SoundLab", "electronique", 189, 239, "1612858249937-1cc0852093dd", ["Noir/Bleu"], True),
@@ -727,6 +1467,7 @@ async def seed_shoes():
 
 GENDER_CATEGORIES = ("chaussures", "mode")
 _GENDER_WORDS = [
+    ("unisexe", re.compile(r"\b(unisexe?|mixte)\b", re.I)),
     ("enfant", re.compile(r"\b(enfants?|kids?|junior|b[ée]b[ée]|filles?|gar[çc]ons?)\b", re.I)),
     ("femme", re.compile(r"\b(femmes?|women|woman|wmns|dames?)\b", re.I)),
     ("homme", re.compile(r"\b(hommes?|men|man)\b", re.I)),
@@ -748,6 +1489,32 @@ async def migrate_product_gender() -> int:
     return n
 
 
+async def migrate_product_catalog() -> int:
+    """Brings products created before the catalogue fields up to date: status (archived when soft-deleted),
+    SKU, Arabic texts, sub-category, stock alert threshold, promotion (from the old crossed-out price) and
+    updated_at. Only touches documents missing a field: safe to rerun."""
+    n = 0
+    missing = [{"status": {"$exists": False}}, {"sku": {"$exists": False}}, {"old_price": {"$exists": True}},
+               {"updated_at": {"$exists": False}}, {"low_stock_threshold": {"$exists": False}}]
+    async for p in db.products.find({"$or": missing}, {"_id": 0}):
+        s: dict = {}
+        if "status" not in p:
+            s["status"] = "archived" if p.get("is_deleted") else "active"
+        if not p.get("sku"):
+            s["sku"] = product_ref(p["id"])
+        old = p.get("old_price")
+        if old and p.get("promo_price") is None and old > p.get("price", 0):
+            s["price"], s["promo_price"] = float(old), p["price"]
+        for k in ("name_ar", "description_ar", "subcategory", "low_stock_threshold", "promo_price", "promo_start", "promo_end"):
+            if k not in p and k not in s:
+                s[k] = PRODUCT_DEFAULTS[k]
+        if "updated_at" not in p:
+            s["updated_at"] = p.get("created_at") or now_iso()
+        await db.products.update_one({"id": p["id"]}, {"$set": s, **({"$unset": {"old_price": ""}} if "old_price" in p else {})})
+        n += 1
+    return n
+
+
 async def seed_products():
     await seed_shoes()
     if await db.products.count_documents({"category": {"$ne": "chaussures"}}) > 0:
@@ -763,7 +1530,18 @@ async def seed_products():
     await db.products.insert_many(docs)
 
 
+@app.exception_handler(loyalty.LoyaltyError)
+async def loyalty_error(_, exc: loyalty.LoyaltyError):
+    return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
+
+
+@app.exception_handler(reviews.ReviewError)
+async def review_error(_, exc: reviews.ReviewError):
+    return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
+
+
 app.include_router(api_router)
+app.include_router(api_v1)
 app.include_router(clerk_router)
 
 app.add_middleware(
@@ -788,6 +1566,8 @@ async def startup():
         await seed_products()
         if migrated := await migrate_product_gender():
             logger.info("Added the gender field to %d products", migrated)
+        if migrated := await migrate_product_catalog():
+            logger.info("Added the catalogue fields to %d products", migrated)
     except Exception as exc:
         logger.error("Startup database tasks skipped (database unreachable?): %s", exc)
 

@@ -1,16 +1,39 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import { X, Upload } from "lucide-react";
-import { useAuthedApi, imgUrl, GENDERS, GENDER_CATEGORIES, DEFAULT_DESCRIPTION } from "@/lib/api";
+import { X, Upload, Star, ChevronLeft, ChevronRight } from "lucide-react";
+import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, fmtDateTime, todayTn, GENDERS, GENDER_CATEGORIES, DEFAULT_DESCRIPTION } from "@/lib/api";
 
-const EMPTY = { name: "", brand: "", category: "electronique", price: "", old_price: "", stock: 10, description: DEFAULT_DESCRIPTION, images: [], options: [], featured: false, condition: "neuf", gender: "" };
+const EMPTY = {
+  sku: "", name: "", name_ar: "", brand: "", category: "electronique", subcategory: "", price: "", promo_price: "", promo_start: "", promo_end: "",
+  stock: 10, low_stock_threshold: 3, description: DEFAULT_DESCRIPTION, description_ar: "", images: [], options: [], featured: false,
+  condition: "neuf", gender: "", status: "active", loyalty_eligible: true,
+};
 
-export default function ProductForm({ product, cats, onClose, onSaved }) {
+/** Promotion state shown live in the form (same rules as the backend). */
+function promoInfo(f) {
+  const price = Number(f.price), promo = Number(f.promo_price);
+  if (f.promo_price === "" || !promo) return null;
+  if (!price || promo >= price) return { error: "Le prix promotionnel doit être inférieur au prix normal" };
+  if (f.promo_start && f.promo_end && f.promo_end < f.promo_start) return { error: "La date de fin doit être après la date de début" };
+  const today = todayTn();
+  const state = f.promo_start && f.promo_start > today ? `programmée à partir du ${fmtDate(f.promo_start)}`
+    : f.promo_end && f.promo_end < today ? "terminée (prix normal appliqué)"
+    : f.promo_end ? `en cours jusqu'au ${fmtDate(f.promo_end)}` : "en cours, sans date de fin";
+  return { off: Math.round((1 - promo / price) * 100), state };
+}
+
+export default function ProductForm({ product, cats, subcategories = {}, onClose, onSaved }) {
   const api = useAuthedApi();
-  const [f, setF] = useState({ ...EMPTY, ...product, old_price: product.old_price ?? "", options: product.options || [] });
+  const [f, setF] = useState({
+    ...EMPTY, ...product,
+    promo_price: product.promo_price ?? "", promo_start: product.promo_start || "", promo_end: product.promo_end || "",
+    status: product.status === "inactive" ? "inactive" : "active", options: product.options || [],
+  });
   const [optText, setOptText] = useState((product.options || []).join(", "));
   const [busy, setBusy] = useState(false);
-  const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
+  const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
+  const promo = promoInfo(f);
+  const subs = subcategories[f.category] || [];
 
   const upload = async (e) => {
     const files = [...e.target.files];
@@ -28,43 +51,71 @@ export default function ProductForm({ product, cats, onClose, onSaved }) {
     finally { setBusy(false); e.target.value = ""; }
   };
 
+  const moveImage = (i, to) => setF((prev) => {
+    const images = [...prev.images];
+    const [img] = images.splice(i, 1);
+    images.splice(Math.max(0, Math.min(to, images.length)), 0, img);
+    return { ...prev, images };
+  });
+
   const save = async (e) => {
     e.preventDefault();
     if (!f.images.length) return toast.error("Ajoute au moins une image");
+    if (promo?.error) return toast.error(promo.error);
     setBusy(true);
+    const hasPromo = f.promo_price !== "" && Number(f.promo_price) > 0;
     const body = {
-      name: f.name, brand: f.brand, category: f.category, description: f.description, images: f.images, featured: f.featured, condition: f.condition || "neuf",
+      sku: f.sku.trim(), name: f.name, name_ar: f.name_ar, brand: f.brand, category: f.category, subcategory: f.subcategory,
+      description: f.description, description_ar: f.description_ar, images: f.images, featured: f.featured, condition: f.condition || "neuf",
       gender: GENDER_CATEGORIES.includes(f.category) ? f.gender || "" : "",
-      price: Number(f.price), old_price: f.old_price === "" ? null : Number(f.old_price), stock: Number(f.stock),
+      price: Number(f.price), promo_price: hasPromo ? Number(f.promo_price) : null,
+      promo_start: hasPromo ? f.promo_start || null : null, promo_end: hasPromo ? f.promo_end || null : null,
+      stock: Number(f.stock), low_stock_threshold: Number(f.low_stock_threshold || 0), status: f.status, loyalty_eligible: f.loyalty_eligible !== false,
       options: optText.split(",").map((s) => s.trim()).filter(Boolean),
     };
     try {
       await (product.id ? api("put", `/admin/products/${product.id}`, body) : api("post", "/admin/products", body));
       toast.success("Produit enregistré");
       onSaved();
-    } catch (err) { toast.error(err.response?.data?.detail?.toString() || "Erreur"); }
+    } catch (err) { toast.error(apiError(err)); }
     finally { setBusy(false); }
   };
 
   return (
     <div className="modal" data-testid="product-form-modal">
-      <form className="modal-box" onSubmit={save}>
+      <form className="modal-box modal-wide" onSubmit={save}>
         <div className="modal-head">
           <h3>{product.id ? "Modifier le produit" : product.duplicateOf ? "Dupliquer le produit" : "Nouveau produit"}</h3>
           <button type="button" onClick={onClose} data-testid="product-form-close"><X size={20} /></button>
         </div>
         <div style={{ padding: 22 }}>
+          <div className="form-section">Identification</div>
           <div className="grid sm:grid-cols-2 gap-x-4">
-            <div className="field"><label>Nom</label><input className="input" required value={f.name} onChange={set("name")} data-testid="product-form-name" /></div>
-            <div className="field"><label>Marque</label><input className="input" value={f.brand} onChange={set("brand")} data-testid="product-form-brand" /></div>
+            <div className="field"><label>Référence / SKU</label>
+              <input className="input mono" value={f.sku} onChange={set("sku")} maxLength={64} placeholder={product.id ? "" : "Automatique si vide (P-XXXXXXXX)"} data-testid="product-form-sku" />
+            </div>
+            <div className="field"><label>Statut</label>
+              <select className="input" value={f.status} onChange={set("status")} data-testid="product-form-status">
+                <option value="active">Actif : en vente sur la boutique</option>
+                <option value="inactive">Inactif : masqué de la boutique</option>
+              </select>
+            </div>
+            <div className="field"><label>Nom (français)</label><input className="input" required maxLength={200} value={f.name} onChange={set("name")} data-testid="product-form-name" /></div>
+            <div className="field"><label>Nom (arabe)</label><input className="input" dir="rtl" lang="ar" maxLength={200} value={f.name_ar} onChange={set("name_ar")} data-testid="product-form-name-ar" /></div>
+            <div className="field"><label>Marque (facultative)</label><input className="input" maxLength={100} value={f.brand} onChange={set("brand")} data-testid="product-form-brand" /></div>
+          </div>
+
+          <div className="form-section">Classement</div>
+          <div className="grid sm:grid-cols-2 gap-x-4">
             <div className="field"><label>Catégorie</label>
               <select className="input" value={f.category} onChange={set("category")} data-testid="product-form-category">
                 {cats.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
               </select>
             </div>
-            <div className="field"><label>Stock</label><input className="input" type="number" min="0" required value={f.stock} onChange={set("stock")} data-testid="product-form-stock" /></div>
-            <div className="field"><label>Prix (TND)</label><input className="input" type="number" step="0.001" min="0.001" required value={f.price} onChange={set("price")} data-testid="product-form-price" /></div>
-            <div className="field"><label>Ancien prix (optionnel)</label><input className="input" type="number" step="0.001" value={f.old_price} onChange={set("old_price")} data-testid="product-form-old-price" /></div>
+            <div className="field"><label>Sous-catégorie</label>
+              <input className="input" list="product-form-subcategories" maxLength={80} value={f.subcategory} onChange={set("subcategory")} placeholder={subs.length ? `Ex. ${subs.slice(0, 2).join(", ")}` : "Ex. Montres, Casques…"} data-testid="product-form-subcategory" />
+              <datalist id="product-form-subcategories">{subs.map((s) => <option key={s} value={s} />)}</datalist>
+            </div>
           </div>
           {GENDER_CATEGORIES.includes(f.category) && (
             <div className="grid sm:grid-cols-2 gap-x-4">
@@ -83,24 +134,69 @@ export default function ProductForm({ product, cats, onClose, onSaved }) {
               )}
             </div>
           )}
+
+          <div className="form-section">Prix et promotion</div>
+          <div className="grid sm:grid-cols-2 gap-x-4">
+            <div className="field"><label>Prix de vente (DT)</label><input className="input" type="number" step="0.001" min="0.001" required value={f.price} onChange={set("price")} data-testid="product-form-price" /></div>
+            <div className="field"><label>Prix promotionnel (DT, facultatif)</label>
+              <input className="input" type="number" step="0.001" min="0.001" value={f.promo_price} onChange={set("promo_price")} data-testid="product-form-promo-price" />
+            </div>
+          </div>
+          {f.promo_price !== "" && (
+            <div className="grid sm:grid-cols-2 gap-x-4">
+              <div className="field"><label>Début de la promotion</label><input className="input" type="date" value={f.promo_start} onChange={set("promo_start")} data-testid="product-form-promo-start" /></div>
+              <div className="field"><label>Fin de la promotion</label><input className="input" type="date" min={f.promo_start || undefined} value={f.promo_end} onChange={set("promo_end")} data-testid="product-form-promo-end" /></div>
+            </div>
+          )}
+          {promo && (
+            <div className={`form-hint ${promo.error ? "error" : ""}`} data-testid="product-form-promo-info">
+              {promo.error || <>−{promo.off} % : {tnd(f.promo_price)} au lieu de {tnd(f.price)} · promotion {promo.state}. Laisse les dates vides pour une promotion sans limite.</>}
+            </div>
+          )}
+
+          <div className="form-section">Stock</div>
+          <div className="grid sm:grid-cols-2 gap-x-4">
+            <div className="field"><label>Quantité en stock</label><input className="input" type="number" min="0" step="1" required value={f.stock} onChange={set("stock")} data-testid="product-form-stock" /></div>
+            <div className="field"><label>Seuil d'alerte de stock</label><input className="input" type="number" min="0" step="1" required value={f.low_stock_threshold} onChange={set("low_stock_threshold")} title="Le produit est signalé « stock faible » quand il en reste ce nombre ou moins" data-testid="product-form-low-stock" /></div>
+          </div>
           <div className="field"><label>{f.category === "chaussures" ? "Pointures (séparées par des virgules)" : "Options (séparées par des virgules)"}</label><input className="input" placeholder="S, M, L ou Noir, Blanc" value={optText} onChange={(e) => setOptText(e.target.value)} data-testid="product-form-options" /></div>
-          <div className="field"><label>Description</label><textarea className="input" rows={4} value={f.description} onChange={set("description")} data-testid="product-form-description" /></div>
+
+          <div className="form-section">Descriptions</div>
+          <div className="field"><label>Description (français)</label><textarea className="input" rows={4} value={f.description} onChange={set("description")} data-testid="product-form-description" /></div>
+          <div className="field"><label>Description (arabe)</label><textarea className="input" rows={3} dir="rtl" lang="ar" value={f.description_ar} onChange={set("description_ar")} data-testid="product-form-description-ar" /></div>
+
+          <div className="form-section">Images</div>
           <div className="field">
-            <label>Images</label>
+            <label>La première image est l'image principale</label>
             <div className="flex flex-wrap gap-2">
               {f.images.map((src, i) => (
-                <div key={src} className="relative w-20 h-20 rounded-sm overflow-hidden bg-white">
-                  <img src={imgUrl(src)} alt="" className="w-full h-full object-cover" />
-                  <button type="button" className="absolute top-1 right-1 bg-black/70 rounded-full p-0.5" onClick={() => setF({ ...f, images: f.images.filter((_, k) => k !== i) })} data-testid={`product-form-remove-image-${i}`}><X size={12} /></button>
+                <div key={src} className={`img-tile ${i === 0 ? "main" : ""}`} data-testid={`product-form-image-${i}`}>
+                  <img src={imgUrl(src)} alt="" />
+                  {i === 0 && <span className="img-main-tag">Principale</span>}
+                  <button type="button" className="img-btn img-remove" onClick={() => setF((prev) => ({ ...prev, images: prev.images.filter((_, k) => k !== i) }))} title="Retirer" data-testid={`product-form-remove-image-${i}`}><X size={12} /></button>
+                  <div className="img-tools">
+                    <button type="button" className="img-btn" disabled={i === 0} onClick={() => moveImage(i, i - 1)} title="Déplacer à gauche"><ChevronLeft size={12} /></button>
+                    {i > 0 && <button type="button" className="img-btn" onClick={() => moveImage(i, 0)} title="Définir comme image principale" data-testid={`product-form-main-image-${i}`}><Star size={12} /></button>}
+                    <button type="button" className="img-btn" disabled={i === f.images.length - 1} onClick={() => moveImage(i, i + 1)} title="Déplacer à droite"><ChevronRight size={12} /></button>
+                  </div>
                 </div>
               ))}
-              <label className="w-20 h-20 border border-dashed border-[var(--jaune-dim)] rounded-sm flex flex-col items-center justify-center cursor-pointer y text-xs mono">
+              <label className="img-tile img-add y text-xs mono">
                 <Upload size={16} />{busy ? "…" : "Ajouter"}
                 <input type="file" accept="image/*" multiple hidden onChange={upload} data-testid="product-form-upload-input" />
               </label>
             </div>
           </div>
-          <label className="flex items-center gap-2 meta mb-5"><input type="checkbox" checked={f.featured} onChange={set("featured")} data-testid="product-form-featured" /> Mettre en avant</label>
+          <div className="flex gap-6 flex-wrap mb-5">
+            <label className="flex items-center gap-2 meta"><input type="checkbox" checked={f.featured} onChange={set("featured")} data-testid="product-form-featured" /> Mettre en avant</label>
+            <label className="flex items-center gap-2 meta"><input type="checkbox" checked={f.loyalty_eligible !== false} onChange={set("loyalty_eligible")} data-testid="product-form-loyalty" /> Rapporte des points fidélité (1 DT = 1 point)</label>
+          </div>
+          {product.id && (
+            <div className="meta mb-4" data-testid="product-form-dates">
+              Créé le {fmtDateTime(product.created_at)} · modifié le {fmtDateTime(product.updated_at || product.created_at)}
+              {product.order_count > 0 && <> · présent dans {product.order_count} commande(s)</>}
+            </div>
+          )}
           <button className="btn btn-primary w-full" disabled={busy} data-testid="product-form-submit">{busy ? "Patiente…" : "Enregistrer"}</button>
         </div>
       </form>

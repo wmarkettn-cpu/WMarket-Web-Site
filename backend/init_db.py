@@ -11,9 +11,9 @@ Connection settings come from MONGO_URL and DB_NAME
 """
 import asyncio
 
-from server import ACTIVE, CATEGORIES, INDEXES, client, db, ensure_indexes, migrate_product_gender, seed_products
+from server import ACTIVE, CATEGORIES, INDEXES, client, db, ensure_indexes, migrate_product_catalog, migrate_product_gender, seed_products
 
-COLLECTIONS = ["products", "orders", "users", "files"]
+COLLECTIONS = ["products", "orders", "users", "files", "addresses", "wishlist", "loyalty_accounts", "loyalty_transactions", "order_reviews"]
 
 
 async def main() -> None:
@@ -33,11 +33,12 @@ async def main() -> None:
 
     await seed_products()
     print(f"  gender field added to {await migrate_product_gender()} products")
-    print(f"  products: {await db.products.count_documents(ACTIVE)}")
+    print(f"  catalogue fields (status, SKU, promotion…) added to {await migrate_product_catalog()} products")
+    print(f"  products (not archived): {await db.products.count_documents(ACTIVE)}")
     for c in CATEGORIES:
         n = await db.products.count_documents({"category": c["slug"], **ACTIVE})
         print(f"    {c['slug']}: {n}")
-    for name in ("orders", "users", "files"):
+    for name in ("orders", "users", "files", "addresses", "wishlist", "loyalty_accounts", "loyalty_transactions", "order_reviews"):
         print(f"  {name}: {await db[name].count_documents({})}")
     print("Done.")
 

@@ -29,8 +29,11 @@ def norm(s) -> str:
 
 
 def parse_gender(s) -> str:
-    """'Homme' / 'H' / 'men' -> 'homme', 'Femme' / 'F' -> 'femme', 'Enfant' / 'kids' -> 'enfant', else ''."""
+    """'Homme' / 'H' / 'men' -> 'homme', 'Femme' / 'F' -> 'femme', 'Enfant' / 'kids' -> 'enfant',
+    'Unisexe' / 'mixte' / 'U' -> 'unisexe', else ''."""
     g = norm(s)
+    if g == "u" or g.startswith(("unisex", "mixte")):
+        return "unisexe"
     if g in ("h", "m") or g.startswith(("homme", "men", "masc")):
         return "homme"
     if g in ("f", "w") or g.startswith(("femme", "women", "fem", "dame")):
@@ -42,15 +45,20 @@ def parse_gender(s) -> str:
 
 # field -> accepted header names (normalized)
 HEADERS: Dict[str, List[str]] = {
+    "sku": ["reference", "ref", "refproduit", "referenceproduit", "sku", "codearticle", "codeproduit", "code"],
     "name": ["nom", "nomproduit", "nomduproduit", "produit", "designation", "libelle", "article", "name",
              "productname", "title", "titre", "modele"],
+    "name_ar": ["nomarabe", "nomar", "namear", "arabicname", "designationarabe"],
     "brand": ["marque", "brand", "fabricant"],
     "category": ["categorie", "category", "cat", "rayon", "famille", "type"],
+    "subcategory": ["souscategorie", "subcategory", "souscat", "sousfamille", "sousrayon"],
     "price": ["prix", "prixvente", "prixdevente", "prixttc", "prixtnd", "prixdt", "price", "pv", "tarif"],
     "old_price": ["ancienprix", "prixbarre", "prixavant", "prixinitial", "prixavantremise", "oldprice",
                   "compareatprice", "prixnormal"],
     "stock": ["stock", "quantite", "qte", "qty", "quantity", "qtestock", "enstock"],
+    "low_stock_threshold": ["seuil", "seuilalerte", "seuildalerte", "alertestock", "stockmin", "stockminimum"],
     "description": ["description", "desc", "details", "descriptif"],
+    "description_ar": ["descriptionarabe", "descriptionar", "descar", "arabicdescription"],
     "images": ["image", "images", "photo", "photos", "imageurl", "imageurls", "urlimage", "lienimage",
                "lienphoto", "img", "picture"],
     "options": ["options", "option", "taille", "tailles", "pointure", "pointures", "sizes", "size",
@@ -236,6 +244,7 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
             old_price = None
         stock_n = parse_number(raw.get("stock", ""))
         stock = max(0, int(stock_n)) if stock_n is not None else 10
+        seuil_n = parse_number(raw.get("low_stock_threshold", ""))
         cat_text = raw.get("category", "")
         category = match_category(cat_text, categories) or (default_category if not norm(cat_text) else None)
         if not category:
@@ -249,13 +258,18 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
             warnings.append("Aucune image : à ajouter ensuite")
         cond = norm(raw.get("condition", ""))
         product = {
+            "sku": raw.get("sku", "").strip()[:64],
             "name": name[:200],
+            "name_ar": raw.get("name_ar", "").strip()[:200],
             "brand": raw.get("brand", "").strip()[:100],
             "category": category,
+            "subcategory": raw.get("subcategory", "").strip()[:80],
             "price": round(price, 3) if price else None,
             "old_price": round(old_price, 3) if old_price else None,
             "stock": stock,
+            "low_stock_threshold": max(0, int(seuil_n)) if seuil_n is not None else 3,
             "description": raw.get("description", "").strip(),
+            "description_ar": raw.get("description_ar", "").strip(),
             "images": images,
             "options": [o.strip() for o in re.split(r"[,;/|]", raw.get("options", "")) if o.strip()],
             "featured": norm(raw.get("featured", "")) in _TRUE,

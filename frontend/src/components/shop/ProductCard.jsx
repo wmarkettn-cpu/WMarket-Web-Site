@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { useCart } from "@/context/CartContext";
 import { imgUrl, tnd } from "@/lib/api";
 import { sizesOf } from "@/lib/variants";
+import WishlistButton from "@/components/shop/WishlistButton";
 
 export const Stamp = ({ product }) => (
   <div className="stamp">{product.category === "chaussures" ? (product.condition === "occasion" ? <>Occasion<br />فريب</> : <>Jamais<br />porté</>) : product.old_price ? <>Promo<br />تخفيض</> : <>Neuf<br />جديد</>}</div>
@@ -40,6 +41,7 @@ export default function ProductCard({ product: base, variants, size: wanted = ""
         {product.images?.length > 1 && <div className="photo-count"><Images size={11} /> {product.images.length}</div>}
         {soldOut && <div className="out-tag">ÉPUISÉ</div>}
       </Link>
+      <WishlistButton product={base} className="on-card" />
       <div className="card-body">
         <div className="brand">{product.brand}</div>
         <h4>{product.name}</h4>

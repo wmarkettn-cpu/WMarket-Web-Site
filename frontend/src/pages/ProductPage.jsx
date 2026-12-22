@@ -3,10 +3,11 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import axios from "axios";
 import { toast } from "sonner";
 import { Plus, Minus, ShoppingCart, Truck, Banknote, ShieldCheck, ChevronLeft } from "lucide-react";
-import { API, imgUrl, tnd, deliveryFor, GENDER_LABELS } from "@/lib/api";
+import { API, imgUrl, tnd, fmtDate, deliveryFor, GENDER_LABELS } from "@/lib/api";
 import { useCart } from "@/context/CartContext";
 import { Stamp } from "@/components/shop/ProductCard";
 import { groupKey, sizesOf } from "@/lib/variants";
+import WishlistButton from "@/components/shop/WishlistButton";
 
 export default function ProductPage() {
   const { id } = useParams();
@@ -46,7 +47,8 @@ export default function ProductPage() {
 
   if (error) return <div className="wrap empty" data-testid="product-not-found">Produit introuvable. <Link to="/" className="y">Retour</Link></div>;
   if (!p) return <div className="wrap empty">Chargement…</div>;
-  const out = p.stock <= 0;
+  const unavailable = p.available === false;
+  const out = unavailable || p.stock <= 0;
   const sub = p.price * qty;
   const delivery = deliveryFor(sub);
 
@@ -70,11 +72,15 @@ export default function ProductPage() {
         <div>
           <div className="brand">{p.brand}{GENDER_LABELS[p.gender] && <> · {GENDER_LABELS[p.gender]}</>}</div>
           <h1 data-testid="product-name">{p.name}</h1>
+          {p.name_ar && <div className="pdp-ar" dir="rtl" lang="ar" data-testid="product-name-ar">{p.name_ar}</div>}
           <div className="mb-6">
             <span className="big-price" data-testid="product-price">{tnd(p.price)}</span>
             {p.old_price && <span className="old">{tnd(p.old_price)}</span>}
+            {p.old_price && p.promo_end && <div className="meta mt-2" data-testid="product-promo-end">Promotion valable jusqu'au {fmtDate(p.promo_end)}</div>}
           </div>
+          {unavailable && <div className="unavailable" data-testid="product-unavailable">Ce produit n'est plus disponible à la vente pour le moment.</div>}
           <p className="text-[color:var(--texte-2)] leading-relaxed mb-6 whitespace-pre-line" data-testid="product-description">{p.description}</p>
+          {p.description_ar && <p className="text-[color:var(--texte-2)] leading-relaxed mb-6 whitespace-pre-line" dir="rtl" lang="ar" data-testid="product-description-ar">{p.description_ar}</p>}
           {sizes.length > 0 && (
             <>
               <div className="filter-label">{p.category === "chaussures" ? "Pointure" : "Option"}</div>
@@ -93,7 +99,7 @@ export default function ProductPage() {
               <span data-testid="product-qty">{qty}</span>
               <button onClick={() => setQty(Math.min(p.stock, qty + 1))} data-testid="product-qty-plus"><Plus size={13} /></button>
             </div>
-            <span className="meta" data-testid="product-stock">{out ? "Épuisé" : `${p.stock} en stock`}</span>
+            <span className="meta" data-testid="product-stock">{unavailable ? "Indisponible" : out ? "Épuisé" : `${p.stock} en stock`}</span>
           </div>
           <div className="panel mb-5" style={{ padding: 16 }}>
             <div className="line"><span>{p.name} × {qty}</span><span>{tnd(sub)}</span></div>
@@ -102,8 +108,9 @@ export default function ProductPage() {
           </div>
           <button className="btn btn-primary w-full" disabled={out} data-testid="product-add-to-cart"
             onClick={() => { add(p, option, qty); toast.success("Ajouté au panier"); setOpen(true); }}>
-            <ShoppingCart size={15} /> {out ? "Épuisé" : "Ajouter au panier"}
+            <ShoppingCart size={15} /> {unavailable ? "Indisponible" : out ? "Épuisé" : "Ajouter au panier"}
           </button>
+          <WishlistButton product={p} withLabel className="btn btn-ghost w-full mt-3" />
           <div className="grid gap-3 mt-6 meta">
             <div className="flex gap-2 items-center"><Truck size={14} className="y" /> Livraison 24–72h dans les 24 gouvernorats</div>
             <div className="flex gap-2 items-center"><Banknote size={14} className="y" /> Paiement en espèces à la livraison</div>
