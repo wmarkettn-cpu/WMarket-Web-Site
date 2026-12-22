@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { X, Search, RefreshCw, Download, ChevronLeft, ChevronRight, Ban, CheckCircle2, StickyNote, ShieldCheck, Award, Plus, Minus } from "lucide-react";
-import { useAuthedApi, apiError, tnd, pts, fmtDate, fmtDateTime, can, ROLE_LABELS, AUDIT_LABELS, STATUS_LABELS, LOYALTY_TX_LABELS } from "@/lib/api";
+import { useAuthedApi, apiError, tnd, pts, fmtDate, fmtDateTime, can, ROLE_LABELS, AUDIT_LABELS, STATUS_LABELS, LOYALTY_TX_LABELS, PRODUCT_STATUS_LABELS } from "@/lib/api";
 
 const SORTS = [["new", "Inscription récente"], ["old", "Inscription ancienne"], ["active", "Activité récente"], ["spent", "Montant dépensé"], ["orders", "Nombre de commandes"], ["name", "Nom (A-Z)"]];
 const ROLE_FILTERS = [["", "Tous"], ["member", "Clients"], ["staff", "Équipe"], ["admin", "Admins"], ["superadmin", "Super admins"]];
@@ -17,6 +17,10 @@ function auditText(e) {
   if (e.action === "loyalty.account_create") return d.card_number || "";
   if (e.action === "order.delete") return [d.number, d.reason, d.forced && "forcée"].filter(Boolean).join(" · ");
   if (e.action === "user.note") return d.length ? `${d.length} caractères` : "Note effacée";
+  if (e.action === "order.status") return `${d.number || ""} · ${STATUS_LABELS[d.from] || d.from} → ${STATUS_LABELS[d.to] || d.to}`;
+  if (e.action.startsWith("order.")) return d.number || "";
+  if (e.action === "product.status") return [d.label, PRODUCT_STATUS_LABELS[d.status] || d.status].filter(Boolean).join(" · ");
+  if (d.label) return d.label;
   if (d.fields) return `Champs : ${d.fields.join(", ")}`;
   return "";
 }

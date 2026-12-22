@@ -13,7 +13,7 @@ from typing import List, Optional
 import gridfs
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, APIRouter, Query, Depends, Header, HTTPException, UploadFile, File, Response
+from fastapi import FastAPI, APIRouter, Query, Depends, Header, HTTPException, UploadFile, File, Request, Response
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 from pydantic import BaseModel, Field
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument
@@ -33,7 +33,7 @@ try:
     from backend.storage import get_object, APP_NAME
     from backend import product_import, notify, loyalty, reviews, notifications
     from backend import first_delivery as fd
-    from backend import users_admin
+    from backend import users_admin, rate_limit
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
     from storage import get_object, APP_NAME
@@ -44,6 +44,7 @@ except ModuleNotFoundError:
     import notifications
     import first_delivery as fd
     import users_admin
+    import rate_limit
 
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=10000, connectTimeoutMS=10000, appname="wmarket-api")
@@ -152,6 +153,11 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("pickup_id", ASCENDING)], name="pickup_id", unique=True),
         IndexModel([("created_at", DESCENDING)], name="created_desc"),
     ],
+    # Request counters (rate_limit.py): one per key and minute, deleted once the window is over
+    "rate_limits": [
+        IndexModel([("key", ASCENDING), ("window", ASCENDING)], name="key_window", unique=True),
+        IndexModel([("expires_at", ASCENDING)], name="expires", expireAfterSeconds=0),
+    ],
 }
 
 
@@ -163,7 +169,16 @@ async def ensure_indexes() -> None:
             except Exception as exc:
                 logging.getLogger(__name__).error("ensure_indexes(%s.%s): %s", collection, model.document["name"], exc)
 
-app = FastAPI()
+# The interactive API documentation (/docs, /redoc, /openapi.json) would hand anyone the map of the
+# back-office routes: only kept in preview / local (Clerk test keys).
+IS_LIVE = os.environ.get("CLERK_SECRET_KEY", "").startswith("sk_live_")
+
+
+def docs_settings(live: bool) -> dict:
+    return {"docs_url": None, "redoc_url": None, "openapi_url": None} if live else {}
+
+
+app = FastAPI(**docs_settings(IS_LIVE))
 api_router = APIRouter(prefix="/api")
 logger = logging.getLogger(__name__)
 
@@ -203,7 +218,7 @@ ROLES = users_admin.ROLES  # superadmin > admin > member
 DEFAULT_ROLE = users_admin.DEFAULT_ROLE
 RETIRED_ROLES = {}
 RANK = users_admin.RANK
-ENV = "live" if os.environ.get("CLERK_SECRET_KEY", "").startswith("sk_live_") else "preview"
+ENV = "live" if IS_LIVE else "preview"
 IN_ENV = {"env": {"$in": [ENV, None]}}
 
 
@@ -245,7 +260,27 @@ def profile_from_clerk(data: dict) -> dict:
             "name": " ".join(filter(None, [data.get("first_name"), data.get("last_name")]))}
 
 
-async def load_member(user: dict = Depends(require_user)) -> dict:
+async def signed_in_user(request: Request) -> dict:
+    """require_user, plus a per-IP limit on rejected tokens (each unknown key id makes us refetch Clerk's keys)."""
+    try:
+        return await run_in_threadpool(require_user, request)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            await rate_limit.enforce(db, f"authfail:{rate_limit.client_ip(request)}", rate_limit.AUTH_FAILURES_PER_MINUTE)
+        raise
+
+
+async def open_loyalty_at_signup(member: dict) -> None:
+    """A new client gets their loyalty card, with the welcome points, as soon as they sign up (given once:
+    ensure_account does nothing if the card exists). A failure never blocks the sign-in: the card is then
+    opened on the client's first order or visit to their loyalty page, as before."""
+    try:
+        await loyalty.ensure_account(db, member["user_id"], member.get("email", ""), member.get("name", ""))
+    except Exception as exc:
+        logger.error("Loyalty card not opened at sign-up for %s: %s", member["user_id"], exc)
+
+
+async def load_member(user: dict = Depends(signed_in_user)) -> dict:
     """The signed-in account, created on first use. Suspended accounts are returned too (see current_member)."""
     uid = user["user_id"]
     member = await db.users.find_one({"user_id": uid}, {"_id": 0})
@@ -258,6 +293,8 @@ async def load_member(user: dict = Depends(require_user)) -> dict:
             {"$setOnInsert": {"user_id": uid, "role": role, **profile_from_clerk(data),
                               "created_at": datetime.now(timezone.utc).isoformat()}},
             upsert=True, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+        if effective_role(member.get("role")) == DEFAULT_ROLE:
+            await open_loyalty_at_signup(member)
     elif effective_role(member["role"]) == "admin" and (member.get("email") or "").lower() in superadmin_emails():
         # An existing admin listed in SUPERADMIN_EMAIL becomes super admin, once Clerk confirms the address is verified
         if bootstrap_role(await run_in_threadpool(_clerk_user, uid)) == "superadmin":
@@ -280,10 +317,48 @@ async def current_member(member: dict = Depends(load_member)) -> dict:
     return member
 
 
+# ---------- Back-office protection: two-factor authentication and request limits ----------
+MFA_MESSAGE = "Active la double authentification (2FA) sur ton compte pour accéder à l'administration"
+MFA_RECHECK = timedelta(minutes=10)  # 2FA on: Clerk is asked again every 10 minutes (it may have been turned off)
+MFA_RECHECK_OFF = timedelta(seconds=30)  # 2FA off: asked again soon, so access opens right after turning it on
+
+
+def mfa_required() -> bool:
+    """ADMIN_REQUIRE_MFA=true: staff accounts need two-factor authentication enabled in Clerk."""
+    return os.environ.get("ADMIN_REQUIRE_MFA", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+async def staff_mfa_enabled(member: dict) -> bool:
+    """Whether the account has two-factor authentication in Clerk (cached on the user: mfa_enabled, mfa_checked_at)."""
+    enabled = member.get("mfa_enabled") is True
+    if not users_admin.due(member.get("mfa_checked_at"), MFA_RECHECK if enabled else MFA_RECHECK_OFF):
+        return enabled
+    try:
+        data = await run_in_threadpool(_clerk_user, member["user_id"])
+    except Exception as exc:  # Clerk unreachable: keep the last known answer (never checked = refused)
+        logger.error("2FA status of %s unavailable: %s", member["user_id"], exc)
+        return enabled
+    now_enabled = bool(data.get("two_factor_enabled"))
+    member.update(mfa_enabled=now_enabled, mfa_checked_at=now_iso())
+    await db.users.update_one({"user_id": member["user_id"]},
+                              {"$set": {"mfa_enabled": now_enabled, "mfa_checked_at": member["mfa_checked_at"]}})
+    if not now_enabled:
+        await users_admin.log(db, member, "auth.mfa_denied", member)
+    return now_enabled
+
+
+async def staff_guard(member: dict) -> None:
+    """Runs on every back-office request, once the permission is granted."""
+    if mfa_required() and not await staff_mfa_enabled(member):
+        raise HTTPException(status_code=403, detail=MFA_MESSAGE)
+    await rate_limit.enforce(db, f"staff:{member['user_id']}", rate_limit.STAFF_PER_MINUTE)
+
+
 def require_permission(permission: str):
     async def check(member: dict = Depends(current_member)) -> dict:
         if not users_admin.has(member, permission):
             raise HTTPException(status_code=403, detail="Not allowed")
+        await staff_guard(member)
         return member
     return check
 
@@ -292,8 +367,19 @@ def require_role(*roles: str):
     async def check(member: dict = Depends(current_member)) -> dict:
         if member["role"] not in roles:
             raise HTTPException(status_code=403, detail="Not allowed")
+        await staff_guard(member)
         return member
     return check
+
+
+async def sensitive_limit(member: dict = Depends(current_member)) -> None:
+    """Tighter limit for uploads, imports, deletions and role changes (on top of the route's permission)."""
+    if not users_admin.is_staff(member):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    await rate_limit.enforce(db, f"sensitive:{member['user_id']}", rate_limit.SENSITIVE_PER_MINUTE)
+
+
+SENSITIVE = [Depends(sensitive_limit)]
 
 
 admin_only = require_permission("admin.access")  # admin and super admin
@@ -668,19 +754,47 @@ async def get_product(product_id: str):
     return public_view(p)
 
 
+# Uploaded files are served from the site's own domain: anything but these image types (SVG, HTML...) could
+# run scripts with the visitor's session, so they are refused on upload and never served as such.
+IMAGE_TYPES = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "image/avif": "avif"}
+
+
+def sniff_image(data: bytes) -> Optional[str]:
+    """The image type read from the file's first bytes (the name and the browser's claim are not trusted)."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis"):
+        return "image/avif"
+    return None
+
+
+def file_response(data: bytes, content_type: Optional[str]) -> Response:
+    ctype = content_type if content_type in IMAGE_TYPES else "application/octet-stream"
+    return Response(content=data, media_type=ctype, headers={
+        "Cache-Control": "public, max-age=86400",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+        "Content-Disposition": "inline" if ctype in IMAGE_TYPES else "attachment",
+    })
+
+
 @api_router.get("/files/{path:path}")
 async def download(path: str):
     record = await db.files.find_one({"storage_path": path, "is_deleted": False}, {"_id": 0})
     if not record:
         raise HTTPException(status_code=404, detail="File not found")
-    headers = {"Cache-Control": "public, max-age=86400"}
     if record.get("gridfs_id") is not None:
         try:
             stream = await images_fs().open_download_stream(record["gridfs_id"])
         except gridfs.NoFile:
             raise HTTPException(status_code=404, detail="File not found")
-        return Response(content=await stream.read(), headers=headers,
-                        media_type=record.get("content_type") or "application/octet-stream")
+        return file_response(await stream.read(), record.get("content_type"))
     if not record.get("blob_url"):
         raise HTTPException(status_code=404, detail="File not found")
     # Legacy: images uploaded to Vercel Blob before the switch to GridFS
@@ -689,8 +803,7 @@ async def download(path: str):
     except requests.HTTPError as e:
         status = e.response.status_code if e.response is not None else 502
         raise HTTPException(status_code=404 if status == 404 else 502, detail="File unavailable")
-    return Response(content=data, media_type=record.get("content_type") or ctype,
-                    headers={"Cache-Control": "public, max-age=86400"})
+    return file_response(data, record.get("content_type") or ctype)
 
 # ---------- Customer ----------
 @api_router.get("/me")
@@ -698,7 +811,14 @@ async def me(member: dict = Depends(load_member)):
     """Also answers for a suspended account, so the site can tell the client why nothing works."""
     return {"user_id": member["user_id"], "role": member["role"], "email": member.get("email", ""),
             "name": member.get("name", ""), "permissions": users_admin.permissions_for(member["role"]),
-            "blocked": bool(member.get("blocked")), "blocked_reason": member.get("blocked_reason", "")}
+            "blocked": bool(member.get("blocked")), "blocked_reason": member.get("blocked_reason", ""),
+            **(await mfa_status(member))}
+
+
+async def mfa_status(member: dict) -> dict:
+    if not (users_admin.is_staff(member) and mfa_required()):
+        return {"mfa_required": False}
+    return {"mfa_required": True, "mfa_enabled": await staff_mfa_enabled(member)}
 
 
 async def priced_items(lines: List[OrderItemIn]):
@@ -1070,13 +1190,19 @@ async def admin_product(product_id: str, _: dict = Depends(admin_only)):
 
 
 @api_router.post("/admin/products")
-async def create_product(body: ProductIn, _: dict = Depends(admin_only)):
+async def create_product(body: ProductIn, admin: dict = Depends(admin_only)):
     fields = product_fields(body)
     if fields["sku"]:
         await check_sku(fields["sku"])
     doc = new_product_doc(fields)
     await db.products.insert_one(dict(doc))
+    await users_admin.log(db, admin, "product.create", details=product_details(doc))
     return admin_view(doc)
+
+
+def product_details(p: dict, **extra) -> dict:
+    """What the audit log keeps of a product: its id and a readable label (reference · name)."""
+    return {"product_id": p.get("id"), "label": " · ".join(filter(None, [p.get("sku"), p.get("name")])), **extra}
 
 
 async def _check_import_skus(rows: list) -> None:
@@ -1093,11 +1219,11 @@ async def _check_import_skus(rows: list) -> None:
         seen.setdefault(sku.lower(), r["line"])
 
 
-@api_router.post("/admin/products/import")
+@api_router.post("/admin/products/import", dependencies=SENSITIVE)
 async def import_products(file: UploadFile = File(...), dry_run: bool = True, sheet: Optional[str] = None,
-                          default_category: Optional[str] = None, _: dict = Depends(admin_only)):
+                          default_category: Optional[str] = None, admin: dict = Depends(admin_only)):
     """Excel/CSV product list. dry_run=true only returns the preview; false creates the valid rows."""
-    data = await file.read()
+    data = await file.read(10 * 1024 * 1024 + 1)
     if len(data) > 10 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Fichier trop lourd (max 10 Mo)")
     if default_category and default_category not in CATEGORY_SLUGS:
@@ -1122,12 +1248,14 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
         docs = [new_product_doc(product_fields(ProductIn(**r["product"]))) for r in rows if not r["errors"]]
         if docs:
             await db.products.insert_many(docs)
+            await users_admin.log(db, admin, "product.import", details={"label": f"{len(docs)} produit(s) · {file.filename or ''}"[:200],
+                                                                       "count": len(docs)})
         created = len(docs)
     return {"sheets": [name for name, _rows in sheets], "sheet": chosen[0], "columns": columns, "rows": rows, "created": created}
 
 
 @api_router.put("/admin/products/{product_id}")
-async def update_product(product_id: str, body: ProductIn, _: dict = Depends(admin_only)):
+async def update_product(product_id: str, body: ProductIn, admin: dict = Depends(admin_only)):
     fields = product_fields(body)
     fields["sku"] = fields["sku"] or product_ref(product_id)
     await check_sku(fields["sku"], exclude_id=product_id)
@@ -1136,6 +1264,7 @@ async def update_product(product_id: str, body: ProductIn, _: dict = Depends(adm
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not p:
         raise HTTPException(status_code=404, detail="Produit introuvable (ou archivé : restaure-le d'abord)")
+    await users_admin.log(db, admin, "product.update", details=product_details(p))
     return admin_view(p)
 
 
@@ -1147,26 +1276,29 @@ def _status_update(status: str) -> dict:
 
 
 @api_router.patch("/admin/products/{product_id}/status")
-async def set_product_status(product_id: str, body: ProductStatusIn, _: dict = Depends(admin_only)):
+async def set_product_status(product_id: str, body: ProductStatusIn, admin: dict = Depends(admin_only)):
     """Quick actions: activate, deactivate, archive, restore."""
     p = await db.products.find_one_and_update({"id": product_id}, _status_update(body.status),
                                               projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not p:
         raise HTTPException(status_code=404, detail="Produit introuvable")
+    await users_admin.log(db, admin, "product.status", details=product_details(p, status=body.status))
     return admin_view(p)
 
 
 @api_router.post("/admin/products/status")
-async def bulk_product_status(body: BulkStatusIn, _: dict = Depends(admin_only)):
+async def bulk_product_status(body: BulkStatusIn, admin: dict = Depends(admin_only)):
     res = await db.products.update_many({"id": {"$in": body.ids}}, _status_update(body.status))
+    await users_admin.log(db, admin, "product.status", details={"label": f"{res.matched_count} produit(s)", "status": body.status,
+                                                               "product_ids": body.ids[:200]})
     return {"updated": res.matched_count}
 
 
-@api_router.delete("/admin/products/{product_id}")
-async def delete_product(product_id: str, _: dict = Depends(admin_only)):
+@api_router.delete("/admin/products/{product_id}", dependencies=SENSITIVE)
+async def delete_product(product_id: str, admin: dict = Depends(admin_only)):
     """Rule 7: a product that appears in orders is archived instead of deleted, so their history stays
     complete (orders also keep their own copy of name, reference, price and image)."""
-    p = await db.products.find_one({"id": product_id}, {"_id": 0, "status": 1, "is_deleted": 1})
+    p = await db.products.find_one({"id": product_id}, {"_id": 0, "id": 1, "sku": 1, "name": 1, "status": 1, "is_deleted": 1})
     if not p:
         raise HTTPException(status_code=404, detail="Produit introuvable")
     n = await db.orders.count_documents({"items.product_id": product_id})
@@ -1174,31 +1306,32 @@ async def delete_product(product_id: str, _: dict = Depends(admin_only)):
         if with_defaults({"price": 0, **p})["status"] == "archived":
             raise HTTPException(status_code=409, detail=f"Produit présent dans {n} commande(s) : il reste archivé pour garder leur historique")
         await db.products.update_one({"id": product_id}, _status_update("archived"))
+        await users_admin.log(db, admin, "product.status", details=product_details(p, status="archived"))
         return {"ok": True, "archived": True, "orders": n}
     await db.products.delete_one({"id": product_id})
+    await users_admin.log(db, admin, "product.delete", details=product_details(p))
     return {"ok": True, "deleted": True}
 
 
-@api_router.post("/admin/upload")
+@api_router.post("/admin/upload", dependencies=SENSITIVE)
 async def upload(file: UploadFile = File(...), admin: dict = Depends(admin_only)):
-    if not (file.content_type or "").startswith("image/"):
-        raise HTTPException(status_code=400, detail="Image uniquement")
-    data = await file.read()
+    data = await file.read(8 * 1024 * 1024 + 1)
     if len(data) > 8 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Image trop lourde (max 8 Mo)")
-    ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename and "." in file.filename else "jpg"
-    if not re.fullmatch(r"[a-z0-9]{1,5}", ext):
-        ext = "jpg"
-    path = f"{APP_NAME}/products/{uuid.uuid4()}.{ext}"
+    ctype = sniff_image(data)
+    if not ctype:
+        raise HTTPException(status_code=400, detail="Image uniquement (JPEG, PNG, WebP, GIF ou AVIF)")
+    path = f"{APP_NAME}/products/{uuid.uuid4()}.{IMAGE_TYPES[ctype]}"
     try:
-        gridfs_id = await images_fs().upload_from_stream(path, data, metadata={"content_type": file.content_type})
+        gridfs_id = await images_fs().upload_from_stream(path, data, metadata={"content_type": ctype})
     except Exception as e:
         logger.error(f"GridFS upload failed: {e}")
         raise HTTPException(status_code=502, detail="Échec de l'envoi de l'image")
     await db.files.insert_one({"id": str(uuid.uuid4()), "storage_path": path, "gridfs_id": gridfs_id,
-                               "original_filename": file.filename,
-                               "content_type": file.content_type, "size": len(data), "is_deleted": False,
+                               "original_filename": (file.filename or "")[:200],
+                               "content_type": ctype, "size": len(data), "is_deleted": False,
                                "uploaded_by": admin["user_id"], "created_at": now_iso()})
+    await users_admin.log(db, admin, "file.upload", details={"label": path.rsplit("/", 1)[-1], "size": len(data)})
     return {"url": f"/api/files/{path}"}
 
 
@@ -1294,6 +1427,8 @@ async def set_order_status(order_id: str, body: StatusIn, admin: dict = Depends(
             await loyalty.move_order_points(db, current, "redeemed", 0, by=by, cause="Réactivation annulée")
         raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
     await sync_loyalty(o, by=by, cause=f"Statut : {body.status}")
+    await users_admin.log(db, admin, "order.status", order_client(o),
+                          {"order_id": order_id, "number": o.get("number"), "from": current["status"], "to": body.status})
     if body.status == "livree":
         await ask_for_review(o)
     if body.notify and o.get("email") and notify.email_enabled():
@@ -1304,16 +1439,23 @@ async def set_order_status(order_id: str, body: StatusIn, admin: dict = Depends(
 
 
 @api_router.patch("/admin/orders/{order_id}/note")
-async def set_order_note(order_id: str, body: AdminNoteIn, _: dict = Depends(admin_only)):
+async def set_order_note(order_id: str, body: AdminNoteIn, admin: dict = Depends(admin_only)):
     o = await db.orders.find_one_and_update({"id": order_id}, {"$set": {"admin_note": body.note}},
                                             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not o:
         raise HTTPException(status_code=404, detail="Commande introuvable")
+    await users_admin.log(db, admin, "order.note", order_client(o), {"order_id": order_id, "number": o.get("number"),
+                                                                    "length": len(body.note)})
     return with_refs(o)
 
 
+def order_client(o: dict) -> dict:
+    """The audit log target of an order action: the client who placed it."""
+    return {"user_id": o.get("user_id"), "email": o.get("email", "")}
+
+
 @api_router.patch("/admin/orders/{order_id}/delivery")
-async def set_order_delivery(order_id: str, body: DeliveryIn, _: dict = Depends(admin_only)):
+async def set_order_delivery(order_id: str, body: DeliveryIn, admin: dict = Depends(admin_only)):
     """Delivery details the client sees in their order tracking (carrier, tracking number, date)."""
     d = {k: v.strip() if isinstance(v, str) else v for k, v in body.model_dump().items()}
     delivery = {**d, "updated_at": now_iso()} if any(d.values()) else None
@@ -1321,6 +1463,8 @@ async def set_order_delivery(order_id: str, body: DeliveryIn, _: dict = Depends(
                                             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not o:
         raise HTTPException(status_code=404, detail="Commande introuvable")
+    await users_admin.log(db, admin, "order.delivery", order_client(o), {"order_id": order_id, "number": o.get("number"),
+                                                                        "fields": sorted(k for k, v in d.items() if v)})
     return with_refs(o)
 
 
@@ -1347,6 +1491,8 @@ async def set_order_returns(order_id: str, body: ReturnsIn, admin: dict = Depend
     if not o:
         raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
     await loyalty.sync_order(db, o, by=by, cause="return")
+    await users_admin.log(db, admin, "order.returns", order_client(o), {"order_id": order_id, "number": o.get("number"),
+                                                                       "items": len(body.items)})
     return with_refs(o)
 
 
@@ -1405,7 +1551,7 @@ async def order_delete_preview(order_id: str, _: dict = Depends(require_permissi
     return await order_dependencies(order)
 
 
-@api_router.delete("/admin/orders/{order_id}")
+@api_router.delete("/admin/orders/{order_id}", dependencies=SENSITIVE)
 async def delete_order(order_id: str, body: OrderDeleteIn, admin: dict = Depends(require_permission("orders.delete"))):
     """Deletes an order for good, with its dependencies: stock it holds put back, loyalty points it earned or used
     undone and its loyalty lines removed, its review, its notifications and its shipments. The action is logged."""
@@ -1533,7 +1679,7 @@ async def user_detail(user_id: str, admin: dict = Depends(require_permission("us
     }
 
 
-@api_router.patch("/users/{user_id}/role")
+@api_router.patch("/users/{user_id}/role", dependencies=SENSITIVE)
 async def set_role(user_id: str, body: RoleIn, admin: dict = Depends(require_permission("users.view"))):
     target = await staff_target(user_id)
     before = effective_role(target.get("role"))
@@ -2238,10 +2384,12 @@ app.include_router(clerk_router)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
-    allow_methods=["*"],
-    allow_headers=["*"],
+    # The API reads its session from the Authorization header only: no cookie, so no credentials needed.
+    # Production: CORS_ORIGINS=https://www.wmarket.tn (the site and the API share that domain anyway).
+    allow_credentials=False,
+    allow_origins=[o.strip() for o in os.environ.get('CORS_ORIGINS', '*').split(',') if o.strip()],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')

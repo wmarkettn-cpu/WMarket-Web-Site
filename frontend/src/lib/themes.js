@@ -143,7 +143,7 @@ export function themeVars({ style, colors: p }) {
   };
 }
 
-// Writes the theme on <html>. The boot script in index.html replays the same from localStorage.
+// Writes the theme on <html>. public/theme-boot.js replays the same from localStorage before React loads.
 export function applyTheme(resolved) {
   const root = document.documentElement;
   const mode = resolved.colors.dark ? "dark" : "light";

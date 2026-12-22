@@ -72,6 +72,9 @@ export const AUDIT_LABELS = {
   "user.role": "Changement de rôle", "user.block": "Compte suspendu", "user.unblock": "Compte réactivé",
   "user.note": "Note interne", "user.sync": "Profil synchronisé (Clerk)", "user.superadmin_bootstrap": "Super admin (SUPERADMIN_EMAIL)",
   "settings.update": "Paramètres du site", "loyalty.settings": "Règles de fidélité", "carrier.config": "Configuration transporteur", "order.delete": "Commande supprimée", "loyalty.adjust": "Correction de points", "loyalty.account_create": "Compte fidélité créé",
+  "product.create": "Produit créé", "product.update": "Produit modifié", "product.status": "Statut produit", "product.delete": "Produit supprimé",
+  "product.import": "Import de produits", "file.upload": "Image envoyée", "order.status": "Statut commande", "order.note": "Note de commande",
+  "order.delivery": "Infos de livraison", "order.returns": "Retour d'articles", "auth.mfa_denied": "Accès refusé (2FA manquante)",
 };
 // Today in Tunisia (UTC+1 all year), as YYYY-MM-DD: same rule as the backend for promotion periods
 export const todayTn = () => new Date(Date.now() + 3600e3).toISOString().slice(0, 10);

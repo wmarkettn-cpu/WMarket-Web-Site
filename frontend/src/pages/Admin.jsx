@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Show, useAuth } from "@clerk/react";
+import { Show, useAuth, useClerk } from "@clerk/react";
 import { Navigate } from "react-router-dom";
 import { useAuthedApi, tnd, can, ROLE_LABELS } from "@/lib/api";
 import { useMe } from "@/hooks/useMe";
@@ -30,12 +30,31 @@ const Stats = () => {
   );
 };
 
+// ADMIN_REQUIRE_MFA on the server: staff accounts must turn on two-factor authentication before the back-office opens
+const MfaRequired = () => {
+  const { openUserProfile } = useClerk();
+  return (
+    <div className="wrap empty" data-testid="admin-mfa-required">
+      <h2 className="display" style={{ fontSize: 22 }}>Double authentification requise</h2>
+      <p className="meta" style={{ maxWidth: 520, margin: "12px auto" }}>
+        Pour protéger l'administration, active la double authentification (application d'authentification) dans ton compte,
+        puis recharge cette page.
+      </p>
+      <div className="flex gap-2 justify-center">
+        <button className="btn btn-primary" onClick={() => openUserProfile()} data-testid="admin-mfa-setup">Activer la 2FA</button>
+        <button className="btn" onClick={() => window.location.reload()}>Recharger</button>
+      </div>
+    </div>
+  );
+};
+
 const Panel = () => {
   const me = useMe();
   const { isLoaded } = useAuth();
   const [tab, setTab] = useState("dashboard");
   if (!isLoaded || !me) return <div className="wrap empty">Chargement…</div>;
   if (!can(me, "admin.access")) return <div className="wrap empty" data-testid="admin-forbidden">Accès réservé à l'administrateur.</div>;
+  if (me.mfa_required && !me.mfa_enabled) return <MfaRequired />;
   const tabs = TABS.filter(([, , perm]) => !perm || can(me, perm));
   return (
     <div className="wrap" style={{ paddingTop: 48 }} data-testid="admin-page">

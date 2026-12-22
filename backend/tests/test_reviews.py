@@ -195,6 +195,7 @@ def test_review_flow_through_the_api(monkeypatch):
     db = FakeDB(order("expediee"), order("livree", oid="o2", user="u2", name="Amira K"))
     db.order_reviews = QueryCollection(unique=("id", "order_id"))
     db.notifications = QueryCollection(unique=("id",))
+    db.admin_audit = QueryCollection(unique=("id",))
     monkeypatch.setattr(server, "db", db)
     asked = []
 

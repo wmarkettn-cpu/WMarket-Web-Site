@@ -40,7 +40,9 @@ PERMISSIONS = {
 
 AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.sync", "user.superadmin_bootstrap",
                  "settings.update", "loyalty.settings", "carrier.config", "order.delete",
-                 "loyalty.adjust", "loyalty.account_create")
+                 "loyalty.adjust", "loyalty.account_create",
+                 "product.create", "product.update", "product.status", "product.delete", "product.import", "file.upload",
+                 "order.status", "order.note", "order.delivery", "order.returns", "auth.mfa_denied")
 SEEN_EVERY = timedelta(minutes=10)
 SORTS = ("new", "old", "name", "orders", "spent", "active")
 PAGE_MAX = 100
@@ -72,15 +74,19 @@ def assignable_roles(actor: dict) -> list:
     return list(ROLES) if has(actor, "users.manage_staff") else []
 
 
-def seen_due(member: dict, now: Optional[datetime] = None) -> bool:
-    """last_seen_at is refreshed at most every 10 minutes, not on every request."""
-    last = member.get("last_seen_at")
+def due(last: Optional[str], every: timedelta, now: Optional[datetime] = None) -> bool:
+    """Whether an ISO date is missing, unreadable or older than `every`."""
     if not last:
         return True
     try:
-        return (now or datetime.now(timezone.utc)) - datetime.fromisoformat(last) >= SEEN_EVERY
+        return (now or datetime.now(timezone.utc)) - datetime.fromisoformat(last) >= every
     except (TypeError, ValueError):
         return True
+
+
+def seen_due(member: dict, now: Optional[datetime] = None) -> bool:
+    """last_seen_at is refreshed at most every 10 minutes, not on every request."""
+    return due(member.get("last_seen_at"), SEEN_EVERY, now)
 
 
 # ---------- Rules ----------
