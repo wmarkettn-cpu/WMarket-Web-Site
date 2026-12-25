@@ -9,4 +9,7 @@ pyjwt[crypto]>=2.10.1
 requests>=2.31.0
 python-multipart>=0.0.9
 anthropic>=2.25.0,<3  # product form filled from photos (product_vision.py)
+fpdf2>=2.8.3,<3  # purchase order as PDF (purchase_export.py)
+uharfbuzz>=0.45.0  # Arabic letters in that PDF
+XlsxWriter>=3.2.0,<4  # purchase order as Excel
 cryptography>=42.0.0  # First Delivery token encryption (Fernet)

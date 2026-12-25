@@ -1,7 +1,9 @@
 # Supplier purchase orders: figures, unique reference, Excel import. The API flow needs a real MongoDB:
 #   TEST_MONGO_URL=mongodb://127.0.0.1:27017 pytest tests/test_purchases.py   (its own database, dropped at the end)
+import io
 import os
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -9,9 +11,10 @@ from fastapi.testclient import TestClient
 from motor.motor_asyncio import AsyncIOMotorClient
 
 try:
-    from backend import product_import, purchases, server
+    from backend import product_import, purchase_export, purchases, server
 except ModuleNotFoundError:
     import product_import
+    import purchase_export
     import purchases
     import server
 
@@ -72,6 +75,39 @@ def test_purchase_price_column():
 def test_shop_never_sees_purchase_data():
     seen = server.public_view({"id": "p1", "name": "Sac", "price": 100, "purchase_price": 60, "purchase_order_id": "x", "purchase_qty": 5})
     assert not [k for k in seen if k.startswith("purchase")]
+
+
+# ---------- PDF and Excel files ----------
+def exported(*lines, **fields):
+    return {"reference": "BC-20261225-01", "date": "2026-12-25", "supplier": "Grossiste", "supplier_phone": "", "note": "SECRET",
+            "status": "brouillon", "totals": purchases.totals(list(lines)), "products": list(lines), **fields}
+
+
+def sheet_xml(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return "".join(z.read(n).decode() for n in z.namelist() if n.endswith(".xml"))
+
+
+def test_excel_file_holds_the_purchase_and_nothing_internal():
+    po = exported(line(order("livree", price=777), price=777), line(name="=1+1", purchase_price=None))
+    xml = sheet_xml(purchase_export.to_xlsx(po))
+    assert "BC-20261225-01" in xml and "25/12/2026" in xml and "Grossiste" in xml
+    assert "<v>300</v>" in xml and "SUM(F10:F11)" in xml and "1 article(s) sans prix" in xml
+    assert "<t>=1+1</t>" in xml and "<f>1+1</f>" not in xml
+    assert not [s for s in ("Sami", "20000000", "777", "SECRET") if s in xml]
+
+
+def test_files_of_empty_long_and_arabic_purchase_orders():
+    many = [line(name=f"Produit {i} " + "long " * 30) for i in range(80)]
+    for po in (exported(), exported(*many), exported(line(name="سماعة بلوتوث\n", brand="Sony"), supplier="شركة")):
+        assert purchase_export.to_pdf(po).startswith(b"%PDF")
+        assert zipfile.ZipFile(io.BytesIO(purchase_export.to_xlsx(po))).testzip() is None
+
+
+def test_amounts_and_names():
+    assert purchase_export.amount(1234567.5) == "1\u00a0234\u00a0567,500" and purchase_export.amount(0) == "0,000"
+    assert purchase_export.designation({"brand": "Nike", "name": "NIKE Air"}) == "NIKE Air"
+    assert purchase_export.designation({"brand": "Nike", "name": "Air"}) == "Nike Air"
 
 
 # ---------- API on a real MongoDB ----------
@@ -159,6 +195,19 @@ def test_purchase_order_flow(api):
     assert ok(api.post(PO, json={}), 201)["number"] == f"BC-{day}-02"
     api.actor["who"] = CLIENT
     assert api.get(PO).status_code == 403 and api.post(PO, json={}).status_code == 403
+
+
+def test_export_route(api):
+    po = ok(api.post(PO, json={"supplier": "Ali", "product_ids": [product(api, "A", purchase_price=60)["id"]]}), 201)
+    for kind, start in (("pdf", b"%PDF"), ("xlsx", b"PK")):
+        r = api.get(f"{PO}/{po['id']}/export", params={"format": kind})
+        assert r.status_code == 200 and r.content.startswith(start)
+        assert r.headers["content-type"] == purchase_export.MEDIA_TYPES[kind]
+        assert f'{po["reference"]}.{kind}' in r.headers["content-disposition"]
+    assert api.get(f"{PO}/{po['id']}/export", params={"format": "doc"}).status_code == 422
+    assert api.get(f"{PO}/nope/export").status_code == 404 and api.get(f"{PO}/none/export").status_code == 404
+    api.actor["who"] = CLIENT
+    assert api.get(f"{PO}/{po['id']}/export").status_code == 403
 
 
 def test_import_creates_its_purchase_order(api):

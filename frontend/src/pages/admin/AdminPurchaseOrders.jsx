@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ArrowLeft, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { ArrowLeft, FileSpreadsheet, FileText, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, STATUS_LABELS, PURCHASE_STATUS_LABELS, SALE_STATE_LABELS } from "@/lib/api";
 
 const URL = "/admin/purchase-orders";
@@ -163,6 +163,7 @@ function Detail({ id, suppliers, onBack }) {
   const [po, setPo] = useState(null);
   const [state, setState] = useState("");
   const [modal, setModal] = useState("");
+  const [exporting, setExporting] = useState("");
   const real = id !== NO_ORDER;
 
   const load = useCallback(async () => {
@@ -185,6 +186,18 @@ function Detail({ id, suppliers, onBack }) {
     if (!window.confirm(`Supprimer le bon ${po.reference} ? Ses ${po.totals.articles} produit(s) restent au catalogue, sans bon de commande.`)) return;
     try { await api("delete", `${URL}/${id}`); toast.success("Bon de commande supprimé"); onBack(); } catch (e) { toast.error(apiError(e)); }
   };
+  const exportFile = async (format) => {
+    setExporting(format);
+    try {
+      const url = window.URL.createObjectURL(await api("get", `${URL}/${id}/export`, undefined, { params: { format }, responseType: "blob" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${po.reference}.${format}`;
+      a.click();
+      setTimeout(() => window.URL.revokeObjectURL(url), 60000);
+    } catch { toast.error("Export impossible, réessaie"); }
+    setExporting("");
+  };
   const shown = po.products.filter((p) => !state || p.sale_state === state);
 
   return (
@@ -199,6 +212,8 @@ function Detail({ id, suppliers, onBack }) {
         {real && (
           <div className="flex gap-2 flex-wrap">
             <button className="btn btn-primary btn-sm" onClick={() => setModal("add")} data-testid="purchase-add-button"><Plus size={14} /> Ajouter des produits</button>
+            <button className="btn btn-ghost btn-sm" disabled={!!exporting} onClick={() => exportFile("pdf")} title="Bon à envoyer au fournisseur, sans les ventes ni le bénéfice" data-testid="purchase-export-pdf"><FileText size={13} /> {exporting === "pdf" ? "Patiente…" : "PDF"}</button>
+            <button className="btn btn-ghost btn-sm" disabled={!!exporting} onClick={() => exportFile("xlsx")} title="Bon à envoyer au fournisseur, sans les ventes ni le bénéfice" data-testid="purchase-export-xlsx"><FileSpreadsheet size={13} /> {exporting === "xlsx" ? "Patiente…" : "Excel"}</button>
             <button className="btn btn-ghost btn-sm" onClick={() => setModal("edit")} data-testid="purchase-edit-button"><Pencil size={13} /> Modifier</button>
             <button className="btn btn-ghost btn-sm" onClick={remove} data-testid="purchase-delete-button"><Trash2 size={13} /> Supprimer</button>
           </div>

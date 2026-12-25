@@ -34,7 +34,7 @@ try:
     from backend.storage import get_object, APP_NAME
     from backend import product_import, notify, loyalty, reviews, notifications
     from backend import first_delivery as fd
-    from backend import users_admin, rate_limit, purchases, whatsapp, wa_inbox, product_vision
+    from backend import users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_inbox, product_vision
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
     from storage import get_object, APP_NAME
@@ -47,6 +47,7 @@ except ModuleNotFoundError:
     import users_admin
     import rate_limit
     import purchases
+    import purchase_export
     import whatsapp
     import wa_inbox
     import product_vision
@@ -1600,6 +1601,18 @@ async def purchase_order_choices(_: dict = Depends(admin_only)):
 async def get_purchase_order(order_id: str, _: dict = Depends(admin_only)):
     """Products of a purchase order with their sales (« none »: the products that are in no purchase order)."""
     return await purchase_order_or_404(order_id)
+
+
+@api_router.get("/admin/purchase-orders/{order_id}/export")
+async def export_purchase_order(order_id: str, kind: Literal["pdf", "xlsx"] = Query("pdf", alias="format"),
+                                _: dict = Depends(admin_only)):
+    """The purchase order as a file for the supplier (no sales, clients or profit): see purchase_export.py."""
+    if order_id == purchases.NO_ORDER:
+        raise HTTPException(status_code=404, detail="Bon de commande introuvable")
+    po = await purchase_order_or_404(order_id)
+    data = await run_in_threadpool(purchase_export.build, po, kind)
+    return Response(data, media_type=purchase_export.MEDIA_TYPES[kind], headers={
+        "Content-Disposition": f'attachment; filename="{po["reference"]}.{kind}"', "Cache-Control": "no-store"})
 
 
 @api_router.post("/admin/purchase-orders", status_code=201)
