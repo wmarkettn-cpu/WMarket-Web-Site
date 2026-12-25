@@ -520,3 +520,47 @@ svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
 .user-row:hover td { background: rgba(var(--jaune-rgb), .04); }
 .perm-table td, .perm-table th { text-align: center; }
 .perm-table td:first-child, .perm-table th:first-child { text-align: left; }
+
+/* Catalogue filters: drop-down lists with checkboxes, side panel on phones */
+.facet-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.facet-btn { display: inline-flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 13px; color: var(--blanc); background: var(--noir-2); border: 1px solid var(--ligne); border-radius: 4px; padding: 10px 14px; cursor: pointer; transition: border-color .2s; }
+.facet-btn:hover, .facet-btn.active, .facet-btn[data-state="open"] { border-color: var(--jaune); }
+.facet-btn .chev, .facet-section .chev { color: var(--jaune); transition: transform .2s; }
+.facet-btn[data-state="open"] .chev, .facet-section[open] .chev { transform: rotate(180deg); }
+.facet-btn.facet-mobile { display: none; }
+.facet-badge { min-width: 19px; padding: 1px 5px; border-radius: 10px; background: var(--jaune); color: var(--sur-accent); font: 700 11px/17px var(--mono); text-align: center; }
+.facet-pop { width: 290px; background: var(--noir-2); color: var(--blanc); border: 1px solid var(--ligne); border-radius: 6px; box-shadow: 0 16px 40px rgba(0, 0, 0, .35); z-index: 45; outline: none; }
+.facet-pop .facet-list { max-height: min(320px, calc(var(--radix-popover-content-available-height) - 110px)); overflow-y: auto; padding: 8px; }
+.facet-pop-foot { display: flex; justify-content: space-between; border-top: 1px solid var(--ligne); padding: 12px 16px; font-family: var(--mono); font-size: 12.5px; }
+.facet-pop-foot button:disabled { color: var(--gris); opacity: .6; }
+.facet-option { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 4px; font-family: var(--mono); font-size: 13.5px; color: var(--texte-2); cursor: pointer; }
+.facet-option:hover { background: var(--noir-3); }
+.facet-option.checked { color: var(--blanc); font-weight: 700; }
+.facet-option:has(input:disabled) { opacity: .45; cursor: not-allowed; }
+.facet-option input { accent-color: var(--jaune); width: 17px; height: 17px; flex: none; cursor: inherit; }
+.facet-list .facet-name { flex: 1; }
+.facet-count { color: var(--gris); font-size: 12px; font-weight: 400; }
+.facet-none { padding: 10px 8px; color: var(--gris); font-family: var(--mono); font-size: 13px; }
+.facet-search { display: flex; align-items: center; gap: 8px; margin: 12px 12px 4px; padding: 0 10px; border: 1px solid var(--ligne); border-radius: 4px; color: var(--gris); }
+.facet-search:focus-within { border-color: var(--jaune); }
+.facet-search input { flex: 1; min-width: 0; padding: 9px 0; background: transparent; border: 0; outline: none; color: var(--blanc); font-size: 14px; }
+.facet-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.facet-chip { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12.5px; color: var(--blanc); background: rgba(var(--jaune-rgb), .12); border: 1px solid var(--jaune); border-radius: 999px; padding: 5px 12px; }
+.facet-reset { font-family: var(--mono); font-size: 12.5px; color: var(--gris); text-decoration: underline; padding: 5px; }
+.facet-reset:hover { color: var(--jaune); }
+.facet-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; font-family: var(--mono); font-size: 13px; color: var(--gris); }
+.facet-summary .input { width: auto; padding: 8px 34px 8px 12px; font-size: 13px; }
+.facet-section { border-bottom: 1px solid var(--ligne); }
+.facet-section summary { display: flex; align-items: center; gap: 8px; padding: 15px 4px; font-family: var(--mono); font-size: 14px; font-weight: 700; cursor: pointer; list-style: none; }
+.facet-section summary::-webkit-details-marker { display: none; }
+.facet-section summary .chev { margin-left: auto; }
+.facet-section .facet-list { padding-bottom: 12px; }
+.facet-section .facet-search { margin: 0 0 6px; }
+.facet-panel-foot { display: flex; gap: 10px; }
+.facet-panel-foot .btn { flex: 1; padding: 14px 10px; }
+@media (max-width: 860px) {
+    .facet-bar { display: none; }
+    .facet-btn.facet-mobile { display: flex; justify-content: center; width: 100%; padding: 13px; }
+    .drawer .facet-option { padding: 11px 4px; font-size: 14.5px; }
+    .facet-search input { font-size: 16px; }
+}

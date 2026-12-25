@@ -2,13 +2,12 @@ import { useEffect, useState } from "react";
 import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
 import axios from "axios";
 import * as Icons from "lucide-react";
-import { ShoppingBag, Truck, Tag, ArrowDownUp } from "lucide-react";
+import { Truck, Tag } from "lucide-react";
 import { API } from "@/lib/api";
 import Marquee from "@/components/shop/Marquee";
-import ProductCard from "@/components/shop/ProductCard";
-import ShoesCatalogue from "@/components/shop/ShoesCatalogue";
+import Catalogue from "@/components/shop/Catalogue";
 import Reviews from "@/components/shop/Reviews";
-import { groupProducts } from "@/lib/variants";
+import { NO_FILTERS } from "@/lib/filters";
 
 const HERO_IMG = "/logo-512.png";
 const CAT_DESC = {
@@ -21,7 +20,6 @@ const CAT_DESC = {
   // enfants: "Jouets d'éveil et idées cadeaux pour les petits.",
 };
 
-const SORTS = [["new", "Nouveautés"], ["price_asc", "Prix croissant"], ["price_desc", "Prix décroissant"]];
 // Background photo of each category card (files in frontend/public), with a dark overlay to keep the text readable
 const CAT_IMG = {
   chaussures: { src: "/chaussures-bg.jpg", pos: "center 60%" },
@@ -122,85 +120,46 @@ const Steps = () => (
   </section>
 );
 
+// Kept while the client browses the site, so that coming back from a product page finds the same list
+let saved = { q: "", filters: NO_FILTERS, sort: "new" };
+
 export default function Home() {
   const [cats, setCats] = useState([]);
-  const [products, setProducts] = useState(null);
-  const [category, setCategory] = useState("");
-  const [subcategory, setSubcategory] = useState("");
-  const [sort, setSort] = useState("new");
   const [params] = useSearchParams();
   const q = params.get("q") || "";
+  const [view, setView] = useState(saved);
+  // A new search starts without filters
+  const filters = view.q === q ? view.filters : NO_FILTERS;
+  const { sort } = view;
   const { hash } = useLocation();
   const navigate = useNavigate();
 
+  useEffect(() => { saved = view; }, [view]);
   useEffect(() => { axios.get(`${API}/categories`).then((r) => setCats(r.data)); }, []);
-  useEffect(() => {
-    axios.get(`${API}/products`, { params: { category: category || undefined, subcategory: (category && subcategory) || undefined, q: q || undefined, sort } }).then((r) => setProducts(r.data));
-  }, [category, subcategory, q, sort]);
-  useEffect(() => { setSubcategory(""); }, [category]);
-  const subs = cats.find((c) => c.slug === category)?.subcategories || [];
   useEffect(() => {
     if (hash) setTimeout(() => document.querySelector(hash)?.scrollIntoView({ behavior: "smooth" }), 80);
   }, [hash, q]);
 
-  const pickOld = (slug) => {
-    if (slug === "chaussures") return document.querySelector("#chaussures")?.scrollIntoView({ behavior: "smooth" });
-    setCategory(slug === category ? "" : slug);
-    document.querySelector("#catalogue")?.scrollIntoView({ behavior: "smooth" });
+  const setFilters = (next) => setView((v) => ({
+    ...v, q, filters: typeof next === "function" ? next(v.q === q ? v.filters : NO_FILTERS) : next,
+  }));
+
+  // A category card shows that category alone; a second click shows everything again
+  const active = filters.category.length === 1 ? filters.category[0] : "";
+  const pick = (slug) => {
+    setFilters({ ...NO_FILTERS, category: slug === active ? [] : [slug] });
+    setTimeout(() => document.querySelector("#catalogue")?.scrollIntoView({ behavior: "smooth" }), 80);
   };
-const pick = (slug) => {
-  const next = slug === category ? "" : slug;
-  setCategory(next);
-  // laisse React rendre la bonne section avant de scroller
-  setTimeout(() => {
-    const target = next === "chaussures" ? "#chaussures" : "#catalogue";
-    document.querySelector(target)?.scrollIntoView({ behavior: "smooth" });
-  }, 80);
-};
+
   return (
     <div data-testid="home-page">
       <Hero />
       <Marquee />
-     <Categories cats={cats} active={category} onPick={pick} />
-
-{category === "chaussures" ? (
-  <ShoesCatalogue />
-) : (
-  <section className="section" id="catalogue">
-    <div className="wrap">
-      <span className="eyebrow">Catalogue</span>
-      <h2 className="section-title">{q ? `Résultats : « ${q} »` : "Tous les produits"}</h2>
-      {q && <button className="pill mb-4" onClick={() => navigate("/#catalogue")} data-testid="clear-search-button">Effacer la recherche ×</button>}
-      <div className="pills">
-        <button className={`pill ${!category ? "active" : ""}`} onClick={() => setCategory("")} data-testid="filter-category-all">Tous</button>
-        {cats.map((c) => (
-          <button key={c.slug} className={`pill ${category === c.slug ? "active" : ""}`} onClick={() => setCategory(c.slug)} data-testid={`filter-category-${c.slug}`}>{c.name}</button>
-        ))}
-      </div>
-      {subs.length > 0 && (
-        <div className="pills mt-3" data-testid="filter-subcategories">
-          <button className={`pill pill-sm ${!subcategory ? "active" : ""}`} onClick={() => setSubcategory("")}>Tout</button>
-          {subs.map((s) => (
-            <button key={s} className={`pill pill-sm ${subcategory === s ? "active" : ""}`} onClick={() => setSubcategory(s)} data-testid={`filter-subcategory-${s}`}>{s}</button>
-          ))}
-        </div>
-      )}
-      <div className="filter-label"><ArrowDownUp size={12} /> Trier</div>
-      <div className="pills">
-        {SORTS.map(([k, l]) => (
-          <button key={k} className={`pill ${sort === k ? "active" : ""}`} onClick={() => setSort(k)} data-testid={`sort-${k}`}>{l}</button>
-        ))}
-      </div>
-      {products && products.length === 0 && <div className="empty" data-testid="catalogue-empty">Aucun produit trouvé.</div>}
-      <div className="grid-products" data-testid="product-grid">
-        {products && groupProducts(products).map((g, i) => <ProductCard key={g.key} product={g.variants[0]} variants={g.variants} index={i} />)}
-      </div>
-    </div>
-  </section>
-)}
-
-<Reviews />
-<Steps />
+      <Categories cats={cats} active={active} onPick={pick} />
+      <Catalogue cats={cats} q={q} filters={filters} setFilters={setFilters} sort={sort}
+        setSort={(next) => setView((v) => ({ ...v, sort: next }))} onClearSearch={() => navigate("/#catalogue")} />
+      <Reviews />
+      <Steps />
     </div>
   );
 }
