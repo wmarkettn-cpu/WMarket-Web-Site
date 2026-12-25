@@ -5,6 +5,7 @@ import { useAuthedApi } from "@/lib/api";
 import { CUSTOM_THEME, PRESETS, STYLES, contrast, isHex, resolveTheme } from "@/lib/themes";
 import { useTheme } from "@/context/ThemeContext";
 import NotificationSettings from "@/pages/admin/NotificationSettings";
+import AiSettings from "@/pages/admin/AiSettings";
 
 const ThemePreview = ({ resolved }) => {
   const { colors: c, style } = resolved;
@@ -194,6 +195,7 @@ export default function SiteSettings() {
   return (
     <div data-testid="admin-settings">
       <NotificationSettings />
+      <AiSettings />
       <ThemeSection />
     </div>
   );

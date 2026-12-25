@@ -1,22 +1,32 @@
-"""Product form filled from photos: Claude reads the pictures and proposes the product's fields.
+"""Product form filled from photos: an AI reads the pictures and proposes the product's fields.
 
 Nothing is saved here: the admin checks the proposal in the form, completes the price and the stock, then saves.
-Needs ANTHROPIC_API_KEY (Vercel env vars, or .env.local on a local machine).
+Two services, chosen in Admin > Paramètres du site: Google Gemini (free quota) and Claude (paid). Each needs its key
+(GEMINI_API_KEY, ANTHROPIC_API_KEY) in the Vercel env vars, or in .env.local on a local machine.
 """
 import base64
 import json
 import logging
 import os
-from typing import List, Literal
+import struct
+import zlib
+from typing import List, Literal, Optional
 
+import requests
 from pydantic import BaseModel, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger(__name__)
 
 MODEL = "claude-opus-5-6"
+GEMINI_MODEL = "gemini-3.8-flash"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+# In order of preference while the admin has not chosen
+PROVIDERS = {"gemini": {"name": "Google Gemini", "model": GEMINI_MODEL, "key": "GEMINI_API_KEY"},
+             "claude": {"name": "Claude (Anthropic)", "model": MODEL, "key": "ANTHROPIC_API_KEY"}}
 MAX_PHOTOS = 4
 MAX_PHOTO_BYTES = 3_700_000  # the API takes 5 MB per image once base64-encoded
-PHOTO_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+PHOTO_TYPES = {"image/jpeg", "image/png", "image/webp"}  # read by both services
 TIMEOUT = 90  # seconds, per attempt
 # Same limits as ProductIn (server.py)
 LIMITS = {"name": 200, "name_ar": 200, "brand": 100, "subcategory": 80}
@@ -38,7 +48,7 @@ Champs :
 - brand : la marque lue ou reconnue avec certitude, sinon vide.
 - category : la catégorie de la boutique la plus proche.
 - subcategory : reprends une sous-catégorie existante de cette catégorie si elle convient, sinon un nom court au pluriel.
-- gender : public visé pour les chaussures et la mode, vide si rien ne l'indique ou pour les autres catégories.
+- gender : public visé pour les chaussures et la mode, « aucun » si rien ne l'indique ou pour les autres catégories.
 - description : 2 à 5 lignes en français, une information utile par ligne, texte simple sans Markdown ni emoji.
 - description_ar : la même description en arabe standard.
 - options : seulement les tailles, pointures ou couleurs réellement visibles et proposées au choix du client ; sinon liste vide.
@@ -62,7 +72,7 @@ class Proposal(BaseModel):
     brand: str
     category: str
     subcategory: str
-    gender: Literal["", "homme", "femme", "enfant", "unisexe"]
+    gender: Literal["aucun", "homme", "femme", "enfant", "unisexe"]
     description: str
     description_ar: str
     options: List[str]
@@ -76,7 +86,7 @@ def schema(slugs: list) -> dict:
     props = {
         "is_product": {"type": "boolean"}, "name": text, "name_ar": text, "brand": text,
         "category": {"type": "string", "enum": slugs}, "subcategory": text,
-        "gender": {"type": "string", "enum": ["", "homme", "femme", "enfant", "unisexe"]},
+        "gender": {"type": "string", "enum": ["aucun", "homme", "femme", "enfant", "unisexe"]},
         "description": text, "description_ar": text, "options": {"type": "array", "items": text},
         "price": {"anyOf": [{"type": "number"}, {"type": "null"}]},
         "confidence": {"type": "string", "enum": ["haute", "moyenne", "faible"]}, "to_check": text,
@@ -84,13 +94,27 @@ def schema(slugs: list) -> dict:
     return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
 
 
-def build_request(photos: list, categories: list, subcategories: dict) -> dict:
-    """`photos`: [(bytes, content type)]; `subcategories`: {category slug: [names in use]}."""
+def has_key(provider: str) -> bool:
+    return bool(os.environ.get(PROVIDERS[provider]["key"], "").strip())
+
+
+def active_provider(choice: Optional[str]) -> str:
+    """The admin's choice, else the first service that has a key."""
+    return choice if choice in PROVIDERS else next((p for p in PROVIDERS if has_key(p)), "gemini")
+
+
+def instruction(categories: list, subcategories: dict) -> str:
+    """`subcategories`: {category slug: [names in use]}."""
     shop = [{"slug": c["slug"], "nom": c["name"], "sous_categories": subcategories.get(c["slug"], [])[:40]} for c in categories]
+    return ("Catégories de la boutique :\n" + json.dumps(shop, ensure_ascii=False)
+            + "\n\nRemplis la fiche du produit photographié.")
+
+
+def build_request(photos: list, categories: list, subcategories: dict) -> dict:
+    """Claude request. `photos`: [(bytes, content type)]."""
     content = [{"type": "image", "source": {"type": "base64", "media_type": ctype,
                                             "data": base64.standard_b64encode(data).decode("ascii")}} for data, ctype in photos]
-    content.append({"type": "text", "text": "Catégories de la boutique :\n" + json.dumps(shop, ensure_ascii=False)
-                                            + "\n\nRemplis la fiche du produit photographié."})
+    content.append({"type": "text", "text": instruction(categories, subcategories)})
     return {
         "model": MODEL, "max_tokens": 16000, "system": SYSTEM,
         "messages": [{"role": "user", "content": content}],
@@ -101,22 +125,44 @@ def build_request(photos: list, categories: list, subcategories: dict) -> dict:
     }
 
 
+def build_gemini_request(photos: list, categories: list, subcategories: dict) -> dict:
+    return {
+        "model": GEMINI_MODEL, "store": False, "system_instruction": SYSTEM,
+        "input": [{"type": "image", "mime_type": ctype, "data": base64.standard_b64encode(data).decode("ascii")}
+                  for data, ctype in photos] + [{"type": "text", "text": instruction(categories, subcategories)}],
+        "generation_config": {"thinking_level": "low", "max_output_tokens": 16000},
+        "response_format": {"type": "text", "mime_type": "application/json", "schema": schema([c["slug"] for c in categories])},
+    }
+
+
 def read_response(response, slugs: list) -> dict:
-    """The checked proposal, cut to the lengths the product form accepts."""
+    """Claude's answer as a checked proposal."""
     if response.stop_reason == "refusal":
         raise VisionError(422, "L'IA n'a pas pu traiter ces photos : remplis la fiche à la main")
     texts = [b.text for b in response.content if b.type == "text"]
+    done = response.stop_reason == "end_turn" and texts
+    return read_proposal(texts[-1] if done else "", slugs, response.stop_reason)
+
+
+def read_gemini_response(data: dict, slugs: list) -> dict:
+    texts = [c.get("text", "") for s in data.get("steps") or [] if s.get("type") == "model_output"
+             for c in s.get("content") or [] if c.get("type") == "text"]
+    done = data.get("status") == "completed"
+    return read_proposal("".join(texts) if done else "", slugs, f"{data.get('status')} {data.get('errors') or ''}")
+
+
+def read_proposal(text: str, slugs: list, state: str) -> dict:
+    """The checked proposal, cut to the lengths the product form accepts."""
     try:
-        if response.stop_reason != "end_turn" or not texts:
-            raise ValueError(f"stop_reason={response.stop_reason}")
-        p = Proposal.model_validate_json(texts[-1])
-    except (ValidationError, ValueError) as exc:
-        logger.error("product photos: unusable answer (%s): %s", getattr(response, "_request_id", ""), exc)
+        p = Proposal.model_validate_json(text)
+    except ValidationError as exc:
+        logger.error("product photos: unusable answer (%s): %s", state, exc)
         raise VisionError(502, "La réponse de l'IA est inutilisable : réessaie")
     if not p.is_product or not p.name.strip():
         raise VisionError(422, "Produit non reconnu : reprends la photo de plus près, avec la marque ou l'étiquette visible")
     out = {k: v.strip() if isinstance(v, str) else v for k, v in p.model_dump(exclude={"is_product"}).items()}
     out.update({k: out[k][:n].strip() for k, n in LIMITS.items()})
+    out["gender"] = "" if p.gender == "aucun" else p.gender
     out["options"] = list(dict.fromkeys(o.replace(",", ".").strip() for o in p.options if o.strip()))
     if out["category"] not in slugs:
         out["category"] = ""
@@ -125,9 +171,67 @@ def read_response(response, slugs: list) -> dict:
     return out
 
 
-async def analyze(photos: list, categories: list, subcategories: dict) -> dict:
-    if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
-        raise VisionError(503, "Analyse par photo non configurée : ajoute ANTHROPIC_API_KEY dans les variables d'environnement")
+async def analyze(photos: list, categories: list, subcategories: dict, provider: str) -> dict:
+    if not has_key(provider):
+        p = PROVIDERS[provider]
+        raise VisionError(503, f"{p['name']} n'est pas configuré : ajoute {p['key']} dans Vercel, ou choisis l'autre IA dans Paramètres du site")
+    if provider == "gemini":
+        data = await run_in_threadpool(call_gemini, build_gemini_request(photos, categories, subcategories))
+        return read_gemini_response(data, [c["slug"] for c in categories])
+    return await ask_claude(photos, categories, subcategories)
+
+
+def call_gemini(body: dict) -> dict:
+    for attempt in (1, 2):
+        try:
+            r = requests.post(GEMINI_URL, json=body, timeout=TIMEOUT,
+                              headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"].strip(), "Api-Revision": "2026-05-20"})
+        except requests.RequestException as exc:
+            logger.error("product photos: Gemini unreachable: %s", type(exc).__name__)
+            raise VisionError(504, "L'IA met trop de temps à répondre : réessaie")
+        if r.status_code not in (500, 503) or attempt == 2:
+            break
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    if isinstance(data, list) and data:  # Google wraps some errors in a list
+        data = data[0]
+    if r.ok and isinstance(data, dict):
+        return data
+    error = (data.get("error") if isinstance(data, dict) else None) or {}
+    code, message = str(error.get("code", "")), str(error.get("message", ""))
+    logger.error("product photos: Gemini error %s %s: %s", r.status_code, code, message[:500])
+    if r.status_code in (401, 403) or "api key" in message.lower():
+        raise VisionError(503, "Clé GEMINI_API_KEY refusée : vérifie-la dans les variables d'environnement")
+    if r.status_code == 429:
+        raise VisionError(503, "Quota gratuit de Gemini épuisé pour aujourd'hui : réessaie demain, ou choisis Claude dans Paramètres du site"
+                          if code == "quota_exceeded" or "perday" in json.dumps(error).lower() else "Limite de Gemini atteinte : réessaie dans une minute")
+    if r.status_code == 503:
+        raise VisionError(503, "Gemini est surchargé pour le moment : réessaie dans quelques minutes")
+    raise VisionError(502, "L'analyse des photos a échoué : réessaie")
+
+
+def test_photo() -> tuple:
+    """A plain yellow square: enough to check the key, the quota and the reading of images."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    side = 128
+    rows = (b"\x00" + b"\xff\xd6\x00" * side) * side
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")), "image/png"
+
+
+async def check(provider: str, categories: list) -> None:
+    """Raises VisionError when the service cannot be used."""
+    try:
+        await analyze([test_photo()], categories, {}, provider)
+    except VisionError as e:
+        if e.status != 422:  # 422: the service did read the picture, and rightly found no product
+            raise
+
+
+async def ask_claude(photos: list, categories: list, subcategories: dict) -> dict:
     import anthropic  # only loaded when used: keeps the other requests' cold start short
     try:
         async with anthropic.AsyncAnthropic(timeout=TIMEOUT, max_retries=1) as client:

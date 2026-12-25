@@ -790,6 +790,42 @@ async def update_settings(body: SettingsIn, admin: dict = Depends(require_permis
     return await load_settings()
 
 
+class AiSettingsIn(BaseModel):
+    provider: Literal["gemini", "claude"]
+
+
+async def ai_provider() -> str:
+    doc = await db.settings.find_one({"_id": "ai"}) or {}
+    return product_vision.active_provider(doc.get("provider"))
+
+
+async def ai_settings_view() -> dict:
+    return {"provider": await ai_provider(),
+            "providers": [{"id": k, **p, "configured": product_vision.has_key(k)} for k, p in product_vision.PROVIDERS.items()]}
+
+
+@api_router.get("/admin/ai/settings")
+async def ai_settings(_: dict = Depends(require_permission("settings.manage"))):
+    """The AI that reads product photos. Keys are server environment variables: only their presence is told."""
+    return await ai_settings_view()
+
+
+@api_router.put("/admin/ai/settings")
+async def update_ai_settings(body: AiSettingsIn, admin: dict = Depends(require_permission("settings.manage"))):
+    await db.settings.update_one({"_id": "ai"}, {"$set": {"provider": body.provider, "updated_at": now_iso()}}, upsert=True)
+    await users_admin.log(db, admin, "settings.update", details={"fields": ["ai.provider"], "provider": body.provider})
+    return await ai_settings_view()
+
+
+@api_router.post("/admin/ai/test", dependencies=SENSITIVE)
+async def test_ai(body: AiSettingsIn, _: dict = Depends(require_permission("settings.manage"))):
+    try:
+        await product_vision.check(body.provider, CATEGORIES)
+    except product_vision.VisionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return {"ok": True}
+
+
 class NotificationTestIn(BaseModel):
     channel: Literal["email", "whatsapp_admin", "whatsapp_client"]
 
@@ -1359,7 +1395,7 @@ async def analyze_product_photos(body: ProductPhotosIn, admin: dict = Depends(ad
     subs = {d["_id"]: sorted((s for s in d["subs"] if s), key=str.lower) async for d in db.products.aggregate([
         {"$match": NOT_ARCHIVED}, {"$group": {"_id": "$category", "subs": {"$addToSet": "$subcategory"}}}])}
     try:
-        found = await product_vision.analyze(photos, CATEGORIES, subs)
+        found = await product_vision.analyze(photos, CATEGORIES, subs, await ai_provider())
     except product_vision.VisionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     await users_admin.log(db, admin, "product.analyze", details={"label": found["name"], "photos": len(photos)})

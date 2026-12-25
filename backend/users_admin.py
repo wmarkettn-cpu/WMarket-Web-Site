@@ -41,7 +41,7 @@ PERMISSIONS = {
 AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.sync", "user.superadmin_bootstrap",
                  "settings.update", "loyalty.settings", "carrier.config", "order.delete",
                  "loyalty.adjust", "loyalty.account_create",
-                 "product.create", "product.update", "product.status", "product.delete", "product.import", "product.announce", "file.upload",
+                 "product.create", "product.update", "product.status", "product.delete", "product.import", "product.announce", "product.analyze", "file.upload",
                  "purchase.create", "purchase.update", "purchase.products", "purchase.delete",
                  "order.create", "order.status", "order.note", "order.delivery", "order.returns", "auth.mfa_denied")
 SEEN_EVERY = timedelta(minutes=10)
