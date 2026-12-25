@@ -76,7 +76,7 @@ const Panel = () => {
     <div className="wrap" style={{ paddingTop: 48 }} data-testid="admin-page">
       <span className="eyebrow">Administration</span>
       <h1 className="section-title">Gérer WMARKET</h1>
-      <div className="meta mb-4" style={{ marginTop: -20 }} data-testid="admin-role">Connecté en tant que <span className={`status role-${me.role}`}>{ROLE_LABELS[me.role]}</span> {me.email}</div>
+      {/* <div className="meta mb-4" style={{ marginTop: -20 }} data-testid="admin-role">Connecté en tant que <span className={`status role-${me.role}`}>{ROLE_LABELS[me.role]}</span> {me.email}</div> */}
       <div className="tabs">
         {tabs.map(([k, l]) => (
           <button key={k} className={`pill ${tab === k ? "active" : ""}`} onClick={() => openTab(k)} data-testid={`admin-tab-${k}`}>{l}{k === "messages" && unread > 0 && <span className="pill-count" data-testid="admin-messages-unread">{unread}</span>}</button>
