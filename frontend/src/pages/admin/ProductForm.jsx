@@ -1,13 +1,18 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { X, Upload, Star, ChevronLeft, ChevronRight, Bell } from "lucide-react";
+import { X, Upload, Star, ChevronLeft, ChevronRight, Bell, Camera, Images, Sparkles } from "lucide-react";
 import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, fmtDateTime, todayTn, GENDERS, GENDER_CATEGORIES, DEFAULT_DESCRIPTION } from "@/lib/api";
+import { shrinkPhoto } from "@/lib/photo";
 
 const EMPTY = {
   sku: "", name: "", name_ar: "", brand: "", category: "electronique", subcategory: "", price: "", promo_price: "", promo_start: "", promo_end: "",
   stock: 10, low_stock_threshold: 3, description: DEFAULT_DESCRIPTION, description_ar: "", images: [], options: [], featured: false,
   condition: "neuf", gender: "", status: "active", loyalty_eligible: true, purchase_price: "", purchase_order_id: "", purchase_qty: "",
 };
+
+const MAX_PHOTOS = 4; // read by the AI at once (same limit as the backend)
+const AI_FIELDS = ["name", "name_ar", "brand", "category", "subcategory", "gender", "price", "description", "description_ar"];
+const CONFIDENCE = { haute: "Produit identifié", moyenne: "Produit reconnu en partie", faible: "Produit peu reconnaissable" };
 
 /** Promotion state shown live in the form (same rules as the backend). */
 function promoInfo(f) {
@@ -32,26 +37,82 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
   });
   const [optText, setOptText] = useState((product.options || []).join(", "));
   const [busy, setBusy] = useState(false);
+  const [step, setStep] = useState("");  // photo analysis in progress: what it is doing
+  const [ai, setAi] = useState(null);  // last proposal read from the photos
+  // Values the AI may replace: the form's defaults, then its own proposals. Anything typed by the admin is kept.
+  const untouched = useRef({ ...EMPTY, options: "", ...(product.name ? { category: null } : {}) });
+  const latest = useRef();  // the form as it is now: the admin may type while the photos are being read
+  latest.current = { f, optText };
   const [announce, setAnnounce] = useState(false);  // notify every client once the product is saved
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
   const promo = promoInfo(f);
   const margin = f.purchase_price !== "" && Number(f.price) > 0 ? (promo && !promo.error ? Number(f.promo_price) : Number(f.price)) - Number(f.purchase_price) : null;
   const subs = subcategories[f.category] || [];
+  const ownImages = f.images.filter((src) => src.startsWith("/api/files/"));  // the AI only reads images stored on the site
+
+  const sendImages = async (files) => {
+    const urls = [];
+    for (const file of files) {
+      const fd = new FormData();
+      fd.append("file", await shrinkPhoto(file));
+      const { url } = await api("post", "/admin/upload", fd);
+      urls.push(url);
+      setF((prev) => ({ ...prev, images: [...prev.images, url] }));
+    }
+    return urls;
+  };
 
   const upload = async (e) => {
     const files = [...e.target.files];
+    e.target.value = "";
     if (!files.length) return;
     setBusy(true);
+    try { await sendImages(files); }
+    catch (err) { toast.error(apiError(err, "Échec de l'envoi de l'image")); }
+    finally { setBusy(false); }
+  };
+
+  const applyProposal = (p) => {
+    const free = (k, current) => current === "" || current === untouched.current[k];
+    const values = { ...p, price: p.price ?? "", description: p.description && `${p.description}\n${DEFAULT_DESCRIPTION}` };
+    const now = latest.current;
+    const next = { ...now.f }, filled = {};
+    for (const k of AI_FIELDS) {
+      if (!values[k] || !free(k, now.f[k])) continue;
+      // A sub-category or a gender only makes sense in the category it was proposed for
+      if ((k === "subcategory" || k === "gender") && next.category !== p.category) continue;
+      next[k] = filled[k] = values[k];
+    }
+    const options = p.options.join(", ");
+    if (options && free("options", now.optText)) { setOptText(options); filled.options = options; }
+    untouched.current = { ...untouched.current, ...filled };
+    setF((prev) => ({ ...prev, ...filled }));
+    setAi({ ...p, filled: Object.keys(filled).length });
+  };
+
+  const analyze = async (images) => {
+    setStep("Lecture des photos par l'IA…");
+    applyProposal(await api("post", "/admin/products/analyze", { images }));
+  };
+
+  /** Photos taken or chosen for the AI: they are also added to the product's images. */
+  const readPhotos = async (e) => {
+    const files = [...e.target.files];
+    e.target.value = "";
+    if (!files.length) return;
+    setBusy(true); setAi(null); setStep("Envoi des photos…");
     try {
-      const urls = [];
-      for (const file of files) {
-        const fd = new FormData();
-        fd.append("file", file);
-        urls.push((await api("post", "/admin/upload", fd)).url);
-      }
-      setF((prev) => ({ ...prev, images: [...prev.images, ...urls] }));
-    } catch { toast.error("Échec de l'envoi de l'image"); }
-    finally { setBusy(false); e.target.value = ""; }
+      const urls = await sendImages(files);
+      await analyze([...ownImages, ...urls].slice(-MAX_PHOTOS));
+    } catch (err) { toast.error(apiError(err, "L'analyse des photos a échoué")); }
+    finally { setBusy(false); setStep(""); }
+  };
+
+  const readAgain = async () => {
+    setBusy(true); setAi(null);
+    try { await analyze(ownImages.slice(0, MAX_PHOTOS)); }
+    catch (err) { toast.error(apiError(err, "L'analyse des photos a échoué")); }
+    finally { setBusy(false); setStep(""); }
   };
 
   const moveImage = (i, to) => setF((prev) => {
@@ -100,6 +161,24 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
           <button type="button" onClick={onClose} data-testid="product-form-close"><X size={20} /></button>
         </div>
         <div style={{ padding: 22 }}>
+          <div className="form-section">Remplir avec une photo</div>
+          <fieldset className="ai-photo" disabled={busy} data-testid="product-form-ai">
+            <div className="flex gap-2 flex-wrap">
+              <label className={`btn btn-primary btn-sm ${busy ? "disabled" : ""}`}><Camera size={14} /> Prendre une photo
+                <input type="file" accept="image/*" capture="environment" hidden onChange={readPhotos} data-testid="product-form-ai-camera" />
+              </label>
+              <label className={`btn btn-ghost btn-sm ${busy ? "disabled" : ""}`}><Images size={14} /> Choisir des photos
+                <input type="file" accept="image/*" multiple hidden onChange={readPhotos} data-testid="product-form-ai-files" />
+              </label>
+              {ownImages.length > 0 && <button type="button" className="btn btn-ghost btn-sm" onClick={readAgain} data-testid="product-form-ai-again"><Sparkles size={14} /> Analyser les images de la fiche</button>}
+            </div>
+            <div className="form-hint" role="status" data-testid="product-form-ai-status">
+              {step ? <><Sparkles size={13} className="inline spin" /> {step}</>
+                : ai ? <><b>{CONFIDENCE[ai.confidence]}</b> : {ai.filled ? `${ai.filled} champ(s) rempli(s)` : "aucun champ à compléter"}. {ai.to_check && <>À vérifier : {ai.to_check} </>}Relis la fiche, puis saisis {f.price ? "" : "le prix et "}la quantité en stock.</>
+                : "L'IA reconnaît le produit et propose le nom, la marque, la catégorie et les descriptions en français et en arabe. Cadre bien la marque ou l'étiquette. Ce que tu as déjà saisi n'est pas remplacé."}
+            </div>
+          </fieldset>
+
           <div className="form-section">Identification</div>
           <div className="grid sm:grid-cols-2 gap-x-4">
             <div className="field"><label>Référence / SKU</label>

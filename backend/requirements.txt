@@ -8,4 +8,5 @@ motor==3.7.1
 pyjwt[crypto]>=2.10.1
 requests>=2.31.0
 python-multipart>=0.0.9
+anthropic>=2.25.0,<3  # product form filled from photos (product_vision.py)
 cryptography>=42.0.0  # First Delivery token encryption (Fernet)

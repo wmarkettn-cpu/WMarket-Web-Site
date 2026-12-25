@@ -77,7 +77,7 @@ export const AUDIT_LABELS = {
   "user.note": "Note interne", "user.sync": "Profil synchronisé (Clerk)", "user.superadmin_bootstrap": "Super admin (SUPERADMIN_EMAIL)",
   "settings.update": "Paramètres du site", "loyalty.settings": "Règles de fidélité", "carrier.config": "Configuration transporteur", "order.delete": "Commande supprimée", "loyalty.adjust": "Correction de points", "loyalty.account_create": "Compte fidélité créé",
   "product.create": "Produit créé", "product.update": "Produit modifié", "product.status": "Statut produit", "product.delete": "Produit supprimé", "product.announce": "Produit annoncé aux clients",
-  "product.import": "Import de produits", "purchase.create": "Bon de commande créé", "purchase.update": "Bon de commande modifié",
+  "product.import": "Import de produits", "product.analyze": "Photos analysées par l'IA", "purchase.create": "Bon de commande créé", "purchase.update": "Bon de commande modifié",
   "purchase.products": "Produits d'un bon de commande", "purchase.delete": "Bon de commande supprimé", "file.upload": "Image envoyée", "order.create": "Commande saisie par l'admin", "order.status": "Statut commande", "order.note": "Note de commande",
   "order.delivery": "Infos de livraison", "order.returns": "Retour d'articles", "auth.mfa_denied": "Accès refusé (2FA manquante)",
 };

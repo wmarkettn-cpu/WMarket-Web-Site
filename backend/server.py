@@ -34,7 +34,7 @@ try:
     from backend.storage import get_object, APP_NAME
     from backend import product_import, notify, loyalty, reviews, notifications
     from backend import first_delivery as fd
-    from backend import users_admin, rate_limit, purchases, whatsapp, wa_inbox
+    from backend import users_admin, rate_limit, purchases, whatsapp, wa_inbox, product_vision
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
     from storage import get_object, APP_NAME
@@ -49,6 +49,7 @@ except ModuleNotFoundError:
     import purchases
     import whatsapp
     import wa_inbox
+    import product_vision
 
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=10000, connectTimeoutMS=10000, appname="wmarket-api")
@@ -447,6 +448,10 @@ class PurchaseOrderIn(BaseModel):
 
 class PurchaseOrderCreateIn(PurchaseOrderIn):
     product_ids: List[str] = Field(default=[], max_length=1000)
+
+
+class ProductPhotosIn(BaseModel):
+    images: List[str] = Field(min_length=1, max_length=product_vision.MAX_PHOTOS)  # urls returned by /admin/upload
 
 
 class ProductIdsIn(BaseModel):
@@ -898,8 +903,8 @@ def file_response(data: bytes, content_type: Optional[str]) -> Response:
     })
 
 
-@api_router.get("/files/{path:path}")
-async def download(path: str):
+async def read_file(path: str) -> tuple:
+    """(bytes, content type) of an uploaded file."""
     record = await db.files.find_one({"storage_path": path, "is_deleted": False}, {"_id": 0})
     if not record:
         raise HTTPException(status_code=404, detail="File not found")
@@ -908,7 +913,7 @@ async def download(path: str):
             stream = await images_fs().open_download_stream(record["gridfs_id"])
         except gridfs.NoFile:
             raise HTTPException(status_code=404, detail="File not found")
-        return file_response(await stream.read(), record.get("content_type"))
+        return await stream.read(), record.get("content_type")
     if not record.get("blob_url"):
         raise HTTPException(status_code=404, detail="File not found")
     # Legacy: images uploaded to Vercel Blob before the switch to GridFS
@@ -917,7 +922,13 @@ async def download(path: str):
     except requests.HTTPError as e:
         status = e.response.status_code if e.response is not None else 502
         raise HTTPException(status_code=404 if status == 404 else 502, detail="File unavailable")
-    return file_response(data, record.get("content_type") or ctype)
+    return data, record.get("content_type") or ctype
+
+
+@api_router.get("/files/{path:path}")
+async def download(path: str):
+    return file_response(*await read_file(path))
+
 
 # ---------- Customer ----------
 @api_router.get("/me")
@@ -1332,6 +1343,27 @@ async def create_product(body: ProductIn, admin: dict = Depends(admin_only)):
     await db.products.insert_one(dict(doc))
     await users_admin.log(db, admin, "product.create", details=product_details(doc))
     return admin_view(doc)
+
+
+@api_router.post("/admin/products/analyze", dependencies=SENSITIVE)
+async def analyze_product_photos(body: ProductPhotosIn, admin: dict = Depends(admin_only)):
+    """Proposes the product's fields from photos already sent to /admin/upload. Saves no product."""
+    prefix, photos = "/api/files/", []
+    for url in body.images:
+        if not url.startswith(prefix):  # only our own files: the server never fetches a given address
+            raise HTTPException(status_code=400, detail="Seules les photos envoyées sur le site peuvent être analysées")
+        data, ctype = await read_file(url[len(prefix):])
+        if ctype not in product_vision.PHOTO_TYPES or len(data) > product_vision.MAX_PHOTO_BYTES:
+            raise HTTPException(status_code=400, detail="Photo trop lourde ou format non pris en charge (JPEG, PNG, WebP) : reprends-la")
+        photos.append((data, ctype))
+    subs = {d["_id"]: sorted((s for s in d["subs"] if s), key=str.lower) async for d in db.products.aggregate([
+        {"$match": NOT_ARCHIVED}, {"$group": {"_id": "$category", "subs": {"$addToSet": "$subcategory"}}}])}
+    try:
+        found = await product_vision.analyze(photos, CATEGORIES, subs)
+    except product_vision.VisionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await users_admin.log(db, admin, "product.analyze", details={"label": found["name"], "photos": len(photos)})
+    return found
 
 
 def product_details(p: dict, **extra) -> dict:
