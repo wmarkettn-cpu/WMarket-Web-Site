@@ -4,7 +4,7 @@ import { Search, RefreshCw, Download, Printer, Mail, MessageCircle, Phone, Bell,
 import { useAuthedApi, tnd, imgUrl, STATUS_LABELS, apiError, fdTone, can } from "@/lib/api";
 import OrderDetail from "@/pages/admin/OrderDetail";
 import NewOrder from "@/pages/admin/NewOrder";
-import { NEXT_STEP, NEXT_LABEL, itemRef, waLink, timeAgo, exportCsv, printSlips } from "@/pages/admin/orderUtils";
+import { NEXT_STEP, NEXT_LABEL, itemRef, waLink, timeAgo, exportCsv, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
 
 const REFRESH_MS = 60000;
 const errMsg = (e) => e?.response?.data?.detail || "Action impossible";
@@ -16,9 +16,9 @@ export function useOrderActions(api, onUpdated) {
     try {
       const updated = await api("patch", `/admin/orders/${o.id}/status`, { status, notify: notifyClient });
       const fresh = (updated.notifications || []).slice((o.notifications || []).length);
-      const mailed = fresh.some((n) => n.channel === "email" && n.ok);
-      if (fresh.some((n) => !n.ok)) toast.error(`E-mail au client non envoyé : ${fresh.find((n) => !n.ok).error}`);
-      toast.success(`Commande ${o.number} : ${STATUS_LABELS[status]}${mailed ? " · client prévenu par e-mail" : ""}`);
+      notifFailures(fresh).forEach((m) => toast.error(m));
+      const via = notifSentVia(fresh);
+      toast.success(`Commande ${o.number} : ${STATUS_LABELS[status]}${via ? ` · client prévenu par ${via}` : ""}`);
       onUpdated(updated);
       return updated;
     } catch (e) {
@@ -40,7 +40,7 @@ const Thumbs = ({ items }) => (
   </div>
 );
 
-export default function AdminOrders({ compact = false, me }) {
+export default function AdminOrders({ compact = false, me, onChat }) {
   const api = useAuthedApi();
   const [orders, setOrders] = useState(null);
   const [summary, setSummary] = useState(null);
@@ -185,14 +185,15 @@ export default function AdminOrders({ compact = false, me }) {
               </div>
             )}
             <div className="notif-state">
-              <label className="check" title="Envoyer un e-mail au client à chaque changement de statut">
+              <label className="check" title="Prévenir le client par e-mail et WhatsApp à chaque changement de statut">
                 <input type="checkbox" checked={notifyClient} onChange={(e) => setNotifyClient(e.target.checked)} data-testid="admin-orders-notify-toggle" />
                 {notifyClient ? <Bell size={13} /> : <BellOff size={13} />} Prévenir le client
               </label>
               {notif && (
                 <span className="meta" title={notif.email ? `Alertes envoyées à ${notif.admin_emails.join(", ")}` : "Configure SMTP_HOST, SMTP_USER, SMTP_PASSWORD"}>
                   <Mail size={12} className={notif.email ? "ok" : "off"} /> e-mail {notif.email ? "actif" : "inactif"} ·{" "}
-                  <MessageCircle size={12} className={notif.whatsapp_admin ? "ok" : "off"} /> alerte WhatsApp {notif.whatsapp_admin ? "active" : "inactive"}
+                  <MessageCircle size={12} className={notif.whatsapp_admin ? "ok" : "off"} /> alerte WhatsApp {notif.whatsapp_admin ? "active" : "inactive"} ·{" "}
+                  <MessageCircle size={12} className={notif.whatsapp_client ? "ok" : "off"} /> WhatsApp client {notif.whatsapp_client ? "actif" : "inactif"}
                 </span>
               )}
             </div>
@@ -247,7 +248,7 @@ export default function AdminOrders({ compact = false, me }) {
 
       {creating && <NewOrder onClose={() => setCreating(false)} onCreated={(o) => { setCreating(false); setOrders((list) => [o, ...(list || [])]); setOpenId(o.id);
         api("get", "/admin/orders/summary").then((sm) => { known.current = sm.counts.en_attente; setSummary(sm); }).catch(() => {}); }} />}
-      {open && <OrderDetail order={open} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus}
+      {open && <OrderDetail order={open} onChat={onChat} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus}
         canDelete={can(me, "orders.delete")} onDeleted={(id) => { setOpenId(null); setOrders((list) => (list || []).filter((x) => x.id !== id)); load(true); }} />}
     </div>
   );

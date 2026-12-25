@@ -1,0 +1,304 @@
+import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+import { ArrowLeft, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, STATUS_LABELS, PURCHASE_STATUS_LABELS, SALE_STATE_LABELS } from "@/lib/api";
+
+const URL = "/admin/purchase-orders";
+const NO_ORDER = "none"; // the products that are in no purchase order
+
+const Stat = ({ k, v, hint }) => (
+  <div className="stat" title={hint}><div className="k">{k}</div><div className="v po-v">{v}</div>{hint && <div className="meta mt-1">{hint}</div>}</div>
+);
+
+const Totals = ({ t }) => (
+  <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6" data-testid="purchase-totals">
+    <Stat k="Total achat" v={tnd(t.purchase_total)} hint={`${t.articles} article(s) · ${t.units} pièce(s)`} />
+    <Stat k="Pièces vendues" v={`${t.sold_units} / ${t.units}`} hint={`${t.stock_units} en stock${t.pending_units ? ` · ${t.pending_units} en attente` : ""}`} />
+    <Stat k="Chiffre d'affaires" v={tnd(t.revenue)} hint={`dont livré : ${tnd(t.delivered_revenue)}`} />
+    <Stat k="Bénéfice" v={tnd(t.profit)} hint={t.missing_cost ? `${t.missing_cost} article(s) sans prix d'achat non comptés` : "ventes − achat des pièces vendues"} />
+    <Stat k="Articles vendus" v={t.vendu} hint={`${t.partiel} en partie · ${t.non_vendu} non vendu(s)`} />
+  </div>
+);
+
+function OrderForm({ order, suppliers, onClose, onSaved }) {
+  const api = useAuthedApi();
+  const [f, setF] = useState({
+    supplier: order?.supplier || "", supplier_phone: order?.supplier_phone || "", status: order?.status || "brouillon", note: order?.note || "",
+  });
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
+
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const po = await (order ? api("put", `${URL}/${order.id}`, f) : api("post", URL, f));
+      toast.success(order ? "Bon de commande enregistré" : `Bon ${po.reference} créé`);
+      onSaved(po);
+    } catch (err) { toast.error(apiError(err)); setBusy(false); }
+  };
+
+  return (
+    <div className="modal">
+      <form className="modal-box" onSubmit={save} data-testid="purchase-form">
+        <div className="modal-head">
+          <h3>{order ? order.reference : "Nouveau bon de commande"}</h3>
+          <button type="button" onClick={onClose} title="Fermer"><X size={20} /></button>
+        </div>
+        <div style={{ padding: 22 }}>
+          {!order && <div className="form-hint" style={{ marginTop: 0 }}>Une référence unique et définitive est créée automatiquement : BC, date du jour et numéro du bon.</div>}
+          <div className="grid sm:grid-cols-2 gap-x-4">
+            <div className="field"><label>Fournisseur</label>
+              <input className="input" list="purchase-suppliers" maxLength={120} value={f.supplier} onChange={set("supplier")} data-testid="purchase-form-supplier" />
+              <datalist id="purchase-suppliers">{suppliers.map((s) => <option key={s} value={s} />)}</datalist>
+            </div>
+            <div className="field"><label>Téléphone du fournisseur</label><input className="input" maxLength={40} value={f.supplier_phone} onChange={set("supplier_phone")} /></div>
+            <div className="field"><label>État du bon</label>
+              <select className="input" value={f.status} onChange={set("status")} data-testid="purchase-form-status">
+                {Object.entries(PURCHASE_STATUS_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="field"><label>Note</label><textarea className="input" rows={3} maxLength={2000} value={f.note} onChange={set("note")} /></div>
+          <button className="btn btn-primary w-full" disabled={busy} data-testid="purchase-form-submit">{busy ? "Patiente…" : "Enregistrer"}</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/** Picks products of the catalogue and puts them in the purchase order. */
+function AddProducts({ order, onClose, onSaved }) {
+  const api = useAuthedApi();
+  const [q, setQ] = useState("");
+  const [onlyFree, setOnlyFree] = useState(true);
+  const [data, setData] = useState(null);
+  const [picked, setPicked] = useState(new Set());
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => {
+      api("get", "/admin/products", undefined, { params: { q: q.trim() || undefined, purchase_order: onlyFree ? NO_ORDER : undefined, page_size: 100 } })
+        .then((r) => live && setData(r)).catch((e) => live && toast.error(apiError(e)));
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [api, q, onlyFree]);
+
+  const items = (data?.items || []).filter((p) => p.purchase_order_id !== order.id);
+  const all = items.length > 0 && items.every((p) => picked.has(p.id));
+  const toggle = (id) => setPicked((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const toggleAll = () => setPicked((s) => { const n = new Set(s); items.forEach((p) => (all ? n.delete(p.id) : n.add(p.id))); return n; });
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const po = await api("post", `${URL}/${order.id}/products`, { ids: [...picked] });
+      toast.success(`${po.assigned} produit(s) ajouté(s) au bon`);
+      onSaved(po);
+    } catch (e) { toast.error(apiError(e)); setBusy(false); }
+  };
+
+  return (
+    <div className="modal">
+      <div className="modal-box modal-wide" data-testid="purchase-add-products">
+        <div className="modal-head"><h3>Ajouter des produits</h3><button type="button" onClick={onClose} title="Fermer"><X size={20} /></button></div>
+        <div style={{ padding: 22 }}>
+          <div className="orders-toolbar">
+            <div className="search orders-search"><Search size={15} /><input autoFocus placeholder="Nom, référence, marque…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="purchase-add-search" /></div>
+            <label className="check"><input type="checkbox" checked={onlyFree} onChange={(e) => setOnlyFree(e.target.checked)} /> Seulement les produits sans bon</label>
+          </div>
+          <label className="check mb-2"><input type="checkbox" checked={all} onChange={toggleAll} /> {picked.size ? `${picked.size} sélectionné(s)` : "Tout sélectionner"}</label>
+          <div className="panel overflow-auto mb-4" style={{ padding: 0, maxHeight: 380 }}>
+            <table className="table"><tbody>
+              {items.map((p) => (
+                <tr key={p.id} onClick={() => toggle(p.id)} style={{ cursor: "pointer" }}>
+                  <td><input type="checkbox" className="order-check" checked={picked.has(p.id)} onChange={() => toggle(p.id)} onClick={(e) => e.stopPropagation()} aria-label={`Sélectionner ${p.name}`} /></td>
+                  <td><img src={imgUrl(p.images?.[0])} alt="" className="w-10 h-10 object-cover rounded-sm bg-white" /></td>
+                  <td>{p.name}<div className="meta">{[p.sku, p.purchase_order_ref && `actuellement dans ${p.purchase_order_ref}`].filter(Boolean).join(" · ")}</div></td>
+                  <td className="mono whitespace-nowrap">{tnd(p.price)}</td>
+                  <td className="meta whitespace-nowrap">{p.stock} en stock</td>
+                </tr>
+              ))}
+              {data && !items.length && <tr><td className="meta text-center" style={{ padding: 24 }}>Aucun produit</td></tr>}
+            </tbody></table>
+          </div>
+          {data?.total > data?.items.length && <div className="meta mb-3">{data.items.length} produits affichés sur {data.total} : précise la recherche pour trouver les autres.</div>}
+          <button className="btn btn-primary w-full" disabled={busy || !picked.size} onClick={save} data-testid="purchase-add-submit">{busy ? "Patiente…" : `Ajouter ${picked.size} produit(s)`}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Purchase price and quantity, saved when leaving the field. */
+function CostCells({ line, onSave }) {
+  const [cost, setCost] = useState(line.purchase_price ?? "");
+  const [qty, setQty] = useState(line.purchase_qty);
+  useEffect(() => { setCost(line.purchase_price ?? ""); setQty(line.purchase_qty); }, [line.purchase_price, line.purchase_qty]);
+  const save = () => {
+    if (qty === "") return setQty(line.purchase_qty);
+    const body = { purchase_price: cost === "" ? null : Number(cost), purchase_qty: Number(qty) };
+    if (body.purchase_price !== line.purchase_price || body.purchase_qty !== line.purchase_qty) onSave(line, body);
+    return undefined;
+  };
+  const onKeyDown = (e) => { if (e.key === "Enter") e.target.blur(); };
+  return (
+    <>
+      <td><input className="input po-input" type="number" min="0" step="0.001" placeholder="—" value={cost} onChange={(e) => setCost(e.target.value)} onBlur={save} onKeyDown={onKeyDown} aria-label={`Prix d'achat de ${line.name}`} data-testid={`purchase-cost-${line.id}`} /></td>
+      <td><input className="input po-input po-qty" type="number" min="0" step="1" value={qty} onChange={(e) => setQty(e.target.value)} onBlur={save} onKeyDown={onKeyDown} aria-label={`Quantité achetée de ${line.name}`} data-testid={`purchase-qty-${line.id}`} /></td>
+    </>
+  );
+}
+
+const Sales = ({ sales }) => (sales.length === 0 ? <span className="meta">Aucune vente</span> : sales.map((s, i) => (
+  <div key={`${s.order_id}-${i}`} className="po-sale">
+    <b>{s.client || "Client"}</b> <span className="meta">{[s.phone, s.number, fmtDate(s.date), s.option].filter(Boolean).join(" · ")}</span>
+    <div><span className="mono">{s.qty} × {tnd(s.price)}</span> <span className={`status ${s.status}`}>{STATUS_LABELS[s.status]}</span>{s.returned > 0 && <span className="meta"> · {s.returned} retourné(s)</span>}</div>
+  </div>
+)));
+
+function Detail({ id, suppliers, onBack }) {
+  const api = useAuthedApi();
+  const [po, setPo] = useState(null);
+  const [state, setState] = useState("");
+  const [modal, setModal] = useState("");
+  const real = id !== NO_ORDER;
+
+  const load = useCallback(async () => {
+    try { setPo(await api("get", `${URL}/${id}`)); } catch (e) { toast.error(apiError(e)); onBack(); }
+  }, [api, id, onBack]);
+  useEffect(() => { load(); }, [load]);
+
+  if (!po) return <div className="meta">Chargement…</div>;
+  const done = (fresh) => { setModal(""); setPo(fresh); };
+
+  const saveLine = async (line, body) => {
+    try { setPo(await api("patch", `${URL}/${id}/products/${line.id}`, body)); toast.success("Achat enregistré"); }
+    catch (e) { toast.error(apiError(e)); load(); }
+  };
+  const detach = async (line) => {
+    if (!window.confirm(`Retirer « ${line.name} » de ce bon ? Le produit reste au catalogue.`)) return;
+    try { setPo(await api("post", `${URL}/${id}/products/remove`, { ids: [line.id] })); } catch (e) { toast.error(apiError(e)); }
+  };
+  const remove = async () => {
+    if (!window.confirm(`Supprimer le bon ${po.reference} ? Ses ${po.totals.articles} produit(s) restent au catalogue, sans bon de commande.`)) return;
+    try { await api("delete", `${URL}/${id}`); toast.success("Bon de commande supprimé"); onBack(); } catch (e) { toast.error(apiError(e)); }
+  };
+  const shown = po.products.filter((p) => !state || p.sale_state === state);
+
+  return (
+    <div data-testid="purchase-detail">
+      <div className="flex justify-between items-start mb-5 flex-wrap gap-3">
+        <div>
+          <button className="btn btn-ghost btn-sm mb-3" onClick={onBack} data-testid="purchase-back"><ArrowLeft size={14} /> Tous les bons</button>
+          <div className="mono" style={{ fontSize: 20 }} data-testid="purchase-reference">{po.reference} {real && <span className={`status po-${po.status}`}>{PURCHASE_STATUS_LABELS[po.status]}</span>}</div>
+          {real && <div className="meta mt-1">{[fmtDate(po.date), po.supplier || "Fournisseur non précisé", po.supplier_phone].filter(Boolean).join(" · ")}</div>}
+          {po.note && <div className="meta mt-1" style={{ whiteSpace: "pre-line" }}>{po.note}</div>}
+        </div>
+        {real && (
+          <div className="flex gap-2 flex-wrap">
+            <button className="btn btn-primary btn-sm" onClick={() => setModal("add")} data-testid="purchase-add-button"><Plus size={14} /> Ajouter des produits</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => setModal("edit")} data-testid="purchase-edit-button"><Pencil size={13} /> Modifier</button>
+            <button className="btn btn-ghost btn-sm" onClick={remove} data-testid="purchase-delete-button"><Trash2 size={13} /> Supprimer</button>
+          </div>
+        )}
+      </div>
+      <Totals t={po.totals} />
+      <div className="pills mb-3">
+        <button className={`pill ${state === "" ? "active" : ""}`} onClick={() => setState("")}>Tous<span className="pill-count">{po.products.length}</span></button>
+        {Object.entries(SALE_STATE_LABELS).map(([k, l]) => (
+          <button key={k} className={`pill ${state === k ? "active" : ""}`} onClick={() => setState(k)} data-testid={`purchase-state-${k}`}>{l}<span className="pill-count">{po.totals[k]}</span></button>
+        ))}
+      </div>
+      <div className="panel overflow-x-auto" style={{ padding: 0 }}>
+        <table className="table">
+          <thead><tr><th></th><th>Produit</th>{real && <><th>Prix d'achat (DT)</th><th>Qté achetée</th><th>Total achat</th></>}<th>Prix de vente</th><th>État</th><th>Ventes et clients</th><th>Chiffre</th><th>Bénéfice</th>{real && <th></th>}</tr></thead>
+          <tbody>
+            {shown.map((p) => (
+              <tr key={p.id} data-testid={`purchase-line-${p.id}`}>
+                <td><img src={imgUrl(p.image)} alt="" className="w-12 h-12 object-cover rounded-sm bg-white" /></td>
+                <td><div className="brand">{p.brand}</div>{p.name}<div className="meta">{p.sku}</div></td>
+                {real && <><CostCells line={p} onSave={saveLine} /><td className="mono whitespace-nowrap">{p.purchase_price == null ? "—" : tnd(p.purchase_total)}</td></>}
+                <td className="mono whitespace-nowrap">{tnd(p.price)}</td>
+                <td><span className={`status sale-${p.sale_state}`}>{SALE_STATE_LABELS[p.sale_state]}</span><div className="meta mt-1 whitespace-nowrap">{p.sold_qty} vendu(s) · {p.stock} en stock</div></td>
+                <td style={{ minWidth: 230 }}><Sales sales={p.sales} /></td>
+                <td className="mono whitespace-nowrap">{tnd(p.revenue)}</td>
+                <td className="mono whitespace-nowrap">{p.profit == null ? <span title="Prix d'achat manquant">—</span> : tnd(p.profit)}</td>
+                {real && <td><button className="icon-btn sm" onClick={() => detach(p)} title="Retirer du bon" data-testid={`purchase-detach-${p.id}`}><X size={14} /></button></td>}
+              </tr>
+            ))}
+            {!shown.length && <tr><td colSpan={11} className="meta text-center" style={{ padding: 24 }}>Aucun produit</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {modal === "edit" && <OrderForm order={po} suppliers={suppliers} onClose={() => setModal("")} onSaved={done} />}
+      {modal === "add" && <AddProducts order={po} onClose={() => setModal("")} onSaved={done} />}
+    </div>
+  );
+}
+
+/** Supplier purchase orders: list with figures, then the detail of one (`openId`, kept by the parent). */
+export default function AdminPurchaseOrders({ openId, setOpenId }) {
+  const api = useAuthedApi();
+  const [data, setData] = useState(null);
+  const [q, setQ] = useState("");
+  const [supplier, setSupplier] = useState("");
+  const [status, setStatus] = useState("");
+  const [creating, setCreating] = useState(false);
+  const back = useCallback(() => setOpenId(null), [setOpenId]);
+
+  const load = useCallback(async () => {
+    try { setData(await api("get", URL)); } catch (e) { toast.error(apiError(e)); }
+  }, [api]);
+  useEffect(() => { if (!openId) load(); }, [load, openId]);
+
+  if (openId) return <Detail key={openId} id={openId} suppliers={data?.suppliers || []} onBack={back} />;
+  if (!data) return <div className="meta">Chargement…</div>;
+  const text = q.trim().toLowerCase();
+  const shown = data.items.filter((o) => (!supplier || o.supplier === supplier) && (!status || o.status === status)
+    && (!text || `${o.reference} ${o.supplier} ${o.note}`.toLowerCase().includes(text)));
+
+  return (
+    <div data-testid="admin-purchase-orders">
+      <Totals t={data.totals} />
+      <div className="orders-toolbar">
+        <div className="search orders-search"><Search size={15} /><input placeholder="Référence, fournisseur, note…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="purchase-search" /></div>
+        <select className="input orders-select" value={supplier} onChange={(e) => setSupplier(e.target.value)} aria-label="Fournisseur">
+          <option value="">Tous les fournisseurs</option>
+          {data.suppliers.map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+        <select className="input orders-select" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="État du bon">
+          <option value="">Tous les états</option>
+          {Object.entries(PURCHASE_STATUS_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+        </select>
+        <button className="icon-btn" onClick={load} title="Actualiser"><RefreshCw size={15} /></button>
+        <button className="btn btn-primary btn-sm" onClick={() => setCreating(true)} data-testid="purchase-new"><Plus size={14} /> Nouveau bon</button>
+      </div>
+      <div className="panel overflow-x-auto" style={{ padding: 0 }}>
+        <table className="table">
+          <thead><tr><th>Référence</th><th>Fournisseur</th><th>État</th><th>Articles</th><th>Total achat</th><th>Vendu</th><th>Chiffre</th><th>Bénéfice</th></tr></thead>
+          <tbody>
+            {shown.map((o) => (
+              <tr key={o.id} data-testid={`purchase-row-${o.id}`}>
+                <td className="whitespace-nowrap"><button className="mono y underline" onClick={() => setOpenId(o.id)}>{o.reference}</button><div className="meta">{fmtDate(o.date)}{o.source === "import" && " · import Excel"}</div></td>
+                <td>{o.supplier || <span className="meta">Non précisé</span>}{o.supplier_phone && <div className="meta">{o.supplier_phone}</div>}</td>
+                <td><span className={`status po-${o.status}`}>{PURCHASE_STATUS_LABELS[o.status]}</span></td>
+                <td className="mono">{o.totals.articles}<div className="meta">{o.totals.units} pièce(s)</div></td>
+                <td className="mono whitespace-nowrap">{tnd(o.totals.purchase_total)}{o.totals.missing_cost > 0 && <div className="meta">{o.totals.missing_cost} prix manquant(s)</div>}</td>
+                <td className="mono whitespace-nowrap">{o.totals.sold_units} / {o.totals.units}</td>
+                <td className="mono whitespace-nowrap">{tnd(o.totals.revenue)}</td>
+                <td className="mono whitespace-nowrap">{tnd(o.totals.profit)}</td>
+              </tr>
+            ))}
+            {!shown.length && <tr><td colSpan={8} className="meta text-center" style={{ padding: 24 }}>{data.items.length ? "Aucun bon ne correspond aux filtres" : "Aucun bon de commande : crées-en un, ou importe un fichier Excel depuis « Produits »."}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {data.unassigned > 0 && (
+        <button className="btn btn-ghost btn-sm mt-4" onClick={() => setOpenId(NO_ORDER)} data-testid="purchase-unassigned">{data.unassigned} produit(s) sans bon de commande : voir leurs ventes</button>
+      )}
+      {creating && <OrderForm suppliers={data.suppliers} onClose={() => setCreating(false)} onSaved={(po) => { setCreating(false); setOpenId(po.id); }} />}
+    </div>
+  );
+}

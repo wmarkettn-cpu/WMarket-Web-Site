@@ -32,6 +32,11 @@ export const waLink = (o, status = o.status, withItems = true) => {
   return `https://wa.me/${waPhone(o.customer.phone)}?text=${encodeURIComponent(text)}`;
 };
 
+// Results of the messages sent for an order (backend/notify.py)
+export const channelLabel = (c) => ({ whatsapp: "WhatsApp", email: "e-mail" }[c] || c);
+export const notifSentVia = (list) => [...new Set((list || []).filter((n) => n.ok).map((n) => channelLabel(n.channel)))].join(" et ");
+export const notifFailures = (list) => (list || []).filter((n) => !n.ok).map((n) => `Client non prévenu par ${channelLabel(n.channel)} : ${n.error || "erreur inconnue"}`);
+
 export const fmtDate = (iso) => new Date(iso).toLocaleString("fr-TN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
 export function timeAgo(iso) {

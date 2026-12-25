@@ -6,7 +6,7 @@ import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, fmtDateTime, todayTn, GEN
 const EMPTY = {
   sku: "", name: "", name_ar: "", brand: "", category: "electronique", subcategory: "", price: "", promo_price: "", promo_start: "", promo_end: "",
   stock: 10, low_stock_threshold: 3, description: DEFAULT_DESCRIPTION, description_ar: "", images: [], options: [], featured: false,
-  condition: "neuf", gender: "", status: "active", loyalty_eligible: true,
+  condition: "neuf", gender: "", status: "active", loyalty_eligible: true, purchase_price: "", purchase_order_id: "", purchase_qty: "",
 };
 
 /** Promotion state shown live in the form (same rules as the backend). */
@@ -22,18 +22,20 @@ function promoInfo(f) {
   return { off: Math.round((1 - promo / price) * 100), state };
 }
 
-export default function ProductForm({ product, cats, subcategories = {}, onClose, onSaved }) {
+export default function ProductForm({ product, cats, subcategories = {}, purchaseOrders = [], onClose, onSaved }) {
   const api = useAuthedApi();
   const [f, setF] = useState({
     ...EMPTY, ...product,
     promo_price: product.promo_price ?? "", promo_start: product.promo_start || "", promo_end: product.promo_end || "",
     status: product.status === "inactive" ? "inactive" : "active", options: product.options || [],
+    purchase_price: product.purchase_price ?? "", purchase_order_id: product.purchase_order_id || "", purchase_qty: product.purchase_qty ?? "",
   });
   const [optText, setOptText] = useState((product.options || []).join(", "));
   const [busy, setBusy] = useState(false);
   const [announce, setAnnounce] = useState(false);  // notify every client once the product is saved
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
   const promo = promoInfo(f);
+  const margin = f.purchase_price !== "" && Number(f.price) > 0 ? (promo && !promo.error ? Number(f.promo_price) : Number(f.price)) - Number(f.purchase_price) : null;
   const subs = subcategories[f.category] || [];
 
   const upload = async (e) => {
@@ -72,6 +74,8 @@ export default function ProductForm({ product, cats, subcategories = {}, onClose
       price: Number(f.price), promo_price: hasPromo ? Number(f.promo_price) : null,
       promo_start: hasPromo ? f.promo_start || null : null, promo_end: hasPromo ? f.promo_end || null : null,
       stock: Number(f.stock), low_stock_threshold: Number(f.low_stock_threshold || 0), status: f.status, loyalty_eligible: f.loyalty_eligible !== false,
+      purchase_price: f.purchase_price === "" ? null : Number(f.purchase_price), purchase_order_id: f.purchase_order_id || null,
+      purchase_qty: f.purchase_order_id && f.purchase_qty !== "" ? Number(f.purchase_qty) : null,
       options: optText.split(",").map((s) => s.trim()).filter(Boolean),
     };
     try {
@@ -160,6 +164,19 @@ export default function ProductForm({ product, cats, subcategories = {}, onClose
               {promo.error || <>−{promo.off} % : {tnd(f.promo_price)} au lieu de {tnd(f.price)} · promotion {promo.state}. Laisse les dates vides pour une promotion sans limite.</>}
             </div>
           )}
+
+          <div className="form-section">Achat fournisseur (jamais affiché aux clients)</div>
+          <div className="grid sm:grid-cols-3 gap-x-4">
+            <div className="field"><label>Prix d'achat (DT)</label><input className="input" type="number" step="0.001" min="0" value={f.purchase_price} onChange={set("purchase_price")} data-testid="product-form-purchase-price" /></div>
+            <div className="field"><label>Bon de commande</label>
+              <select className="input" value={f.purchase_order_id} onChange={set("purchase_order_id")} data-testid="product-form-purchase-order">
+                <option value="">Aucun</option>
+                {purchaseOrders.map((o) => <option key={o.id} value={o.id}>{o.reference}{o.supplier && ` · ${o.supplier}`}</option>)}
+              </select>
+            </div>
+            {f.purchase_order_id && <div className="field"><label>Quantité achetée</label><input className="input" type="number" step="1" min="0" placeholder="Stock + vendus si vide" value={f.purchase_qty} onChange={set("purchase_qty")} data-testid="product-form-purchase-qty" /></div>}
+          </div>
+          {margin !== null && <div className={`form-hint ${margin < 0 ? "error" : ""}`} data-testid="product-form-margin">Bénéfice par pièce : {tnd(margin)}{promo && !promo.error && " (au prix promotionnel)"}</div>}
 
           <div className="form-section">Stock</div>
           <div className="grid sm:grid-cols-2 gap-x-4">

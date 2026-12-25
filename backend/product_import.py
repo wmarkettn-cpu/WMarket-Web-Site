@@ -54,6 +54,8 @@ HEADERS: Dict[str, List[str]] = {
     "category": ["categorie", "category", "cat", "rayon", "famille", "type"],
     "subcategory": ["souscategorie", "subcategory", "souscat", "sousfamille", "sousrayon"],
     "price": ["prix", "prixvente", "prixdevente", "prixttc", "prixtnd", "prixdt", "price", "pv", "tarif"],
+    "purchase_price": ["prixachat", "prixdachat", "prixachatdt", "prixdachatdt", "prixachattnd", "prixdachattnd", "pa",
+                       "prixfournisseur", "cout", "coutachat", "coutdachat", "purchaseprice", "cost"],
     "old_price": ["ancienprix", "prixbarre", "prixavant", "prixinitial", "prixavantremise", "oldprice",
                   "compareatprice", "prixnormal"],
     "promo_price": ["prixpromo", "prixpromotionnel", "prixsolde", "promo", "promotion", "promoprice", "saleprice"],
@@ -303,6 +305,13 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
         if status is None:
             errors.append(f"Statut inconnu « {raw.get('status')} » (actif ou inactif)")
         loyalty_text = norm(raw.get("loyalty_eligible", ""))
+        cost = parse_number(raw.get("purchase_price", ""))
+        if cost is not None and cost < 0:
+            cost = None
+        if cost is None and raw.get("purchase_price", ""):
+            errors.append(f"Prix d'achat invalide « {raw['purchase_price']} »")
+        elif cost and price and cost >= (promo_price or price):
+            warnings.append("Prix d'achat supérieur ou égal au prix de vente")
         stock_n = parse_number(raw.get("stock", ""))
         stock = max(0, int(stock_n)) if stock_n is not None else 10
         seuil_n = parse_number(raw.get("low_stock_threshold", ""))
@@ -329,6 +338,7 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
             "old_price": round(old_price, 3) if old_price else None,
             "promo_price": round(promo_price, 3) if promo_price is not None else None,
             **dates,
+            "purchase_price": round(cost, 3) if cost is not None else None,
             "stock": stock,
             "low_stock_threshold": max(0, int(seuil_n)) if seuil_n is not None else 3,
             "description": raw.get("description", "").strip(),

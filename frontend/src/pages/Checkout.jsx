@@ -105,6 +105,7 @@ export default function Checkout() {
           )}
           <Field label="Nom complet"><input className="input" required value={form.full_name} onChange={set("full_name")} data-testid="checkout-name-input" /></Field>
           <Field label="Téléphone"><input className="input" required placeholder="+216 20 000 000" value={form.phone} onChange={set("phone")} data-testid="checkout-phone-input" /></Field>
+          <p className="meta" data-testid="checkout-whatsapp-notice">En commandant, tu acceptes de recevoir le suivi de ta commande sur WhatsApp à ce numéro et par e-mail.</p>
           <Field label="Gouvernorat">
             <select className="input" value={form.city} onChange={set("city")} data-testid="checkout-city-select">
               {GOUVERNORATS.map((g) => <option key={g}>{g}</option>)}

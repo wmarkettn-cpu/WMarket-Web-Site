@@ -61,6 +61,10 @@ export const LOYALTY_TX_LABELS = {
 // Order reviews (EPIC 06): every review is moderated before it is published
 export const REVIEW_STATUS_LABELS = { pending: "En attente", approved: "Publié", rejected: "Rejeté" };
 
+// Supplier purchase orders (backend/purchases.py)
+export const PURCHASE_STATUS_LABELS = { brouillon: "Brouillon", commande: "Commandé", recu: "Reçu", cloture: "Clôturé" };
+export const SALE_STATE_LABELS = { vendu: "Vendu", partiel: "Vendu en partie", non_vendu: "Non vendu" };
+
 export const PRODUCT_STATUS_LABELS ={ active: "Actif", inactive: "Inactif", archived: "Archivé" };
 export const fmtDate = (iso) => (iso ? new Date(iso.length === 10 ? `${iso}T12:00:00` : iso).toLocaleDateString("fr-TN", { day: "2-digit", month: "2-digit", year: "numeric" }) : "");
 export const fmtDateTime = (iso) => (iso ? new Date(iso).toLocaleString("fr-TN", { dateStyle: "short", timeStyle: "short" }) : "");
@@ -73,7 +77,8 @@ export const AUDIT_LABELS = {
   "user.note": "Note interne", "user.sync": "Profil synchronisé (Clerk)", "user.superadmin_bootstrap": "Super admin (SUPERADMIN_EMAIL)",
   "settings.update": "Paramètres du site", "loyalty.settings": "Règles de fidélité", "carrier.config": "Configuration transporteur", "order.delete": "Commande supprimée", "loyalty.adjust": "Correction de points", "loyalty.account_create": "Compte fidélité créé",
   "product.create": "Produit créé", "product.update": "Produit modifié", "product.status": "Statut produit", "product.delete": "Produit supprimé", "product.announce": "Produit annoncé aux clients",
-  "product.import": "Import de produits", "file.upload": "Image envoyée", "order.create": "Commande saisie par l'admin", "order.status": "Statut commande", "order.note": "Note de commande",
+  "product.import": "Import de produits", "purchase.create": "Bon de commande créé", "purchase.update": "Bon de commande modifié",
+  "purchase.products": "Produits d'un bon de commande", "purchase.delete": "Bon de commande supprimé", "file.upload": "Image envoyée", "order.create": "Commande saisie par l'admin", "order.status": "Statut commande", "order.note": "Note de commande",
   "order.delivery": "Infos de livraison", "order.returns": "Retour d'articles", "auth.mfa_denied": "Accès refusé (2FA manquante)",
 };
 // Today in Tunisia (UTC+1 all year), as YYYY-MM-DD: same rule as the backend for promotion periods

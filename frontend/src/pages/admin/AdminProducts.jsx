@@ -5,12 +5,12 @@ import {
   Plus, Pencil, Trash2, FileSpreadsheet, Copy, Search, X, Eye, EyeOff, Archive, ArchiveRestore,
   ChevronLeft, ChevronRight, RefreshCw, AlertTriangle,
 } from "lucide-react";
-import { API, useAuthedApi, apiError, imgUrl, tnd, fmtDate, fmtDateTime, todayTn, PRODUCT_STATUS_LABELS } from "@/lib/api";
+import { API, useAuthedApi, apiError, imgUrl, tnd, fmtDate, fmtDateTime, todayTn, PRODUCT_STATUS_LABELS, SALE_STATE_LABELS } from "@/lib/api";
 import ProductForm from "@/pages/admin/ProductForm";
 import ImportProducts from "@/pages/admin/ImportProducts";
 import { productRef } from "@/pages/admin/orderUtils";
 
-const NO_FILTERS = { q: "", category: "", subcategory: "", status: "", stock: "", promo: "", sort: "new" };
+const NO_FILTERS = { q: "", category: "", subcategory: "", status: "", stock: "", promo: "", purchase_order: "", sort: "new" };
 const STATUS_TABS = [["", "Catalogue"], ["active", "Actifs"], ["inactive", "Inactifs"], ["archived", "Archivés"]];
 const PAGE_SIZES = [25, 50, 100];
 const errMsg = (e) => apiError(e);
@@ -69,11 +69,12 @@ function Pager({ data, page, setPage, pageSize, setPageSize }) {
   );
 }
 
-export default function AdminProducts() {
+export default function AdminProducts({ onOpenPurchase }) {
   const api = useAuthedApi();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [cats, setCats] = useState([]);
+  const [orders, setOrders] = useState([]); // purchase orders: [{id, reference, supplier}]
   const [editing, setEditing] = useState(null);
   const [importing, setImporting] = useState(false);
   const [flt, setFlt] = useState(NO_FILTERS);
@@ -93,11 +94,13 @@ export default function AdminProducts() {
       setData(res);
     } catch (e) { toast.error(errMsg(e)); }
     finally { setLoading(false); }
-  }, [api, flt.category, flt.subcategory, flt.status, flt.stock, flt.promo, flt.sort, q, page, pageSize]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [api, flt.category, flt.subcategory, flt.status, flt.stock, flt.promo, flt.purchase_order, flt.sort, q, page, pageSize]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setSelected(new Set()); }, [flt.status, flt.category, flt.subcategory, flt.stock, flt.promo, q, page, pageSize]);
+  useEffect(() => { setSelected(new Set()); }, [flt.status, flt.category, flt.subcategory, flt.stock, flt.promo, flt.purchase_order, q, page, pageSize]);
   useEffect(() => { axios.get(`${API}/categories`).then((r) => setCats(r.data)); }, []);
+  // Read again with the products: an import or an assignment may create a purchase order
+  useEffect(() => { api("get", "/admin/purchase-orders/choices").then(setOrders).catch(() => {}); }, [api, data]);
 
   const items = data?.items || [];
   const counts = data?.counts;
@@ -127,6 +130,18 @@ export default function AdminProducts() {
     } catch (e) { toast.error(errMsg(e)); }
   };
 
+  const assign = async (target) => {
+    const ids = [...selected];
+    if (!ids.length || !target) return;
+    try {
+      const po = target === "new" ? await api("post", "/admin/purchase-orders", { product_ids: ids })
+        : await api("post", `/admin/purchase-orders/${target}/products`, { ids });
+      toast.success(`${ids.length} produit(s) dans le bon ${po.reference}`);
+      setSelected(new Set());
+      load();
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+
   const remove = async (p) => {
     const msg = p.order_count > 0
       ? `« ${p.name} » figure dans ${p.order_count} commande(s) : il sera archivé (et non supprimé) pour conserver l'historique de ces commandes. Continuer ?`
@@ -139,7 +154,7 @@ export default function AdminProducts() {
     } catch (e) { toast.error(errMsg(e)); }
   };
 
-  const duplicate = ({ id, created_at, updated_at, sku, order_count, ...p }) =>
+  const duplicate = ({ id, created_at, updated_at, sku, order_count, purchase_order_id, purchase_qty, ...p }) =>
     setEditing({ ...p, name: `${p.name} (copie)`, status: p.status === "archived" ? "inactive" : p.status, duplicateOf: id });
 
   return (
@@ -196,6 +211,11 @@ export default function AdminProducts() {
           <option value="yes">En promotion</option>
           <option value="no">Sans promotion</option>
         </select>
+        <select className="input orders-select" value={flt.purchase_order} onChange={setF("purchase_order")} data-testid="admin-products-filter-purchase">
+          <option value="">Tous les bons</option>
+          <option value="none">Sans bon de commande</option>
+          {orders.map((o) => <option key={o.id} value={o.id}>{o.reference}{o.supplier && ` · ${o.supplier}`}</option>)}
+        </select>
         <select className="input orders-select" value={flt.sort} onChange={setF("sort")} data-testid="admin-products-sort">
           <option value="new">Plus récents</option>
           <option value="updated">Dernière modification</option>
@@ -216,6 +236,11 @@ export default function AdminProducts() {
         </label>
         {selected.size > 0 && (
           <div className="flex gap-2 flex-wrap">
+            <select className="input orders-select" value="" onChange={(e) => assign(e.target.value)} aria-label="Affecter à un bon de commande" data-testid="admin-products-bulk-purchase">
+              <option value="">Affecter à un bon…</option>
+              <option value="new">+ Nouveau bon de commande</option>
+              {orders.map((o) => <option key={o.id} value={o.id}>{o.reference}{o.supplier && ` · ${o.supplier}`}</option>)}
+            </select>
             {flt.status === "archived" ? (
               <button className="btn btn-ghost btn-sm" onClick={() => bulk("inactive")} data-testid="admin-products-bulk-restore"><ArchiveRestore size={13} /> Restaurer (inactif)</button>
             ) : (
@@ -231,7 +256,7 @@ export default function AdminProducts() {
 
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
-          <thead><tr><th></th><th></th><th>Produit</th><th>Catégorie</th><th>Prix</th><th>Stock</th><th>Statut</th><th>Modifié</th><th></th></tr></thead>
+          <thead><tr><th></th><th></th><th>Produit</th><th>Catégorie</th><th>Prix</th><th>Achat</th><th>Stock</th><th>Ventes</th><th>Statut</th><th>Modifié</th><th></th></tr></thead>
           <tbody>
             {items.map((p) => {
               const archived = p.status === "archived";
@@ -247,7 +272,12 @@ export default function AdminProducts() {
                   </td>
                   <td className="meta">{cats.find((c) => c.slug === p.category)?.name}{p.subcategory && <div>› {p.subcategory}</div>}</td>
                   <td className="whitespace-nowrap"><PriceCell p={p} /></td>
+                  <td className="whitespace-nowrap">
+                    <div className="mono">{p.purchase_price == null ? "—" : tnd(p.purchase_price)}</div>
+                    {p.purchase_order_ref && <button className="meta underline" onClick={() => onOpenPurchase(p.purchase_order_id)} title="Ouvrir le bon de commande" data-testid={`admin-product-purchase-${p.id}`}>{p.purchase_order_ref}</button>}
+                  </td>
                   <td className="whitespace-nowrap"><StockCell p={p} /></td>
+                  <td><span className={`status sale-${p.sale_state}`}>{SALE_STATE_LABELS[p.sale_state]}</span>{p.sold_qty > 0 && <div className="meta mt-1">{p.sold_qty} vendu(s)</div>}</td>
                   <td><span className={`status prod-${p.status}`}>{PRODUCT_STATUS_LABELS[p.status]}</span></td>
                   <td className="meta whitespace-nowrap" title={`Créé le ${fmtDateTime(p.created_at)}\nModifié le ${fmtDateTime(p.updated_at)}`}>{fmtDate(p.updated_at || p.created_at)}</td>
                   <td className="whitespace-nowrap text-right">
@@ -266,15 +296,15 @@ export default function AdminProducts() {
                 </tr>
               );
             })}
-            {data && !items.length && <tr><td colSpan={9} className="meta text-center" style={{ padding: 24 }}>Aucun produit ne correspond aux filtres</td></tr>}
-            {!data && <tr><td colSpan={9} className="meta text-center" style={{ padding: 24 }}>Chargement…</td></tr>}
+            {data && !items.length && <tr><td colSpan={11} className="meta text-center" style={{ padding: 24 }}>Aucun produit ne correspond aux filtres</td></tr>}
+            {!data && <tr><td colSpan={11} className="meta text-center" style={{ padding: 24 }}>Chargement…</td></tr>}
           </tbody>
         </table>
       </div>
       <Pager data={data} page={page} setPage={setPage} pageSize={pageSize} setPageSize={setPageSize} />
 
-      {editing && <ProductForm product={editing} cats={cats} subcategories={data?.subcategories} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
-      {importing && <ImportProducts cats={cats} onClose={() => setImporting(false)} onSaved={() => { setImporting(false); load(); }} />}
+      {editing && <ProductForm product={editing} cats={cats} purchaseOrders={orders} subcategories={data?.subcategories} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {importing && <ImportProducts cats={cats} purchaseOrders={orders} onClose={() => setImporting(false)} onSaved={() => { setImporting(false); load(); }} />}
     </div>
   );
 }

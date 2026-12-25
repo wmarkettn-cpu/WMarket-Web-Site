@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { X, Phone, MessageCircle, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2 } from "lucide-react";
 import { useAuthedApi, tnd, pts, imgUrl, STATUS_LABELS, addressLine, apiError } from "@/lib/api";
-import { FLOW, NEXT_STEP, NEXT_LABEL, itemRef, waLink, fmtDate, printSlips } from "@/pages/admin/orderUtils";
+import { FLOW, NEXT_STEP, NEXT_LABEL, itemRef, waLink, fmtDate, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
 import ShipmentPanel from "@/pages/admin/ShipmentPanel";
 
 const NO_DELIVERY = { carrier: "", tracking_number: "", tracking_url: "", expected_date: "", note: "" };
@@ -119,7 +119,7 @@ function DeleteOrder({ order: o, onClose, onDeleted }) {
 
 const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast.success(`${what} copié`), () => toast.error("Copie impossible"));
 
-export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdated, changeStatus, canDelete = false, onDeleted }) {
+export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdated, changeStatus, canDelete = false, onDeleted, onChat }) {
   const [deleting, setDeleting] = useState(false);
   const api = useAuthedApi();
   const [notifyClient, setNotifyClient] = useState(notifyDefault);
@@ -159,8 +159,10 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
     try {
       const u = await api("post", `/admin/orders/${o.id}/notify`);
       onUpdated(u);
-      const last = (u.notifications || []).at(-1);
-      last?.ok ? toast.success(`E-mail envoyé à ${o.email}`) : toast.error(`Échec : ${last?.error || "inconnu"}`);
+      const fresh = (u.notifications || []).slice((o.notifications || []).length);
+      notifFailures(fresh).forEach((m) => toast.error(m));
+      const via = notifSentVia(fresh);
+      if (via) toast.success(`Client prévenu par ${via}`);
     } catch (e) { toast.error(e?.response?.data?.detail || "Envoi impossible"); }
     finally { setBusy(false); }
   };
@@ -214,7 +216,7 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
           </div>
           <label className="check mt-3">
             <input type="checkbox" checked={notifyClient} onChange={(e) => setNotifyClient(e.target.checked)} />
-            Envoyer un e-mail au client lors du changement de statut {o.email ? <span className="meta">({o.email})</span> : <span className="meta">(pas d'e-mail)</span>}
+            Prévenir le client lors du changement de statut <span className="meta">(WhatsApp {c.phone}{o.email ? ` · ${o.email}` : ""})</span>
           </label>
 
           {/* Customer */}
@@ -227,6 +229,7 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
             {c.note && <div className="od-note mt-2"><b>Note du client :</b> {c.note}</div>}
             <div className="flex gap-2 flex-wrap mt-3">
               <a className="btn btn-ghost btn-sm" href={`tel:${c.phone}`}><Phone size={13} /> Appeler</a>
+              {onChat && <button className="btn btn-ghost btn-sm" onClick={() => onChat(c.phone)} data-testid="admin-order-chat"><MessageCircle size={13} /> Conversation</button>}
               <a className="btn btn-sm btn-wa" href={waLink(o)} target="_blank" rel="noreferrer" data-testid="admin-order-whatsapp"><MessageCircle size={13} /> WhatsApp</a>
               {o.email && <a className="btn btn-ghost btn-sm" href={`mailto:${o.email}?subject=${encodeURIComponent(`Votre commande WMARKET ${o.number}`)}`}><Mail size={13} /> E-mail</a>}
               <button className="btn btn-ghost btn-sm" onClick={() => copy(`${c.full_name}\n${c.phone}\n${addressLine(c)}`, "Adresse")}><Copy size={13} /> Adresse</button>
@@ -316,7 +319,7 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
           {/* Notifications */}
           <h4 className="od-title flex justify-between items-center">
             <span>Notifications</span>
-            {o.email && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={resend} title="Renvoyer au client l'e-mail du statut actuel"><Send size={12} /> Renvoyer l'e-mail</button>}
+            <button className="btn btn-ghost btn-sm" disabled={busy} onClick={resend} title="Renvoyer au client le statut actuel par e-mail et WhatsApp" data-testid="admin-order-resend"><Send size={12} /> Renvoyer au client</button>
           </h4>
           {(o.notifications || []).length === 0 ? (
             <div className="meta">Aucune notification envoyée.</div>

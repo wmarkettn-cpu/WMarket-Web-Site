@@ -1,5 +1,6 @@
 import asyncio
 import hmac
+import json
 import os
 import logging
 import random
@@ -8,7 +9,7 @@ import uuid
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 import gridfs
 import requests
@@ -33,7 +34,7 @@ try:
     from backend.storage import get_object, APP_NAME
     from backend import product_import, notify, loyalty, reviews, notifications
     from backend import first_delivery as fd
-    from backend import users_admin, rate_limit
+    from backend import users_admin, rate_limit, purchases, whatsapp, wa_inbox
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
     from storage import get_object, APP_NAME
@@ -45,6 +46,9 @@ except ModuleNotFoundError:
     import first_delivery as fd
     import users_admin
     import rate_limit
+    import purchases
+    import whatsapp
+    import wa_inbox
 
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=10000, connectTimeoutMS=10000, appname="wmarket-api")
@@ -69,6 +73,13 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
         IndexModel([("sku", ASCENDING)], name="sku", unique=True,
                    partialFilterExpression={"sku": {"$type": "string"}}),
+        IndexModel([("purchase_order_id", ASCENDING)], name="purchase_order"),
+    ],
+    # Supplier purchase orders: the number is the unique part of the reference
+    "purchase_orders": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("number", ASCENDING)], name="number", unique=True),
+        IndexModel([("created_at", DESCENDING)], name="created_desc"),
     ],
     "orders": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
@@ -152,6 +163,18 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("pickup_id", ASCENDING)], name="pickup_id", unique=True),
         IndexModel([("created_at", DESCENDING)], name="created_desc"),
+    ],
+    # WhatsApp conversations (wa_inbox.py)
+    "wa_contacts": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("phone", ASCENDING)], name="phone", unique=True, partialFilterExpression={"phone": {"$type": "string"}}),
+        IndexModel([("user_id", ASCENDING)], name="user_id", unique=True, partialFilterExpression={"user_id": {"$type": "string"}}),
+        IndexModel([("last_at", DESCENDING)], name="last_desc"),
+    ],
+    "wa_messages": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("contact_id", ASCENDING), ("at", DESCENDING)], name="contact_at"),
+        IndexModel([("expires_at", ASCENDING)], name="expires", expireAfterSeconds=0),
     ],
     # Request counters (rate_limit.py): one per key and minute, deleted once the window is over
     "rate_limits": [
@@ -409,6 +432,30 @@ class ProductIn(BaseModel):
     gender: str = Field(default="", pattern="^(|homme|femme|enfant|unisexe)$")
     status: str = Field(default="active", pattern="^(active|inactive)$")
     loyalty_eligible: bool = True  # earns loyalty points
+    # Purchase (back-office only, never sent to the shop): see purchases.py
+    purchase_price: Optional[float] = Field(default=None, ge=0)  # unit cost (DT)
+    purchase_order_id: Optional[str] = Field(default=None, max_length=64)
+    purchase_qty: Optional[int] = Field(default=None, ge=0, le=1000000)  # units bought; empty = stock + sold
+
+
+class PurchaseOrderIn(BaseModel):
+    supplier: str = Field(default="", max_length=120)
+    supplier_phone: str = Field(default="", max_length=40)
+    status: str = Field(default="brouillon", pattern="^(brouillon|commande|recu|cloture)$")
+    note: str = Field(default="", max_length=2000)
+
+
+class PurchaseOrderCreateIn(PurchaseOrderIn):
+    product_ids: List[str] = Field(default=[], max_length=1000)
+
+
+class ProductIdsIn(BaseModel):
+    ids: List[str] = Field(min_length=1, max_length=1000)
+
+
+class PurchaseLineIn(BaseModel):
+    purchase_price: Optional[float] = Field(default=None, ge=0)
+    purchase_qty: int = Field(ge=0, le=1000000)
 
 
 class ProductStatusIn(BaseModel):
@@ -470,7 +517,7 @@ class AdminOrderIn(BaseModel):
     customer: CustomerIn
     email: str = Field(default="", max_length=200, pattern=r"^(|[^@\s]+@[^@\s]+\.[^@\s]+)$")  # optional
     confirm: bool = False  # created directly as « confirmée » (stock taken now)
-    notify: bool = True  # e-mail the client (when an e-mail is given)
+    notify: bool = True  # tell the client (e-mail and WhatsApp, whichever is available)
     admin_note: str = Field(default="", max_length=2000)
 
 
@@ -543,6 +590,13 @@ async def run_notifications(fn, *args) -> list:
         logger.error("notifications failed: %s", exc)
         return [{"channel": "system", "to": "", "ok": False, "error": str(exc)[:200] or "timeout", "at": now_iso()}]
     res = res if isinstance(res, list) else [res]
+    for r in res:  # order updates also show in the client's WhatsApp conversation
+        log = r.pop("log", None)
+        if log and fn is not notify.send_test:
+            try:
+                await wa_inbox.record_sent(db, {"phone": r["to"]}, r["message_id"], log["text"], "système", log["name"])
+            except Exception as exc:
+                logger.error("WhatsApp message %s not stored: %s", r["message_id"], exc)
     return [{**r, "at": now_iso()} for r in res]
 
 
@@ -561,7 +615,8 @@ def delivery_for(subtotal: float) -> float:
 PRODUCT_DEFAULTS = {"sku": "", "name_ar": "", "brand": "", "subcategory": "", "promo_price": None, "promo_start": None,
                     "promo_end": None, "images": [], "description": "", "description_ar": "", "stock": 0,
                     "low_stock_threshold": DEFAULT_LOW_STOCK, "options": [], "featured": False, "condition": "neuf",
-                    "gender": "", "status": "active", "loyalty_eligible": True}
+                    "gender": "", "status": "active", "loyalty_eligible": True, "purchase_price": None,
+                    "purchase_order_id": None, "purchase_qty": None}
 
 
 def today_tn() -> str:
@@ -643,7 +698,15 @@ def product_fields(body: ProductIn) -> dict:
             raise HTTPException(status_code=400, detail="Le prix promotionnel doit être inférieur au prix normal")
         if d["promo_start"] and d["promo_end"] and d["promo_end"] < d["promo_start"]:
             raise HTTPException(status_code=400, detail="La fin de la promotion doit être après son début")
+    d["purchase_order_id"] = d["purchase_order_id"] or None
+    if not d["purchase_order_id"]:
+        d["purchase_qty"] = None  # a quantity bought only means something inside a purchase order
     return d
+
+
+async def check_purchase_order(order_id: Optional[str]) -> None:
+    if order_id and not await db.purchase_orders.find_one({"id": order_id}, {"_id": 1}):
+        raise HTTPException(status_code=400, detail="Bon de commande introuvable")
 
 
 async def check_sku(sku: str, exclude_id: Optional[str] = None) -> None:
@@ -720,6 +783,47 @@ async def update_settings(body: SettingsIn, admin: dict = Depends(require_permis
         await db.settings.update_one({"_id": "site"}, {"$set": {**changes, "updated_at": now_iso()}}, upsert=True)
         await users_admin.log(db, admin, "settings.update", details={"fields": sorted(changes), "theme": changes.get("theme")})
     return await load_settings()
+
+
+class NotificationTestIn(BaseModel):
+    channel: Literal["email", "whatsapp_admin", "whatsapp_client"]
+
+
+@api_router.get("/admin/notifications/settings")
+async def notification_settings(_: dict = Depends(require_permission("settings.manage"))):
+    seen = await db.settings.find_one({"_id": "whatsapp"}) or {}
+    return {**await run_in_threadpool(notify.settings_view), "webhook_last_at": seen.get("webhook_last_at")}
+
+
+@api_router.post("/admin/notifications/webhook")
+async def connect_whatsapp_webhook(admin: dict = Depends(require_permission("settings.manage"))):
+    """Asks Meta to send the clients' WhatsApp messages to the published site."""
+    error = await run_in_threadpool(whatsapp.connect_webhook, notify.webhook_url())
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    await users_admin.log(db, admin, "settings.update", details={"fields": ["notifications.webhook"]})
+    return {"ok": True}
+
+
+@api_router.post("/admin/notifications/test")
+async def test_notifications(body: NotificationTestIn, admin: dict = Depends(require_permission("settings.manage"))):
+    """Sends a sample to the shop's own configured addresses and numbers."""
+    sent = await run_notifications(notify.send_test, body.channel)
+    if not sent:
+        raise HTTPException(status_code=400, detail="Aucun destinataire : renseigne "
+                            + ("ORDER_ALERT_EMAILS" if body.channel == "email" else "WHATSAPP_ALERT_PHONES"))
+    await users_admin.log(db, admin, "settings.update", details={"fields": ["notifications.test"], "channel": body.channel})
+    return {"results": sent}
+
+
+@api_router.post("/admin/notifications/templates")
+async def submit_whatsapp_templates(admin: dict = Depends(require_permission("settings.manage"))):
+    """Submits to Meta the WhatsApp message templates it does not have yet."""
+    results, error = await run_in_threadpool(whatsapp.submit_templates)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    await users_admin.log(db, admin, "settings.update", details={"fields": ["notifications.templates"], "sent": len(results)})
+    return {"results": results}
 
 
 @api_router.get("/products")
@@ -1142,6 +1246,7 @@ def _promo_cond(today: str) -> dict:
 @api_router.get("/admin/products")
 async def admin_products(q: Optional[str] = None, category: Optional[str] = None, subcategory: Optional[str] = None,
                          status: str = "", stock: str = "", promo: str = "", featured: Optional[bool] = None,
+                         purchase_order: str = Query("", max_length=64),
                          sort: str = "new", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
                          _: dict = Depends(admin_only)):
     """Back-office product table: search, filters, sort and pagination done by the database."""
@@ -1167,6 +1272,10 @@ async def admin_products(q: Optional[str] = None, category: Optional[str] = None
         conds.append({"$nor": [_promo_cond(today)]})
     if featured is not None:
         conds.append({"featured": featured})
+    if purchase_order == purchases.NO_ORDER:
+        conds.append({"purchase_order_id": None})
+    elif purchase_order:
+        conds.append({"purchase_order_id": purchase_order})
     query = {"$and": conds}
     total = await db.products.count_documents(query)
     docs = await db.products.aggregate([
@@ -1181,7 +1290,14 @@ async def admin_products(q: Optional[str] = None, category: Optional[str] = None
         {"$project": {"n": {"$size": "$orders"}}}])}
     subs = {d["_id"]: sorted((s for s in d["subs"] if s), key=str.lower) async for d in db.products.aggregate([
         {"$match": NOT_ARCHIVED}, {"$group": {"_id": "$category", "subs": {"$addToSet": "$subcategory"}}}])}
-    return {"items": [{**admin_view(p, today), "order_count": used.get(p["id"], 0)} for p in docs],
+    sales = await purchases.sales_by_product(db, ids)
+    refs = {o["id"]: o["reference"] for o in await purchases.references(db, (p.get("purchase_order_id") for p in docs))}
+
+    def row(p: dict) -> dict:
+        line = purchases.product_line(p, sales.get(p["id"], []))
+        return {**admin_view(p, today), "order_count": used.get(p["id"], 0), "sold_qty": line["sold_qty"],
+                "sale_state": line["sale_state"], "purchase_order_ref": refs.get(p.get("purchase_order_id"))}
+    return {"items": [row(p) for p in docs],
             "total": total, "page": page, "page_size": page_size, "pages": max(1, -(-total // page_size)),
             "counts": await product_counts(), "subcategories": subs}
 
@@ -1209,6 +1325,9 @@ async def create_product(body: ProductIn, admin: dict = Depends(admin_only)):
     fields = product_fields(body)
     if fields["sku"]:
         await check_sku(fields["sku"])
+    await check_purchase_order(fields["purchase_order_id"])
+    if fields["purchase_order_id"] and fields["purchase_qty"] is None:
+        fields["purchase_qty"] = fields["stock"]
     doc = new_product_doc(fields)
     await db.products.insert_one(dict(doc))
     await users_admin.log(db, admin, "product.create", details=product_details(doc))
@@ -1236,13 +1355,18 @@ async def _check_import_skus(rows: list) -> None:
 
 @api_router.post("/admin/products/import", dependencies=SENSITIVE)
 async def import_products(file: UploadFile = File(...), dry_run: bool = True, sheet: Optional[str] = None,
-                          default_category: Optional[str] = None, admin: dict = Depends(admin_only)):
-    """Excel/CSV product list. dry_run=true only returns the preview; false creates the valid rows."""
+                          default_category: Optional[str] = None,
+                          purchase_order: str = Query("new", max_length=64), supplier: str = Query("", max_length=120),
+                          admin: dict = Depends(admin_only)):
+    """Excel/CSV product list. dry_run=true only returns the preview; false creates the valid rows.
+    `purchase_order`: « new » (default) files them in a new purchase order, « none » in none, else in that one."""
     data = await file.read(10 * 1024 * 1024 + 1)
     if len(data) > 10 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Fichier trop lourd (max 10 Mo)")
     if default_category and default_category not in CATEGORY_SLUGS:
         raise HTTPException(status_code=400, detail="Catégorie invalide")
+    if purchase_order not in ("new", purchases.NO_ORDER):
+        await check_purchase_order(purchase_order)
     try:
         sheets = await run_in_threadpool(product_import.read_file, file.filename, data)
         sheets = [(n, rows) for n, rows in sheets if any(any(c for c in r) for r in rows)]
@@ -1258,15 +1382,32 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
     except Exception as e:
         logger.error(f"Product import failed to read {file.filename}: {e}")
         raise HTTPException(status_code=400, detail="Impossible de lire ce fichier")
-    created = 0
+    created, po = 0, None
     if not dry_run:
         docs = [new_product_doc(product_fields(ProductIn(**r["product"]))) for r in rows if not r["errors"]]
         if docs:
-            await db.products.insert_many(docs)
-            await users_admin.log(db, admin, "product.import", details={"label": f"{len(docs)} produit(s) · {file.filename or ''}"[:200],
-                                                                       "count": len(docs)})
+            if purchase_order != purchases.NO_ORDER:
+                po_id = purchase_order
+                if purchase_order == "new":
+                    po_id = (await new_purchase_order(admin, supplier=supplier, status="recu", source="import",
+                                                      note=f"Import {file.filename or ''}".strip()[:200]))["id"]
+                for d in docs:
+                    d.update(purchase_order_id=po_id, purchase_qty=d["stock"])
+            try:
+                await db.products.insert_many(docs)
+            except Exception:
+                # No empty purchase order left behind; kept if some of the products did get in
+                if purchase_order == "new" and not await db.products.find_one({"purchase_order_id": po_id}, {"_id": 1}):
+                    await db.purchase_orders.delete_one({"id": po_id})
+                raise
+            if purchase_order != purchases.NO_ORDER:
+                po = (await purchases.references(db, [po_id]))[0]
+            await users_admin.log(db, admin, "product.import", details={
+                "label": " · ".join(filter(None, [f"{len(docs)} produit(s)", file.filename, po and po["reference"]]))[:200],
+                "count": len(docs)})
         created = len(docs)
-    return {"sheets": [name for name, _rows in sheets], "sheet": chosen[0], "columns": columns, "rows": rows, "created": created}
+    return {"sheets": [name for name, _rows in sheets], "sheet": chosen[0], "columns": columns, "rows": rows, "created": created,
+            "purchase_order": po}
 
 
 @api_router.put("/admin/products/{product_id}")
@@ -1274,6 +1415,13 @@ async def update_product(product_id: str, body: ProductIn, admin: dict = Depends
     fields = product_fields(body)
     fields["sku"] = fields["sku"] or product_ref(product_id)
     await check_sku(fields["sku"], exclude_id=product_id)
+    if "purchase_order_id" not in body.model_fields_set:  # a caller that ignores purchases must not erase them
+        fields = {k: v for k, v in fields.items() if k not in ("purchase_price", "purchase_order_id", "purchase_qty")}
+    elif fields["purchase_order_id"]:
+        await check_purchase_order(fields["purchase_order_id"])
+        if fields["purchase_qty"] is None:
+            sales = (await purchases.sales_by_product(db, [product_id])).get(product_id, [])
+            fields["purchase_qty"] = fields["stock"] + sum(s["sold"] for s in sales)
     p = await db.products.find_one_and_update(
         {"id": product_id, **NOT_ARCHIVED}, {"$set": {**fields, "updated_at": now_iso()}, "$unset": {"old_price": ""}},
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
@@ -1344,6 +1492,110 @@ async def delete_product(product_id: str, admin: dict = Depends(admin_only)):
     await db.products.delete_one({"id": product_id})
     await users_admin.log(db, admin, "product.delete", details=product_details(p))
     return {"ok": True, "deleted": True}
+
+
+# ---------- Supplier purchase orders (bons de commande): rules in purchases.py ----------
+async def new_purchase_order(admin: dict, supplier: str = "", supplier_phone: str = "", status: str = "brouillon",
+                             note: str = "", source: str = "admin") -> dict:
+    day, now = today_tn(), now_iso()
+    doc = {"id": str(uuid.uuid4()), "number": await purchases.next_number(db, day), "date": day,
+           "supplier": purchases.clean_supplier(supplier), "supplier_phone": supplier_phone.strip(), "status": status,
+           "note": note.strip(), "source": source, "created_by": _by(admin), "created_at": now, "updated_at": now}
+    await db.purchase_orders.insert_one(dict(doc))
+    return doc
+
+
+async def purchase_order_or_404(order_id: str) -> dict:
+    po = await purchases.detail(db, order_id)
+    if not po:
+        raise HTTPException(status_code=404, detail="Bon de commande introuvable")
+    return po
+
+
+async def log_purchase(admin: dict, action: str, po: dict, **extra) -> None:
+    label = " · ".join(filter(None, [po["reference"], po.get("supplier")]))
+    await users_admin.log(db, admin, action, details={"purchase_order_id": po["id"], "label": label, **extra})
+
+
+@api_router.get("/admin/purchase-orders")
+async def list_purchase_orders(_: dict = Depends(admin_only)):
+    return await purchases.overview(db)
+
+
+@api_router.get("/admin/purchase-orders/choices")
+async def purchase_order_choices(_: dict = Depends(admin_only)):
+    """Reference and supplier only: the lists of the product form, of the import and of the bulk action."""
+    return await purchases.references(db)
+
+
+@api_router.get("/admin/purchase-orders/{order_id}")
+async def get_purchase_order(order_id: str, _: dict = Depends(admin_only)):
+    """Products of a purchase order with their sales (« none »: the products that are in no purchase order)."""
+    return await purchase_order_or_404(order_id)
+
+
+@api_router.post("/admin/purchase-orders", status_code=201)
+async def create_purchase_order(body: PurchaseOrderCreateIn, admin: dict = Depends(admin_only)):
+    doc = await new_purchase_order(admin, **body.model_dump(exclude={"product_ids"}))
+    if body.product_ids:
+        await purchases.assign(db, doc["id"], body.product_ids, now_iso())
+    po = await purchase_order_or_404(doc["id"])
+    await log_purchase(admin, "purchase.create", po)
+    return po
+
+
+@api_router.put("/admin/purchase-orders/{order_id}")
+async def update_purchase_order(order_id: str, body: PurchaseOrderIn, admin: dict = Depends(admin_only)):
+    fields = {**body.model_dump(), "supplier": purchases.clean_supplier(body.supplier),
+              "supplier_phone": body.supplier_phone.strip(), "note": body.note.strip(), "updated_at": now_iso()}
+    res = await db.purchase_orders.update_one({"id": order_id}, {"$set": fields})
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Bon de commande introuvable")
+    po = await purchase_order_or_404(order_id)
+    await log_purchase(admin, "purchase.update", po, status=po["status"])
+    return po
+
+
+@api_router.delete("/admin/purchase-orders/{order_id}", dependencies=SENSITIVE)
+async def delete_purchase_order(order_id: str, admin: dict = Depends(admin_only)):
+    """Deletes the purchase order only: its products stay in the catalogue, in no purchase order."""
+    po = next(iter(await purchases.references(db, [order_id])), None)
+    if not po:
+        raise HTTPException(status_code=404, detail="Bon de commande introuvable")
+    await db.purchase_orders.delete_one({"id": order_id})
+    n = await purchases.detach(db, order_id, now_iso())
+    await log_purchase(admin, "purchase.delete", po, products=n)
+    return {"ok": True, "products": n}
+
+
+@api_router.post("/admin/purchase-orders/{order_id}/products")
+async def assign_products(order_id: str, body: ProductIdsIn, admin: dict = Depends(admin_only)):
+    await check_purchase_order(order_id)
+    n = await purchases.assign(db, order_id, body.ids, now_iso())
+    po = await purchase_order_or_404(order_id)
+    await log_purchase(admin, "purchase.products", po, added=n)
+    return {**po, "assigned": n}
+
+
+@api_router.post("/admin/purchase-orders/{order_id}/products/remove")
+async def detach_products(order_id: str, body: ProductIdsIn, admin: dict = Depends(admin_only)):
+    await check_purchase_order(order_id)
+    n = await purchases.detach(db, order_id, now_iso(), body.ids)
+    po = await purchase_order_or_404(order_id)
+    await log_purchase(admin, "purchase.products", po, removed=n)
+    return po
+
+
+@api_router.patch("/admin/purchase-orders/{order_id}/products/{product_id}")
+async def update_purchase_line(order_id: str, product_id: str, body: PurchaseLineIn, admin: dict = Depends(admin_only)):
+    """Purchase price and quantity of a product, typed directly in the purchase order."""
+    res = await db.products.update_one({"id": product_id, "purchase_order_id": order_id},
+                                       {"$set": {**body.model_dump(), "updated_at": now_iso()}})
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Produit introuvable dans ce bon de commande")
+    po = await purchase_order_or_404(order_id)
+    await log_purchase(admin, "purchase.products", po, product_id=product_id, **body.model_dump())
+    return po
 
 
 @api_router.post("/admin/upload", dependencies=SENSITIVE)
@@ -1464,8 +1716,8 @@ async def set_order_status(order_id: str, body: StatusIn, admin: dict = Depends(
                           {"order_id": order_id, "number": o.get("number"), "from": current["status"], "to": body.status})
     if body.status == "livree":
         await ask_for_review(o)
-    if body.notify and o.get("email") and notify.email_enabled():
-        sent = await run_notifications(notify.notify_client_status, o, body.status)
+    if body.notify and notify.client_channels(o):
+        sent = await run_notifications(notify.notify_client, o, body.status)
         o = await db.orders.find_one_and_update({"id": order_id}, {"$push": {"notifications": {"$each": sent}}},
                                                 projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     return with_refs(o)
@@ -1501,8 +1753,8 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(admin_onl
     await users_admin.log(db, admin, "order.create", order_client(order),
                           {"order_id": order["id"], "number": order["number"], "status": order["status"],
                            "total": order["total"], "customer": customer["full_name"]})
-    if body.notify and order["email"] and notify.email_enabled():
-        sent = await run_notifications(notify.notify_client_status, order, order["status"])
+    if body.notify and notify.client_channels(order):
+        sent = await run_notifications(notify.notify_client, order, order["status"])
         await db.orders.update_one({"id": order["id"]}, {"$push": {"notifications": {"$each": sent}}})
         order["notifications"] = sent
     return with_refs(order)
@@ -1571,11 +1823,10 @@ async def resend_order_notification(order_id: str, _: dict = Depends(admin_only)
     o = await db.orders.find_one({"id": order_id}, {"_id": 0})
     if not o:
         raise HTTPException(status_code=404, detail="Commande introuvable")
-    if not notify.email_enabled():
-        raise HTTPException(status_code=400, detail="E-mail non configuré (SMTP_HOST, SMTP_USER, SMTP_PASSWORD)")
-    if not o.get("email"):
-        raise HTTPException(status_code=400, detail="Le client n'a pas d'adresse e-mail")
-    sent = await run_notifications(notify.notify_client_status, o, o["status"])
+    if not notify.client_channels(o):
+        raise HTTPException(status_code=400, detail="Aucun canal disponible pour ce client : configure WhatsApp ou l'e-mail "
+                                                    "(Paramètres du site > Notifications)")
+    sent = await run_notifications(notify.notify_client, o, o["status"])
     o = await db.orders.find_one_and_update({"id": order_id}, {"$push": {"notifications": {"$each": sent}}},
                                             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     return with_refs(o)
@@ -2221,6 +2472,123 @@ async def cron_first_delivery(authorization: str = Header(default="")):
     if not secret or not hmac.compare_digest(authorization, f"Bearer {secret}"):
         raise HTTPException(status_code=401, detail="Non autorisé")
     return await fd.run_scheduled(db)
+
+
+# ---------- WhatsApp conversations ----------
+WA = "/admin/whatsapp"
+
+
+@api_router.get("/whatsapp/webhook")
+async def verify_whatsapp_webhook(request: Request):
+    """Meta checks the address once: it expects its challenge back."""
+    q, token = request.query_params, whatsapp.verify_token()
+    if not token or q.get("hub.mode") != "subscribe" or not hmac.compare_digest(q.get("hub.verify_token", "").encode(), token.encode()):
+        raise HTTPException(status_code=403, detail="Non autorisé")
+    return Response(q.get("hub.challenge", ""), media_type="text/plain")
+
+
+@api_router.post("/whatsapp/webhook")
+async def receive_whatsapp(request: Request):
+    """Incoming messages and delivery statuses, signed by Meta. An error here makes Meta send them again later."""
+    body = await request.body()
+    if not whatsapp.signature_ok(body, request.headers.get("x-hub-signature-256", "")):
+        raise HTTPException(status_code=403, detail="Non autorisé")
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="JSON invalide")
+    alerts = await wa_inbox.handle(db, payload if isinstance(payload, dict) else {})
+    await db.settings.update_one({"_id": "whatsapp"}, {"$set": {"webhook_last_at": now_iso()}}, upsert=True)
+    for contact in alerts[:5]:
+        await run_notifications(notify.notify_new_message, contact)
+    return {"ok": True}
+
+
+class WhatsappTextIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4096)
+
+
+class WhatsappQuestionIn(BaseModel):
+    order_id: str
+
+
+async def wa_contact(contact_id: str) -> dict:
+    contact = await wa_inbox.conversation(db, contact_id)
+    if not contact:
+        raise HTTPException(status_code=404, detail="Conversation introuvable")
+    return contact
+
+
+@api_router.get(f"{WA}/unread")
+async def whatsapp_unread(_: dict = Depends(admin_only)):
+    """Conversations with a message nobody has opened yet (badge of the Messages tab)."""
+    return {"unread": await db.wa_contacts.count_documents({"unread": {"$gt": 0}}), "enabled": whatsapp.enabled()}
+
+
+@api_router.get(f"{WA}/conversations")
+async def whatsapp_conversations(q: str = Query(default="", max_length=80), _: dict = Depends(admin_only)):
+    return {"items": await wa_inbox.conversations(db, q), "enabled": whatsapp.enabled()}
+
+
+@api_router.get(f"{WA}/conversations/{{contact_id}}")
+async def whatsapp_conversation(contact_id: str, _: dict = Depends(admin_only)):
+    contact = await wa_contact(contact_id)
+    return {"contact": contact, "messages": await wa_inbox.thread(db, contact["id"]), "open_until": wa_inbox.open_until(contact),
+            "orders": await wa_inbox.client_orders(db, contact.get("phone", ""))}
+
+
+@api_router.post(f"{WA}/conversations/{{contact_id}}/read")
+async def read_whatsapp_conversation(contact_id: str, _: dict = Depends(admin_only)):
+    contact = await wa_contact(contact_id)
+    await db.wa_contacts.update_one({"id": contact["id"]}, {"$set": {"unread": 0}})
+    last = await db.wa_messages.find_one({"contact_id": contact["id"], "direction": "in"}, sort=[("at", DESCENDING)])
+    if last:
+        await run_in_threadpool(whatsapp.mark_read, last["id"])
+    return {"ok": True}
+
+
+@api_router.post(f"{WA}/conversations/{{contact_id}}/messages", status_code=201)
+async def send_whatsapp_message(contact_id: str, body: WhatsappTextIn, admin: dict = Depends(admin_only)):
+    contact, text = await wa_contact(contact_id), body.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Message vide")
+    if not wa_inbox.open_until(contact):
+        raise HTTPException(status_code=409, detail=whatsapp.ERRORS[131047])
+    message_id, error = await run_in_threadpool(whatsapp.send_text, contact, text)
+    if error:
+        raise HTTPException(status_code=502, detail=error)
+    return await wa_inbox.record_sent(db, contact, message_id, text, _by(admin))
+
+
+@api_router.post(f"{WA}/conversations/{{contact_id}}/question", status_code=201)
+async def ask_whatsapp_question(contact_id: str, body: WhatsappQuestionIn, admin: dict = Depends(admin_only)):
+    """After 24 hours: the approved template that invites the client to answer about one of their orders."""
+    contact = await wa_contact(contact_id)
+    order = next((o for o in await wa_inbox.client_orders(db, contact.get("phone", "")) if o["id"] == body.order_id), None)
+    if not order:
+        raise HTTPException(status_code=404, detail="Commande introuvable pour ce client")
+    r = await run_in_threadpool(notify.send_client_template, contact["phone"], whatsapp.QUESTION_TEMPLATE, [order["client"], order["number"]])
+    if not r["ok"]:
+        raise HTTPException(status_code=502, detail=r["error"])
+    if not r.get("log"):
+        raise HTTPException(status_code=502, detail="Réponse inattendue de WhatsApp")
+    return await wa_inbox.record_sent(db, contact, r["message_id"], r["log"]["text"], _by(admin), order["client"])
+
+
+@api_router.get(f"{WA}/media")
+async def whatsapp_media(id: str = Query(max_length=300), _: dict = Depends(admin_only)):
+    """A photo, voice message or document received from a client, read from Meta."""
+    m = await db.wa_messages.find_one({"id": id, "direction": "in"}, {"_id": 0, "media": 1})
+    if not (m or {}).get("media"):
+        raise HTTPException(status_code=404, detail="Fichier introuvable")
+    data, error = await run_in_threadpool(whatsapp.fetch_media, m["media"]["id"])
+    if error:
+        raise HTTPException(status_code=404, detail=error)
+    mime = m["media"]["mime"]
+    # The type comes from the sender: anything a browser could run is served as a plain download
+    safe = mime in ("image/jpeg", "image/png", "image/webp", "application/pdf") or re.fullmatch(r"(audio|video)/[a-z0-9.+-]+", mime)
+    return Response(data, media_type=mime if safe else "application/octet-stream",
+                    headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment", "Cache-Control": "private, max-age=3600"})
 
 
 api_v1 = APIRouter(prefix="/api/v1")

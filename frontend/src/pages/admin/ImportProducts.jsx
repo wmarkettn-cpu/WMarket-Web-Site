@@ -4,16 +4,18 @@ import { X, FileSpreadsheet } from "lucide-react";
 import { useAuthedApi, imgUrl, tnd } from "@/lib/api";
 
 const COLUMN_LABELS = {
-  sku: "Référence", name: "Nom", name_ar: "Nom (arabe)", brand: "Marque", subcategory: "Sous-catégorie", category: "Catégorie", price: "Prix", old_price: "Prix normal (promo)", stock: "Stock", low_stock_threshold: "Seuil d'alerte",
+  sku: "Référence", name: "Nom", name_ar: "Nom (arabe)", brand: "Marque", subcategory: "Sous-catégorie", category: "Catégorie", price: "Prix", purchase_price: "Prix d'achat", old_price: "Prix normal (promo)", stock: "Stock", low_stock_threshold: "Seuil d'alerte",
   description: "Description", description_ar: "Description (arabe)", images: "Images", options: "Options", featured: "En avant", condition: "État", gender: "Genre",
   promo_price: "Prix promo", promo_start: "Début promo", promo_end: "Fin promo", status: "Statut", loyalty_eligible: "Fidélité",
 };
 
-export default function ImportProducts({ cats, onClose, onSaved }) {
+export default function ImportProducts({ cats, purchaseOrders = [], onClose, onSaved }) {
   const api = useAuthedApi();
   const [file, setFile] = useState(null);
   const [sheet, setSheet] = useState("");
   const [defaultCat, setDefaultCat] = useState("");
+  const [target, setTarget] = useState("new"); // purchase order: "new", "none" or an existing one
+  const [supplier, setSupplier] = useState("");
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
 
@@ -27,6 +29,8 @@ export default function ImportProducts({ cats, onClose, onSaved }) {
     const dc = opts.defaultCat ?? defaultCat;
     if (sh) params.sheet = sh;
     if (dc) params.default_category = dc;
+    params.purchase_order = target;
+    if (target === "new" && supplier.trim()) params.supplier = supplier.trim();
     setBusy(true);
     try {
       return await api("post", "/admin/products/import", fd, { params });
@@ -52,12 +56,13 @@ export default function ImportProducts({ cats, onClose, onSaved }) {
   };
 
   const valid = preview?.rows.filter((r) => !r.errors.length) || [];
+  const purchaseTotal = valid.reduce((s, r) => s + (r.product.purchase_price || 0) * r.product.stock, 0);
   const invalid = (preview?.rows.length || 0) - valid.length;
 
   const confirm = async () => {
     const res = await send(false);
     if (!res) return;
-    toast.success(`${res.created} produit${res.created > 1 ? "s" : ""} importé${res.created > 1 ? "s" : ""}`);
+    toast.success(`${res.created} produit${res.created > 1 ? "s" : ""} importé${res.created > 1 ? "s" : ""}${res.purchase_order ? ` · bon ${res.purchase_order.reference}` : ""}`);
     onSaved();
   };
 
@@ -71,7 +76,7 @@ export default function ImportProducts({ cats, onClose, onSaved }) {
         <div style={{ padding: 22 }}>
           <p className="meta mb-4">
             Fichier .xlsx ou .csv. La première ligne contient les titres des colonnes : <b>Nom</b> et <b>Prix</b> obligatoires, <b>Catégorie</b> sauf si une catégorie par défaut est choisie ;
-            les autres sont facultatives : Référence, Nom (arabe), Marque, Sous-catégorie, Genre, Prix promo, Début promo, Fin promo (JJ/MM/AAAA), Stock, Seuil d'alerte,
+            les autres sont facultatives : Référence, Nom (arabe), Marque, Sous-catégorie, Genre, Prix d'achat, Prix promo, Début promo, Fin promo (JJ/MM/AAAA), Stock, Seuil d'alerte,
             Options/Tailles, Description, Description (arabe), Images (liens, séparés par des virgules), État, Statut (actif/inactif), En avant, Fidélité (oui/non).
             L'onglet « Aide » du modèle détaille chaque colonne. Depuis Google Drive : Fichier → Télécharger → Microsoft Excel (.xlsx).{" "}
             <a href="/modele-import-produits.xlsx" download className="y underline" data-testid="import-products-template">Télécharger le modèle Excel</a>
@@ -107,7 +112,7 @@ export default function ImportProducts({ cats, onClose, onSaved }) {
               </div>
               <div className="panel overflow-auto mb-4" style={{ padding: 0, maxHeight: 420 }}>
                 <table className="table">
-                  <thead><tr><th>Ligne</th><th></th><th>Produit</th><th>Catégorie</th><th>Prix</th><th>Stock</th><th>Statut</th></tr></thead>
+                  <thead><tr><th>Ligne</th><th></th><th>Produit</th><th>Catégorie</th><th>Prix</th><th>Achat</th><th>Stock</th><th>Statut</th></tr></thead>
                   <tbody>
                     {preview.rows.map((r) => (
                       <tr key={r.line} style={r.errors.length ? { opacity: 0.6 } : undefined}>
@@ -118,6 +123,7 @@ export default function ImportProducts({ cats, onClose, onSaved }) {
                         <td className="meta">{cats.find((c) => c.slug === r.product.category)?.name || "—"}</td>
                         <td className="mono">{r.product.price ? tnd(r.product.price) : "—"}
                           {r.product.promo_price && <div className="y">{tnd(r.product.promo_price)}</div>}</td>
+                        <td className="mono">{r.product.purchase_price == null ? "—" : tnd(r.product.purchase_price)}</td>
                         <td className="mono">{r.product.stock}</td>
                         <td className="text-xs">
                           {r.errors.map((e) => <div key={e} style={{ color: "#ff6b6b" }}>✕ {e}</div>)}
@@ -129,6 +135,17 @@ export default function ImportProducts({ cats, onClose, onSaved }) {
                   </tbody>
                 </table>
               </div>
+              <div className="grid sm:grid-cols-2 gap-x-4">
+                <div className="field"><label>Bon de commande</label>
+                  <select className="input" value={target} onChange={(e) => setTarget(e.target.value)} data-testid="import-products-purchase">
+                    <option value="new">Nouveau bon (référence automatique)</option>
+                    {purchaseOrders.map((o) => <option key={o.id} value={o.id}>{o.reference}{o.supplier && ` · ${o.supplier}`}</option>)}
+                    <option value="none">Sans bon de commande</option>
+                  </select>
+                </div>
+                {target === "new" && <div className="field"><label>Fournisseur (facultatif)</label><input className="input" maxLength={120} value={supplier} onChange={(e) => setSupplier(e.target.value)} data-testid="import-products-supplier" /></div>}
+              </div>
+              {target !== "none" && <div className="form-hint">Total achat de cet import : {tnd(purchaseTotal)} (prix d'achat × stock). Le stock de chaque ligne devient la quantité achetée.</div>}
               <button className="btn btn-primary w-full" disabled={busy || !valid.length} onClick={confirm} data-testid="import-products-submit">
                 {busy ? "Patiente…" : `Importer ${valid.length} produit${valid.length > 1 ? "s" : ""}`}
               </button>

@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { X, Search, Plus, Minus, Trash2, ShoppingBag } from "lucide-react";
 import { useAuthedApi, tnd, imgUrl, deliveryFor, GOUVERNORATS, apiError } from "@/lib/api";
 import LocalityPicker from "@/components/shop/LocalityPicker";
+import { notifFailures } from "@/pages/admin/orderUtils";
 
 const Field = ({ label, children }) => <div className="field"><label>{label}</label>{children}</div>;
 const BLANK = { full_name: "", phone: "", city: "Tunis", delegation: "", locality: "", postal_code: "", address: "", locality_id: null, note: "" };
@@ -62,8 +63,7 @@ export default function NewOrder({ onClose, onCreated }) {
         items: lines.map((l) => ({ product_id: l.product.id, qty: l.qty, option: l.option })),
         customer, email: email.trim(), confirm, notify: notifyClient, admin_note: adminNote,
       });
-      const failed = (order.notifications || []).find((n) => !n.ok);
-      if (failed) toast.error(`E-mail au client non envoyé : ${failed.error}`);
+      notifFailures(order.notifications).forEach((m) => toast.error(m));
       toast.success(`Commande ${order.number} créée · ${tnd(order.total)}`);
       onCreated(order);
     } catch (err) { toast.error(apiError(err, "Création de la commande impossible")); }
@@ -162,12 +162,10 @@ export default function NewOrder({ onClose, onCreated }) {
             <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} data-testid="admin-new-order-confirm" />
             Créer directement en « Confirmée » <span className="meta">(le stock est réservé tout de suite)</span>
           </label>
-          {email.trim() && (
-            <label className="check">
-              <input type="checkbox" checked={notifyClient} onChange={(e) => setNotifyClient(e.target.checked)} />
-              Envoyer un e-mail de confirmation au client
-            </label>
-          )}
+          <label className="check">
+            <input type="checkbox" checked={notifyClient} onChange={(e) => setNotifyClient(e.target.checked)} data-testid="admin-new-order-notify" />
+            Prévenir le client <span className="meta">(WhatsApp s'il a donné son accord{email.trim() ? ", et e-mail" : ""})</span>
+          </label>
           <div className="flex justify-end gap-2">
             <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>Annuler</button>
             <button className="btn btn-primary btn-sm" disabled={busy || !lines.length} data-testid="admin-new-order-submit">

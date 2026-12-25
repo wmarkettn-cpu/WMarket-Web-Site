@@ -27,6 +27,8 @@ COLUMNS = [
     ("Genre", "gender", 11, "non", "homme, femme, enfant ou unisexe — chaussures et mode seulement (vide = non précisé). H / F / Kids acceptés.",
      ["homme", "femme", "enfant", "unisexe"]),
     ("Prix", "price", 10, "OUI", "Prix normal de vente en DT (ex. 189 ou 149,500).", None),
+    ("Prix d'achat", "purchase_price", 12, "non", "Prix payé au fournisseur pour une pièce, en DT. Jamais affiché aux clients ; sert au total "
+     "du bon de commande et au bénéfice.", None),
     ("Prix promo", "promo_price", 11, "non", "Prix réduit en DT, inférieur au Prix. Vide = pas de promotion.", None),
     ("Début promo", "promo_start", 12, "non", "Premier jour de la promo (JJ/MM/AAAA). Vide = dès l'import.", None),
     ("Fin promo", "promo_end", 12, "non", "Dernier jour de la promo (JJ/MM/AAAA). Vide = sans fin.", None),
@@ -46,21 +48,22 @@ COLUMNS = [
 
 EXAMPLES = [
     {"sku": "NK-AM90", "name": "Air Max 90", "brand": "Nike", "category": "Chaussures", "subcategory": "Baskets",
-     "gender": "homme", "price": 239, "promo_price": 189, "promo_start": "01/01/2027", "promo_end": "31/01/2027",
+     "gender": "homme", "price": 239, "purchase_price": 120, "promo_price": 189, "promo_start": "01/01/2027", "promo_end": "31/01/2027",
      "stock": 3, "low_stock_threshold": 1, "options": "40, 41, 42, 43",
      "description": "Baskets Nike Air Max 90, très bon confort.", "condition": "neuf", "status": "actif",
      "featured": "oui", "loyalty_eligible": "oui"},
     {"name": "Casque Bluetooth WH-CH520", "name_ar": "سماعة بلوتوث", "brand": "Sony", "category": "Électronique",
-     "subcategory": "Casques", "price": "149,500", "stock": 10, "options": "Noir, Blanc",
+     "subcategory": "Casques", "price": "149,500", "purchase_price": "95,000", "stock": 10, "options": "Noir, Blanc",
      "description": "Casque sans fil, autonomie 50 h.", "condition": "neuf", "status": "actif", "featured": "non"},
     {"name": "Parfum Sauvage 100 ml", "brand": "Dior", "category": "Beauté & Parfums", "subcategory": "Parfums",
-     "price": 465, "promo_price": 420, "stock": 2, "condition": "neuf", "status": "inactif", "featured": "non",
+     "price": 465, "purchase_price": 310, "promo_price": 420, "stock": 2, "condition": "neuf", "status": "inactif", "featured": "non",
      "loyalty_eligible": "non"},
 ]
 
 NOTES = [
     "Supprimer les lignes d'exemple de la feuille Produits avant l'import.",
     "Garder la ligne des titres en ligne 1. L'ordre des colonnes est libre, les colonnes facultatives peuvent être supprimées.",
+    "Chaque import crée automatiquement un bon de commande (référence unique BC-date-numéro) ; le Stock y devient la quantité achetée.",
     "Maximum 1000 produits par fichier. Une ligne en erreur est ignorée, les autres sont importées.",
     "Ancien fichier : la colonne « Ancien prix » (prix barré, plus élevé que le Prix) est toujours acceptée.",
     "Depuis Google Sheets : Fichier → Télécharger → Microsoft Excel (.xlsx).",

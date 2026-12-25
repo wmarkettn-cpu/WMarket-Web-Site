@@ -1,0 +1,181 @@
+# Supplier purchase orders: figures, unique reference, Excel import. The API flow needs a real MongoDB:
+#   TEST_MONGO_URL=mongodb://127.0.0.1:27017 pytest tests/test_purchases.py   (its own database, dropped at the end)
+import os
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from fastapi.testclient import TestClient
+from motor.motor_asyncio import AsyncIOMotorClient
+
+try:
+    from backend import product_import, purchases, server
+except ModuleNotFoundError:
+    import product_import
+    import purchases
+    import server
+
+ADMIN = {"user_id": "a1", "email": "admin@x.tn", "role": "admin"}
+CLIENT = {"user_id": "u1", "email": "c@x.tn", "role": "member"}
+CATS = [{"slug": "beaute", "name": "Beauté", "ar": ""}]
+
+
+def order(status, qty=1, price=100, returned=0, discount=0, pid="p1"):
+    return {"id": "o1", "number": "WM-1", "status": status, "created_at": "2026-12-25", "loyalty_discount": discount,
+            "customer": {"full_name": "Sami", "phone": "20000000"},
+            "items": [{"product_id": pid, "price": price, "qty": qty, "returned_qty": returned}]}
+
+
+def line(*orders, **product):
+    p = {"id": "p1", "name": "Sac", "price": 100, "stock": 3, "purchase_price": 60, "purchase_qty": 5, **product}
+    return purchases.product_line(p, [s for o in orders for s in purchases.order_sales(o).get("p1", [])])
+
+
+# ---------- Figures ----------
+def test_only_confirmed_orders_count_as_sales():
+    x = line(order("en_attente", 2), order("confirmee"), order("livree"))
+    assert (x["sold_qty"], x["pending_qty"], x["revenue"], x["delivered_revenue"]) == (2, 2, 200, 100)
+    assert x["purchase_total"] == 300 and x["profit"] == 80 and x["sale_state"] == "partiel"
+    assert x["sales"][0]["client"] == "Sami" and x["sales"][0]["sold"] == 0
+    assert line(order("en_attente"))["sale_state"] == "non_vendu"
+
+
+def test_returns_and_loyalty_discount_lower_the_turnover():
+    x = line(order("livree", qty=3, returned=1, discount=30))  # 300 DT of articles paid 270: 90 DT each
+    assert x["sold_qty"] == 2 and x["revenue"] == 180 and x["profit"] == 60
+    assert line(order("livree", returned=1))["revenue"] == 0
+
+
+def test_sold_out_and_quantity_never_typed():
+    assert line(order("livree", 5), stock=0)["sale_state"] == "vendu"
+    x = line(order("livree", 2), purchase_qty=None)
+    assert x["purchase_qty"] == 5 and x["sale_state"] == "partiel"
+
+
+def test_profit_leaves_out_products_without_purchase_price():
+    t = purchases.totals([line(order("livree")), line(order("livree"), purchase_price=None)])
+    assert t["revenue"] == 200 and t["profit"] == 40 and t["missing_cost"] == 1 and t["purchase_total"] == 300
+    assert t["articles"] == 2 and t["units"] == 10 and t["partiel"] == 2
+    assert purchases.totals([])["profit"] == 0
+
+
+# ---------- Import and secrecy ----------
+def test_purchase_price_column():
+    rows = [["Nom", "Prix", "Catégorie", "Prix d'achat (DT)"], ["A", "100", "beaute", "60,500"], ["B", "100", "beaute", ""],
+            ["C", "100", "beaute", "abc"], ["D", "100", "beaute", "120"]]
+    _, (a, b, c, d) = product_import.rows_to_products(rows, CATS, None)
+    assert a["product"]["purchase_price"] == 60.5 and a["product"]["price"] == 100
+    assert b["product"]["purchase_price"] is None and not b["errors"]
+    assert c["errors"] and any("supérieur" in w for w in d["warnings"])
+
+
+def test_shop_never_sees_purchase_data():
+    seen = server.public_view({"id": "p1", "name": "Sac", "price": 100, "purchase_price": 60, "purchase_order_id": "x", "purchase_qty": 5})
+    assert not [k for k in seen if k.startswith("purchase")]
+
+
+# ---------- API on a real MongoDB ----------
+@pytest.fixture
+def api(monkeypatch):
+    url = os.environ.get("TEST_MONGO_URL")
+    if not url:
+        pytest.skip("TEST_MONGO_URL not set")
+    client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=5000)
+    name = f"wm_test_{uuid.uuid4().hex[:10]}"
+    monkeypatch.setattr(server, "db", client[name])
+
+    async def nothing(*_, **__):
+        return []
+    monkeypatch.setattr(server, "seed_products", nothing)
+    monkeypatch.setattr(server, "run_notifications", nothing)
+    monkeypatch.setattr(server.rate_limit, "SENSITIVE_PER_MINUTE", 10000)
+    actor = {"who": ADMIN}
+    server.app.dependency_overrides[server.current_member] = lambda: actor["who"]
+    try:
+        with TestClient(server.app) as c:
+            c.actor = actor
+            c.portal.call(server.ensure_indexes)
+            yield c
+            c.portal.call(client.drop_database, name)
+    finally:
+        server.app.dependency_overrides.clear()
+        client.close()
+
+
+def ok(r, code=200):
+    assert r.status_code == code, r.text
+    return r.json()
+
+
+def product(api, name="Sac", **kw):
+    return ok(api.post("/api/admin/products", json={"name": name, "category": "mode", "price": 100, "stock": 5, **kw}))
+
+
+def sell(api, pid, qty=1, status="livree"):
+    o = ok(api.post("/api/admin/orders", json={"items": [{"product_id": pid, "qty": qty}], "confirm": True, "notify": False,
+                    "customer": {"full_name": "Hela", "phone": "22333444", "city": "Tunis", "address": "5 rue X"}}), 201)
+    return ok(api.patch(f"/api/admin/orders/{o['id']}/status", json={"status": status, "notify": False}))
+
+
+PO = "/api/admin/purchase-orders"
+
+
+def test_purchase_order_flow(api):
+    a, b = product(api, "A", purchase_price=60), product(api, "B")
+    sell(api, b["id"], 2)
+    po = ok(api.post(PO, json={"supplier": "  Grossiste   Sfax ", "product_ids": [a["id"]]}), 201)
+    day = server.today_tn().replace("-", "")
+    assert po["reference"] == f"BC-{day}-01" and po["supplier"] == "Grossiste Sfax" and po["status"] == "brouillon"
+    po = ok(api.post(f"{PO}/{po['id']}/products", json={"ids": [a["id"], b["id"]]}))
+    assert po["assigned"] == 1 and po["reference"] == f"BC-{day}-01"  # the content does not change it
+    lines = {x["name"]: x for x in po["products"]}
+    assert lines["B"]["purchase_qty"] == 5 and lines["B"]["stock"] == 3  # 3 left + 2 already sold
+    assert lines["B"]["sales"][0]["client"] == "Hela" and lines["B"]["sale_state"] == "partiel"
+    assert po["totals"]["purchase_total"] == 300 and po["totals"]["revenue"] == 200 and po["totals"]["missing_cost"] == 1
+    po = ok(api.patch(f"{PO}/{po['id']}/products/{b['id']}", json={"purchase_price": 40, "purchase_qty": 5}))
+    assert po["totals"]["purchase_total"] == 500 and po["totals"]["profit"] == 120
+    over = ok(api.get(PO))
+    assert over["totals"]["purchase_total"] == 500 and over["unassigned"] == 0 and over["suppliers"] == ["Grossiste Sfax"]
+
+    closed = ok(api.put(f"{PO}/{po['id']}", json={"supplier": "Grossiste Sfax", "status": "cloture"}))
+    assert closed["status"] == "cloture" and closed["totals"] == po["totals"]
+    assert api.put(f"{PO}/{po['id']}", json={"status": "autre"}).status_code == 422
+
+    # Product table and form
+    rows = ok(api.get("/api/admin/products", params={"purchase_order": po["id"]}))["items"]
+    assert {r["name"]: (r["sold_qty"], r["purchase_order_ref"]) for r in rows} == {"A": (0, po["reference"]), "B": (2, po["reference"])}
+    base = {"name": "A", "category": "mode", "price": 100, "stock": 5}
+    assert ok(api.put(f"/api/admin/products/{a['id']}", json=base))["purchase_price"] == 60  # not sent: kept
+    moved = ok(api.put(f"/api/admin/products/{a['id']}", json={**base, "purchase_price": 55, "purchase_order_id": None}))
+    assert moved["purchase_price"] == 55 and moved["purchase_order_id"] is None
+    assert api.put(f"/api/admin/products/{a['id']}", json={**base, "purchase_order_id": "nope"}).status_code == 400
+    assert [p["name"] for p in ok(api.get(f"{PO}/none"))["products"]] == ["A"]
+    assert all("purchase_price" not in p for p in ok(api.get("/api/products")))
+
+    # Deleting it keeps the products, and its number is not given again
+    assert ok(api.delete(f"{PO}/{po['id']}"))["products"] == 1
+    assert ok(api.get(f"/api/admin/products/{b['id']}"))["purchase_price"] == 40
+    assert api.get(f"{PO}/{po['id']}").status_code == 404
+    assert ok(api.post(PO, json={}), 201)["number"] == f"BC-{day}-02"
+    api.actor["who"] = CLIENT
+    assert api.get(PO).status_code == 403 and api.post(PO, json={}).status_code == 403
+
+
+def test_import_creates_its_purchase_order(api):
+    def send(data="Nom;Prix;Categorie;Prix achat;Stock\nA;100;mode;60;3\nB;50;mode;;2\nC;;mode;1;1\n", **params):
+        return ok(api.post("/api/admin/products/import", params=params, files={"file": ("p.csv", data.encode())}))
+    assert send(dry_run=True)["purchase_order"] is None and not ok(api.get(PO))["items"]
+    r = send(dry_run=False, supplier="Ali")
+    assert r["created"] == 2 and r["purchase_order"]["reference"].endswith("-01")
+    po = ok(api.get(f"{PO}/{r['purchase_order']['id']}"))
+    assert po["supplier"] == "Ali" and po["totals"]["units"] == 5 and po["totals"]["purchase_total"] == 180
+    assert send(dry_run=False, purchase_order=po["id"])["purchase_order"]["reference"] == po["reference"]
+    assert send(dry_run=False, purchase_order="none")["purchase_order"] is None
+    assert send("Nom;Prix;Categorie\nX;;mode\n", dry_run=False)["created"] == 0
+    assert len(ok(api.get(PO))["items"]) == 1  # nothing imported: no empty purchase order
+
+
+def test_numbers_are_unique_when_created_together(api):
+    with ThreadPoolExecutor(8) as pool:
+        numbers = list(pool.map(lambda _: ok(api.post(PO, json={}), 201)["number"], range(24)))
+    assert len(set(numbers)) == 24

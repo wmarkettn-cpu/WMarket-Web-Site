@@ -13,7 +13,7 @@ import asyncio
 
 from server import ACTIVE, CATEGORIES, INDEXES, client, db, ensure_indexes, migrate_product_catalog, migrate_product_gender, seed_products
 
-COLLECTIONS = ["products", "orders", "users", "files", "addresses", "wishlist", "loyalty_accounts", "loyalty_transactions", "order_reviews", "notifications", "admin_audit"]
+COLLECTIONS = ["products", "orders", "users", "files", "addresses", "wishlist", "loyalty_accounts", "loyalty_transactions", "order_reviews", "notifications", "admin_audit", "purchase_orders", "wa_contacts", "wa_messages"]
 
 
 async def main() -> None:
@@ -38,7 +38,7 @@ async def main() -> None:
     for c in CATEGORIES:
         n = await db.products.count_documents({"category": c["slug"], **ACTIVE})
         print(f"    {c['slug']}: {n}")
-    for name in ("orders", "users", "files", "addresses", "wishlist", "loyalty_accounts", "loyalty_transactions", "order_reviews", "notifications", "admin_audit"):
+    for name in ("orders", "users", "files", "addresses", "wishlist", "loyalty_accounts", "loyalty_transactions", "order_reviews", "notifications", "admin_audit", "purchase_orders", "wa_contacts", "wa_messages"):
         print(f"  {name}: {await db[name].count_documents({})}")
     print("Done.")
 
