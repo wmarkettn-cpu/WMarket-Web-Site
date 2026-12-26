@@ -34,6 +34,7 @@ try:
     from backend.storage import get_object, APP_NAME
     from backend import product_import, notify, loyalty, reviews, notifications
     from backend import first_delivery as fd
+    from backend import categories as shop_categories
     from backend import settlements, finance, reorder, risk, promos
     from backend import stock, users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_commands, wa_inbox, product_vision
 except ModuleNotFoundError:
@@ -45,6 +46,7 @@ except ModuleNotFoundError:
     import reviews
     import notifications
     import first_delivery as fd
+    import categories as shop_categories
     import settlements
     import finance
     import reorder
@@ -210,6 +212,7 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("date", DESCENDING)], name="date_desc"),
     ],
+    "categories": [IndexModel([("slug", ASCENDING)], name="slug", unique=True)],
     "promo_codes": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("code", ASCENDING)], name="code", unique=True),
@@ -247,15 +250,7 @@ logger = logging.getLogger(__name__)
 DELIVERY_FEE = 8.0
 FREE_DELIVERY_FROM = 500.0
 ORDER_STATUSES = ["en_attente", "confirmee", "en_preparation", "expediee", "livree", "annulee"]
-CATEGORIES = [
-    {"slug": "chaussures", "name": "Chaussures", "ar": "أحذية", "icon": "Footprints"},
-    {"slug": "electronique", "name": "Électronique", "ar": "إلكترونيك", "icon": "Headphones"},
-    {"slug": "mode", "name": "Mode & Accessoires", "ar": "موضة", "icon": "Shirt"},
-    # {"slug": "maison", "name": "Maison & Cuisine", "ar": "دار", "icon": "Sofa"},
-    {"slug": "beaute", "name": "Beauté & Parfums", "ar": "جمال", "icon": "Sparkles"},
-    {"slug": "sport", "name": "Sport & Loisirs", "ar": "رياضة", "icon": "Dumbbell"},
-     # {"slug": "enfants", "name": "Enfants & Jouets", "ar": "صغار", "icon": "Baby"},
-]
+CATEGORIES = shop_categories.DEFAULTS  # the original ones; those in use: shop_categories.load(db)
 CATEGORY_SLUGS = {c["slug"] for c in CATEGORIES}
 GOUVERNORATS = ["Tunis", "Ariana", "Ben Arous", "Manouba", "Nabeul", "Zaghouan", "Bizerte", "Béja", "Jendouba",
                 "Le Kef", "Siliana", "Sousse", "Monastir", "Mahdia", "Sfax", "Kairouan", "Kasserine", "Sidi Bouzid",
@@ -749,14 +744,18 @@ def staff_view(p: dict, member: dict) -> dict:
     return {k: v for k, v in p.items() if not k.startswith("purchase")}
 
 
-def product_fields(body: ProductIn) -> dict:
-    """Validated product fields to store (raises 400 when a business rule is broken)."""
+async def category_slugs() -> set:
+    return {c["slug"] for c in await shop_categories.load(db)}
+
+
+def product_fields(body: ProductIn, slugs=CATEGORY_SLUGS) -> dict:
+    """Validated product fields to store (raises 400 when a business rule is broken). `slugs`: the shop's categories."""
     d = body.model_dump()
     d.pop("stock_seen")
     legacy = d.pop("old_price", None)
     if legacy and d["promo_price"] is None and legacy > d["price"]:
         d["price"], d["promo_price"] = float(legacy), d["price"]
-    if d["category"] not in CATEGORY_SLUGS:
+    if d["category"] not in slugs:
         raise HTTPException(status_code=400, detail="Catégorie invalide")
     for k in ("sku", "name", "name_ar", "brand", "subcategory"):
         d[k] = d[k].strip()
@@ -801,13 +800,13 @@ async def root():
 
 
 @api_router.get("/categories")
-async def categories():
+async def public_categories():
     stats = {d["_id"]: d async for d in db.products.aggregate([
         {"$match": VISIBLE},
         {"$group": {"_id": "$category", "n": {"$sum": 1}, "subs": {"$addToSet": "$subcategory"}}}])}
     return [{**c, "count": stats.get(c["slug"], {}).get("n", 0),
              "subcategories": sorted((s for s in stats.get(c["slug"], {}).get("subs", []) if s), key=str.lower)}
-            for c in CATEGORIES]
+            for c in await shop_categories.load(db)]
 
 
 # ---------- Site settings ----------
@@ -887,7 +886,7 @@ async def update_ai_settings(body: AiSettingsIn, admin: dict = Depends(require_p
 @api_router.post("/admin/ai/test", dependencies=SENSITIVE)
 async def test_ai(body: AiSettingsIn, _: dict = Depends(require_permission("settings.manage"))):
     try:
-        await product_vision.check(body.provider, CATEGORIES)
+        await product_vision.check(body.provider, await shop_categories.load(db))
     except product_vision.VisionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return {"ok": True}
@@ -1478,7 +1477,7 @@ async def admin_product(product_id: str, member: dict = Depends(staff_only)):
 
 @api_router.post("/admin/products")
 async def create_product(body: ProductIn, admin: dict = Depends(products_only)):
-    fields = product_fields(body)
+    fields = product_fields(body, await category_slugs())
     if fields["sku"]:
         await check_sku(fields["sku"])
     await check_purchase_order(fields["purchase_order_id"])
@@ -1505,7 +1504,7 @@ async def analyze_product_photos(body: ProductPhotosIn, admin: dict = Depends(pr
     subs = {d["_id"]: sorted((s for s in d["subs"] if s), key=str.lower) async for d in db.products.aggregate([
         {"$match": NOT_ARCHIVED}, {"$group": {"_id": "$category", "subs": {"$addToSet": "$subcategory"}}}])}
     try:
-        found = await product_vision.analyze(photos, CATEGORIES, subs, await ai_provider())
+        found = await product_vision.analyze(photos, await shop_categories.load(db), subs, await ai_provider())
     except product_vision.VisionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     await users_admin.log(db, admin, "product.analyze", details={"label": found["name"], "photos": len(photos)})
@@ -1541,7 +1540,9 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
     data = await file.read(10 * 1024 * 1024 + 1)
     if len(data) > 10 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Fichier trop lourd (max 10 Mo)")
-    if default_category and default_category not in CATEGORY_SLUGS:
+    shop_cats = await shop_categories.load(db)
+    slugs = {c["slug"] for c in shop_cats}
+    if default_category and default_category not in slugs:
         raise HTTPException(status_code=400, detail="Catégorie invalide")
     if purchase_order not in ("new", purchases.NO_ORDER):
         await check_purchase_order(purchase_order)
@@ -1553,7 +1554,7 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
         chosen = next((s for s in sheets if s[0] == sheet), None)
         if not chosen:  # first sheet that has the needed columns
             chosen = next((s for s in sheets if {"name", "price"} <= set(product_import.find_header(s[1])[1].values())), sheets[0])
-        columns, rows = product_import.rows_to_products(chosen[1], CATEGORIES, default_category)
+        columns, rows = product_import.rows_to_products(chosen[1], shop_cats, default_category)
         await _check_import_skus(rows)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1562,7 +1563,7 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
         raise HTTPException(status_code=400, detail="Impossible de lire ce fichier")
     created, po = 0, None
     if not dry_run:
-        docs = [new_product_doc(product_fields(ProductIn(**r["product"]))) for r in rows if not r["errors"]]
+        docs = [new_product_doc(product_fields(ProductIn(**r["product"]), slugs)) for r in rows if not r["errors"]]
         if docs:
             if purchase_order != purchases.NO_ORDER:
                 po_id = purchase_order
@@ -1591,7 +1592,7 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
 
 @api_router.put("/admin/products/{product_id}")
 async def update_product(product_id: str, body: ProductIn, admin: dict = Depends(products_only)):
-    fields = product_fields(body)
+    fields = product_fields(body, await category_slugs())
     fields["sku"] = fields["sku"] or product_ref(product_id)
     await check_sku(fields["sku"], exclude_id=product_id)
     if "purchase_order_id" not in body.model_fields_set:  # a caller that ignores purchases must not erase them
@@ -2122,6 +2123,75 @@ async def stock_inventory(body: InventoryIn, admin: dict = Depends(stock_only)):
     return out
 
 
+# ---------- Categories (rules in categories.py) ----------
+class CategoryIn(BaseModel):
+    name: str = Field(min_length=2, max_length=60)
+    ar: str = Field(default="", max_length=60)
+    icon: str = Field(default="Tag", pattern=r"^[A-Za-z0-9]{1,40}$")  # lucide icon, shown when there is no photo
+    description: str = Field(default="", max_length=200)
+    image: str = Field(default="", max_length=500)
+    image_y: int = Field(default=50, ge=0, le=100)  # part of the photo kept in the card: 0 top, 100 bottom
+    wide: bool = False  # card twice as wide on the home page
+    gendered: bool = False  # its products are for men, women...
+    on_home: bool = True  # card on the home page (its products stay on sale either way)
+
+
+class CategoryOrderIn(BaseModel):
+    slugs: List[str] = Field(min_length=1, max_length=200)
+
+
+class SubcategoryIn(BaseModel):
+    old: str = Field(min_length=1, max_length=80)
+    new: str = Field(default="", max_length=80)
+
+
+def category_fields(body: CategoryIn) -> dict:
+    d = {k: v.strip() if isinstance(v, str) else v for k, v in body.model_dump().items()}
+    return {**d, "image": shop_categories.check_image(d["image"])}
+
+
+@api_router.get("/admin/categories")
+async def admin_categories(_: dict = Depends(products_only)):
+    return await shop_categories.listing(db)
+
+
+@api_router.post("/admin/categories", status_code=201)
+async def create_category(body: CategoryIn, admin: dict = Depends(products_only)):
+    doc = await shop_categories.create(db, category_fields(body))
+    await users_admin.log(db, admin, "category.create", details={"label": doc["name"]})
+    return doc
+
+
+@api_router.put("/admin/categories/order")
+async def order_categories(body: CategoryOrderIn, admin: dict = Depends(products_only)):
+    await shop_categories.reorder(db, body.slugs)
+    await users_admin.log(db, admin, "category.update", details={"label": "Ordre d'affichage"})
+    return await shop_categories.listing(db)
+
+
+@api_router.put("/admin/categories/{slug}")
+async def update_category(slug: str, body: CategoryIn, admin: dict = Depends(products_only)):
+    doc = await shop_categories.update(db, slug, category_fields(body))
+    await users_admin.log(db, admin, "category.update", details={"label": doc["name"]})
+    return doc
+
+
+@api_router.patch("/admin/categories/{slug}/subcategories")
+async def rename_subcategory(slug: str, body: SubcategoryIn, admin: dict = Depends(products_only)):
+    new = body.new.strip()
+    n = await shop_categories.rename_sub(db, slug, body.old, new)
+    await users_admin.log(db, admin, "category.update", details={"label": f"{body.old} → {new or 'aucune'} ({n} produit(s))"})
+    return {"products": n}
+
+
+@api_router.delete("/admin/categories/{slug}")
+async def delete_category(slug: str, move_to: Optional[str] = Query(None, max_length=60), admin: dict = Depends(products_only)):
+    done = await shop_categories.delete(db, slug, move_to or None)
+    await users_admin.log(db, admin, "category.delete", details={
+        "label": done["name"] + (f" · {done['moved']} produit(s) déplacé(s) vers {move_to}" if done["moved"] else "")})
+    return done
+
+
 # ---------- Reordering (rules in reorder.py) ----------
 class CoverIn(BaseModel):
     cover_days: int = Field(ge=1, le=365)
@@ -2260,7 +2330,9 @@ async def finance_report(start: str = Query(pattern=DATE_RX), end: str = Query(p
     a, b = datetime.fromisoformat(valid_day(start)), datetime.fromisoformat(valid_day(end))
     if b < a or (b - a).days > finance.MAX_DAYS:
         raise HTTPException(status_code=400, detail="Période invalide (deux ans au maximum)")
-    return await finance.report(db, start, end, today_tn())
+    names = {c["slug"]: c["name"] for c in await shop_categories.load(db)}
+    out = await finance.report(db, start, end, today_tn())
+    return {**out, "categories": [{**c, "name": names.get(c["category"], c["category"])} for c in out["categories"]]}
 
 
 @api_router.post("/admin/finance/expenses", status_code=201)
@@ -3459,6 +3531,9 @@ async def migrate_product_catalog() -> int:
 
 
 async def seed_products():
+    """Demo products of an empty shop. Never once it has products: emptying a category must not bring them back."""
+    if await db.products.find_one({}, {"_id": 1}):
+        return
     await seed_shoes()
     if await db.products.count_documents({"category": {"$ne": "chaussures"}}) > 0:
         return
@@ -3486,6 +3561,7 @@ async def carrier_error(_, exc: fd.CarrierError):
 
 @app.exception_handler(settlements.SettlementError)
 @app.exception_handler(promos.PromoError)
+@app.exception_handler(shop_categories.CategoryError)
 async def rule_error(_, exc):
     return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
 
@@ -3520,6 +3596,7 @@ async def startup():
     try:
         for old, new in RETIRED_ROLES.items():
             await db.users.update_many({"role": old}, {"$set": {"role": new}})
+        await shop_categories.seed(db)
         await seed_products()
         if migrated := await migrate_product_gender():
             logger.info("Added the gender field to %d products", migrated)

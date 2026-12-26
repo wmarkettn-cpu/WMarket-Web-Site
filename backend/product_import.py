@@ -347,7 +347,7 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
             "options": [o.strip() for o in re.split(r"[,;/|]", raw.get("options", "")) if o.strip()],
             "featured": norm(raw.get("featured", "")) in _TRUE,
             "condition": "occasion" if cond.startswith("occasion") or cond == "used" else "neuf",
-            "gender": parse_gender(raw.get("gender", "")) if category in ("chaussures", "mode") else "",
+            "gender": parse_gender(raw.get("gender", "")) if any(c["slug"] == category and c.get("gendered") for c in categories) else "",
             "status": status or "active",
             "loyalty_eligible": loyalty_text not in _FALSE,  # earns points unless "non"
         }

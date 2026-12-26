@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { X, Upload, Star, ChevronLeft, ChevronRight, Bell, Camera, Images, Sparkles } from "lucide-react";
-import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, fmtDateTime, todayTn, GENDERS, GENDER_CATEGORIES, DEFAULT_DESCRIPTION } from "@/lib/api";
+import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, fmtDateTime, todayTn, GENDERS, DEFAULT_DESCRIPTION } from "@/lib/api";
 import { shrinkPhoto } from "@/lib/photo";
 
 const EMPTY = {
@@ -29,8 +29,9 @@ function promoInfo(f) {
 
 export default function ProductForm({ product, cats, subcategories = {}, purchaseOrders = [], onClose, onSaved }) {
   const api = useAuthedApi();
+  const firstCategory = cats.some((c) => c.slug === EMPTY.category) ? EMPTY.category : cats[0]?.slug || "";
   const [f, setF] = useState({
-    ...EMPTY, ...product,
+    ...EMPTY, category: firstCategory, ...product,
     promo_price: product.promo_price ?? "", promo_start: product.promo_start || "", promo_end: product.promo_end || "",
     status: product.status === "inactive" ? "inactive" : "active", options: product.options || [],
     purchase_price: product.purchase_price ?? "", purchase_order_id: product.purchase_order_id || "", purchase_qty: product.purchase_qty ?? "",
@@ -40,13 +41,14 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
   const [step, setStep] = useState("");  // photo analysis in progress: what it is doing
   const [ai, setAi] = useState(null);  // last proposal read from the photos
   // Values the AI may replace: the form's defaults, then its own proposals. Anything typed by the admin is kept.
-  const untouched = useRef({ ...EMPTY, options: "", ...(product.name ? { category: null } : {}) });
+  const untouched = useRef({ ...EMPTY, category: firstCategory, options: "", ...(product.name ? { category: null } : {}) });
   const latest = useRef();  // the form as it is now: the admin may type while the photos are being read
   latest.current = { f, optText };
   const [announce, setAnnounce] = useState(false);  // notify every client once the product is saved
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
   const promo = promoInfo(f);
   const margin = f.purchase_price !== "" && Number(f.price) > 0 ? (promo && !promo.error ? Number(f.promo_price) : Number(f.price)) - Number(f.purchase_price) : null;
+  const gendered = !!cats.find((c) => c.slug === f.category)?.gendered;
   const subs = subcategories[f.category] || [];
   const ownImages = f.images.filter((src) => src.startsWith("/api/files/"));  // the AI only reads images stored on the site
 
@@ -131,7 +133,7 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
     const body = {
       sku: f.sku.trim(), name: f.name, name_ar: f.name_ar, brand: f.brand, category: f.category, subcategory: f.subcategory,
       description: f.description, description_ar: f.description_ar, images: f.images, featured: f.featured, condition: f.condition || "neuf",
-      gender: GENDER_CATEGORIES.includes(f.category) ? f.gender || "" : "",
+      gender: gendered ? f.gender || "" : "",
       price: Number(f.price), promo_price: hasPromo ? Number(f.promo_price) : null,
       promo_start: hasPromo ? f.promo_start || null : null, promo_end: hasPromo ? f.promo_end || null : null,
       stock: Number(f.stock), stock_seen: product.id ? product.stock : null, low_stock_threshold: Number(f.low_stock_threshold || 0), status: f.status, loyalty_eligible: f.loyalty_eligible !== false,
@@ -207,7 +209,7 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
               <datalist id="product-form-subcategories">{subs.map((s) => <option key={s} value={s} />)}</datalist>
             </div>
           </div>
-          {GENDER_CATEGORIES.includes(f.category) && (
+          {gendered && (
             <div className="grid sm:grid-cols-2 gap-x-4">
               <div className="field"><label>Genre</label>
                 <select className="input" value={f.gender || ""} onChange={set("gender")} data-testid="product-form-gender">

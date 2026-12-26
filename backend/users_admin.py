@@ -63,6 +63,7 @@ AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.s
                  "order.create", "order.status", "order.note", "order.delivery", "order.returns", "auth.mfa_denied",
                  "stock.receive", "stock.adjust", "stock.inventory", "settlement.settings", "settlement.create", "settlement.delete",
                  "order.collected", "expense.create", "expense.delete", "promo.create", "promo.update", "promo.delete",
+                 "category.create", "category.update", "category.delete",
                  "whatsapp.command_denied", "whatsapp.delete")
 SEEN_EVERY = timedelta(minutes=10)
 SORTS = ("new", "old", "name", "orders", "spent", "active")

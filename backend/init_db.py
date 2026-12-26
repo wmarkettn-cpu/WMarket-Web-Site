@@ -11,7 +11,7 @@ Connection settings come from MONGO_URL and DB_NAME
 """
 import asyncio
 
-from server import ACTIVE, CATEGORIES, INDEXES, client, db, ensure_indexes, migrate_product_catalog, migrate_product_gender, seed_products
+from server import ACTIVE, shop_categories, INDEXES, client, db, ensure_indexes, migrate_product_catalog, migrate_product_gender, seed_products
 
 COLLECTIONS = ["products", "orders", "users", "files", "addresses", "wishlist", "loyalty_accounts", "loyalty_transactions", "order_reviews", "notifications", "admin_audit", "purchase_orders", "wa_contacts", "wa_messages"]
 
@@ -31,11 +31,12 @@ async def main() -> None:
         names = [ix["name"] async for ix in db[name].list_indexes()]
         print(f"  indexes on {name}: {', '.join(names)}")
 
+    await shop_categories.seed(db)
     await seed_products()
     print(f"  gender field added to {await migrate_product_gender()} products")
     print(f"  catalogue fields (status, SKU, promotion…) added to {await migrate_product_catalog()} products")
     print(f"  products (not archived): {await db.products.count_documents(ACTIVE)}")
-    for c in CATEGORIES:
+    for c in await shop_categories.load(db):
         n = await db.products.count_documents({"category": c["slug"], **ACTIVE})
         print(f"    {c['slug']}: {n}")
     for name in ("orders", "users", "files", "addresses", "wishlist", "loyalty_accounts", "loyalty_transactions", "order_reviews", "notifications", "admin_audit", "purchase_orders", "wa_contacts", "wa_messages"):

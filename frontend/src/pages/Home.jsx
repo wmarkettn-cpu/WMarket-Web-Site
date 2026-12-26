@@ -1,45 +1,15 @@
 import { useEffect, useState } from "react";
 import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
 import axios from "axios";
-import * as Icons from "lucide-react";
-import { Truck, Tag } from "lucide-react";
+import { Truck } from "lucide-react";
 import { API } from "@/lib/api";
 import Marquee from "@/components/shop/Marquee";
+import CategoryCard from "@/components/shop/CategoryCard";
 import Catalogue from "@/components/shop/Catalogue";
 import Reviews from "@/components/shop/Reviews";
 import { NO_FILTERS } from "@/lib/filters";
 
 const HERO_IMG = "/logo-512.png";
-const CAT_DESC = {
-  chaussures: "Sneakers de grandes marques, jamais portées ou en occasion contrôlée.",
-  electronique: "Casques, montres connectées et gadgets du quotidien, garantis.",
-  mode: "Sacs, lunettes et accessoires pour compléter chaque look.",
-  // maison: "Cafetières, blenders et indispensables pour la cuisine.",
-  beaute: "Parfums et coffrets soin pour elle et pour lui.",
-  sport: "Équipement pour s'entraîner à la maison ou en salle.",
-  // enfants: "Jouets d'éveil et idées cadeaux pour les petits.",
-};
-
-// Background photo of each category card (files in frontend/public), with a dark overlay to keep the text readable
-const CAT_IMG = {
-  chaussures: { src: "/chaussures-bg.jpg", pos: "center 60%" },
-  electronique: { src: "/cat-electronique.webp", pos: "center" },
-  mode: { src: "/cat-mode.webp", pos: "center" },
-  beaute: { src: "/cat-beaute.webp", pos: "center 40%" },
-  sport: { src: "/cat-sport.webp", pos: "center 70%" },
-};
-const WIDE_SHADE = "linear-gradient(90deg, rgba(var(--noir-rgb),.95) 0%, rgba(var(--noir-rgb),.7) 45%, rgba(var(--noir-rgb),.15) 100%)";
-const CARD_SHADE = "linear-gradient(180deg, rgba(var(--noir-rgb),.92) 0%, rgba(var(--noir-rgb),.72) 55%, rgba(var(--noir-rgb),.4) 100%)";
-const catBg = (slug) => {
-  const img = CAT_IMG[slug];
-  if (!img) return undefined;
-  return {
-    backgroundImage: `${slug === "chaussures" ? WIDE_SHADE : CARD_SHADE}, url(${img.src})`,
-    backgroundSize: "cover",
-    backgroundPosition: img.pos,
-    backgroundRepeat: "no-repeat",
-  };
-};
 const Hero = () => (
   <section className="hero" data-testid="hero-section">
     <div className="wrap hero-grid">
@@ -62,36 +32,10 @@ const Hero = () => (
 const Categories = ({ cats, active, onPick }) => (
   <section className="section" id="categories">
     <div className="wrap">
-      <span className="eyebrow">cinq univers</span>
+      <span className="eyebrow">{cats.length > 1 ? `${cats.length} univers` : "Notre univers"}</span>
       <h2 className="section-title">Choisis ta catégorie</h2>
       <div className="cat-grid">
-        {cats.map((c, i) => {
-          const Icon = Icons[c.icon] || Tag;
-          return (
-          /*   <button key={c.slug} className={`cat-card ${c.slug === "chaussures" ? "cat-wide" : ""} ${active === c.slug ? "active" : ""}`} onClick={() => onPick(c.slug)} data-testid={`category-card-${c.slug}`}>
-              <span className="dot" />
-              <Icon size={40} strokeWidth={1.3} className="ico" />
-              <span className="num">{String(i + 1).padStart(2, "0")}</span>
-              <h3>{c.name} <small>· {c.ar}</small></h3>
-              <p>{CAT_DESC[c.slug]}</p>
-              <div className="count">{c.count} produits</div>
-            </button> */
-            <button
-  key={c.slug}
-  className={`cat-card ${c.slug === "chaussures" ? "cat-wide" : ""} ${active === c.slug ? "active" : ""}`}
-  style={catBg(c.slug)}
-  onClick={() => onPick(c.slug)}
-  data-testid={`category-card-${c.slug}`}
->
-  <span className="dot" />
-  {!CAT_IMG[c.slug] && <Icon size={40} strokeWidth={1.3} className="ico" />}
-  <span className="num">{String(i + 1).padStart(2, "0")}</span>
-  <h3>{c.name} <small>· {c.ar}</small></h3>
-  <p>{CAT_DESC[c.slug]}</p>
-  <div className="count">{c.count} produits</div>
-</button>
-          );
-        })}
+        {cats.map((c, i) => <CategoryCard key={c.slug} c={c} index={i} active={active === c.slug} onClick={() => onPick(c.slug)} testid={`category-card-${c.slug}`} />)}
       </div>
       <div className="promo" data-testid="promo-banner">
         <div>
@@ -155,7 +99,7 @@ export default function Home() {
     <div data-testid="home-page">
       <Hero />
       <Marquee />
-      <Categories cats={cats} active={active} onPick={pick} />
+      <Categories cats={cats.filter((c) => c.on_home !== false)} active={active} onPick={pick} />
       <Catalogue cats={cats} q={q} filters={filters} setFilters={setFilters} sort={sort}
         setSort={(next) => setView((v) => ({ ...v, sort: next }))} onClearSearch={() => navigate("/#catalogue")} />
       <Reviews />

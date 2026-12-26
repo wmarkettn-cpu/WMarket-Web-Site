@@ -1,10 +1,11 @@
 import { useState } from "react";
+import AdminCategories from "@/pages/admin/AdminCategories";
 import AdminProducts from "@/pages/admin/AdminProducts";
 import AdminPurchaseOrders from "@/pages/admin/AdminPurchaseOrders";
 import AdminStock from "@/pages/admin/AdminStock";
 import { can } from "@/lib/api";
 
-const VIEWS = [["products", "Produits", "products.manage"], ["purchases", "Bons de commande", "finance.view"], ["stock", "Stock", "stock.manage"]];
+const VIEWS = [["products", "Produits", "products.manage"], ["categories", "Catégories", "products.manage"], ["purchases", "Bons de commande", "finance.view"], ["stock", "Stock", "stock.manage"]];
 
 /** Admin > Produits: the product table and the supplier purchase orders, linked to each other, and the stock. */
 export default function AdminCatalogue({ me }) {
@@ -20,6 +21,7 @@ export default function AdminCatalogue({ me }) {
         ))}
       </div>
       {view === "products" && <AdminProducts onOpenPurchase={openPurchase} />}
+      {view === "categories" && <AdminCategories />}
       {view === "purchases" && <AdminPurchaseOrders openId={openId} setOpenId={setOpenId} />}
       {view === "stock" && <AdminStock me={me} />}
     </>

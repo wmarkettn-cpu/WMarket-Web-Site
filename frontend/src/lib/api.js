@@ -42,7 +42,6 @@ export const GENDERS = [["homme", "Homme"], ["femme", "Femme"], ["enfant", "Enfa
 // A unisex product also matches the "homme" and "femme" filters
 export const matchesGender = (p, g) => !g || p.gender === g || (p.gender === "unisexe" && (g === "homme" || g === "femme"));
 export const GENDER_LABELS = Object.fromEntries(GENDERS);
-export const GENDER_CATEGORIES = ["chaussures", "mode"];
 export const DEFAULT_DESCRIPTION = "Produit authentique, jamais porté\nLivraison dans tous les gouvernorats de la Tunisie et paiement à la livraison";
 
 /** Readable API error: plain message, or the fields rejected by validation (422). */
@@ -91,7 +90,7 @@ export const AUDIT_LABELS = {
   "purchase.products": "Produits d'un bon de commande", "purchase.delete": "Bon de commande supprimé", "file.upload": "Image envoyée", "order.create": "Commande saisie par l'admin", "order.status": "Statut commande", "order.note": "Note de commande",
   "order.delivery": "Infos de livraison", "order.returns": "Retour d'articles", "stock.receive": "Réception de stock", "stock.adjust": "Perte ou correction de stock", "stock.inventory": "Inventaire",
   "settlement.settings": "Frais du transporteur", "settlement.create": "Versement enregistré", "settlement.delete": "Versement supprimé", "order.collected": "Encaissement en main propre",
-  "expense.create": "Dépense ajoutée", "expense.delete": "Dépense supprimée", "promo.create": "Code promo créé", "promo.update": "Code promo modifié", "promo.delete": "Code promo supprimé", "auth.mfa_denied": "Accès refusé (2FA manquante)",
+  "expense.create": "Dépense ajoutée", "expense.delete": "Dépense supprimée", "category.create": "Catégorie créée", "category.update": "Catégorie modifiée", "category.delete": "Catégorie supprimée", "promo.create": "Code promo créé", "promo.update": "Code promo modifié", "promo.delete": "Code promo supprimé", "auth.mfa_denied": "Accès refusé (2FA manquante)",
   "whatsapp.command_denied": "Commande WhatsApp refusée (numéro non autorisé)", "whatsapp.delete": "Conversation WhatsApp supprimée",
 };
 // Today in Tunisia (UTC+1 all year), as YYYY-MM-DD: same rule as the backend for promotion periods

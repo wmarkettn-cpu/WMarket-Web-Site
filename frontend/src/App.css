@@ -74,6 +74,10 @@
 .cat-card h3 small { color: var(--jaune); font-size: 14px; font-family: var(--sans); text-transform: none; }
 .cat-card p { color: var(--gris); font-size: 13.5px; line-height: 1.45; max-width: 260px; }
 .cat-card .count { font-family: var(--mono); color: var(--jaune); font-size: 12px; text-align: right; margin-top: 18px; }
+.cat-preview .cat-card { width: 100%; max-width: 320px; cursor: default; }
+.cat-preview .cat-card.cat-wide { max-width: none; }
+.icon-pick { width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--ligne); border-radius: 6px; background: var(--noir); color: var(--texte-2); cursor: pointer; }
+.icon-pick.active { border-color: var(--jaune); color: var(--jaune); }
 .cat-card .ico { color: var(--ligne-2); position: absolute; right: 26px; top: 44px; transition: color .25s; }
 .cat-card:hover .ico { color: var(--jaune-dim); }
 

@@ -86,7 +86,7 @@ function Profit({ r }) {
           <div className="line total"><span>Bénéfice net</span><b>{signed(t.profit)}</b></div>
           <p className="meta mt-3">Une vente compte le jour où la commande passe à « Livrée ». Retours et réductions sont déduits.</p>
           {r.categories.length > 0 && <><h4 className="display mt-5 mb-3" style={{ fontSize: 16 }}>Par catégorie</h4>
-            {r.categories.map((c) => <div className="line" key={c.category}><span>{c.category || "Sans catégorie"} · {c.qty}</span><span>{tnd(c.revenue)}</span></div>)}</>}
+            {r.categories.map((c) => <div className="line" key={c.category}><span>{c.name || "Sans catégorie"} · {c.qty}</span><span>{tnd(c.revenue)}</span></div>)}</>}
         </div>
       </div>
       <h4 className="od-title">Meilleurs produits</h4>
