@@ -806,7 +806,7 @@ async def update_settings(body: SettingsIn, admin: dict = Depends(require_permis
 
 
 class AiSettingsIn(BaseModel):
-    provider: Literal["gemini", "claude"]
+    provider: Literal["gemini", "groq", "openrouter", "claude", "grok"]  # product_vision.PROVIDERS
 
 
 async def ai_provider() -> str:
@@ -1943,7 +1943,7 @@ async def resend_order_notification(order_id: str, _: dict = Depends(admin_only)
         raise HTTPException(status_code=404, detail="Commande introuvable")
     if not notify.client_channels(o):
         raise HTTPException(status_code=400, detail="Aucun canal disponible pour ce client : configure WhatsApp ou l'e-mail "
-                                                    "(Paramètres du site > Notifications)")
+                                                    "(WhatsApp > Configuration)")
     sent = await run_notifications(notify.notify_client, o, o["status"])
     o = await db.orders.find_one_and_update({"id": order_id}, {"$push": {"notifications": {"$each": sent}}},
                                             projection={"_id": 0}, return_document=ReturnDocument.AFTER)

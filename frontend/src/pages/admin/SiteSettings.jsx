@@ -4,7 +4,6 @@ import { AlertTriangle, Check, Palette, Wand2 } from "lucide-react";
 import { useAuthedApi } from "@/lib/api";
 import { CUSTOM_THEME, PRESETS, STYLES, contrast, isHex, resolveTheme } from "@/lib/themes";
 import { useTheme } from "@/context/ThemeContext";
-import NotificationSettings from "@/pages/admin/NotificationSettings";
 import AiSettings from "@/pages/admin/AiSettings";
 
 const ThemePreview = ({ resolved }) => {
@@ -194,7 +193,6 @@ const ThemeSection = () => {
 export default function SiteSettings() {
   return (
     <div data-testid="admin-settings">
-      <NotificationSettings />
       <AiSettings />
       <ThemeSection />
     </div>
