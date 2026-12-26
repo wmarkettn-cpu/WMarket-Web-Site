@@ -179,7 +179,7 @@ export default function AdminOrders({ compact = false, me, onChat }) {
                 <button className="btn btn-ghost btn-sm" onClick={() => bulk("confirmee")}>Confirmer</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => bulk("en_preparation")}>Préparer</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => bulk("expediee")}>Expédier</button>
-                <button className="btn btn-ghost btn-sm" onClick={bulkShip} data-testid="admin-orders-bulk-ship">Créer expéditions First Delivery</button>
+                {can(me, "shipping.manage") && <button className="btn btn-ghost btn-sm" onClick={bulkShip} data-testid="admin-orders-bulk-ship">Créer expéditions First Delivery</button>}
                 <button className="btn btn-ghost btn-sm" onClick={() => bulk("livree")}>Livrer</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => { if (!printSlips(selectedOrders)) toast.error("Autorise les fenêtres pop-up pour imprimer"); }}><Printer size={13} /> Bons de livraison</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => exportCsv(selectedOrders)}><Download size={13} /> CSV</button>
@@ -249,7 +249,7 @@ export default function AdminOrders({ compact = false, me, onChat }) {
 
       {creating && <NewOrder onClose={() => setCreating(false)} onCreated={(o) => { setCreating(false); setOrders((list) => [o, ...(list || [])]); setOpenId(o.id);
         api("get", "/admin/orders/summary").then((sm) => { known.current = sm.counts.en_attente; setSummary(sm); }).catch(() => {}); }} />}
-      {open && <OrderDetail order={open} onChat={onChat} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus}
+      {open && <OrderDetail order={open} me={me} onChat={onChat} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus}
         canDelete={can(me, "orders.delete")} onDeleted={(id) => { setOpenId(null); setOrders((list) => (list || []).filter((x) => x.id !== id)); load(true); }} />}
     </div>
   );

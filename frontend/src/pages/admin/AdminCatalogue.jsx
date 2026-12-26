@@ -1,22 +1,27 @@
 import { useState } from "react";
 import AdminProducts from "@/pages/admin/AdminProducts";
 import AdminPurchaseOrders from "@/pages/admin/AdminPurchaseOrders";
+import AdminStock from "@/pages/admin/AdminStock";
+import { can } from "@/lib/api";
 
-const VIEWS = [["products", "Produits"], ["purchases", "Bons de commande"]];
+const VIEWS = [["products", "Produits", "products.manage"], ["purchases", "Bons de commande", "finance.view"], ["stock", "Stock", "stock.manage"]];
 
-/** Admin > Produits: the product table and the supplier purchase orders, linked to each other. */
-export default function AdminCatalogue() {
-  const [view, setView] = useState("products");
+/** Admin > Produits: the product table and the supplier purchase orders, linked to each other, and the stock. */
+export default function AdminCatalogue({ me }) {
+  const views = VIEWS.filter(([, , perm]) => can(me, perm));
+  const [view, setView] = useState(views[0][0]);
   const [openId, setOpenId] = useState(null);
   const openPurchase = (id) => { setOpenId(id); setView("purchases"); };
   return (
     <>
       <div className="pills mb-5">
-        {VIEWS.map(([k, l]) => (
+        {views.map(([k, l]) => (
           <button key={k} className={`pill ${view === k ? "active" : ""}`} onClick={() => { setView(k); setOpenId(null); }} data-testid={`admin-catalogue-${k}`}>{l}</button>
         ))}
       </div>
-      {view === "products" ? <AdminProducts onOpenPurchase={openPurchase} /> : <AdminPurchaseOrders openId={openId} setOpenId={setOpenId} />}
+      {view === "products" && <AdminProducts onOpenPurchase={openPurchase} />}
+      {view === "purchases" && <AdminPurchaseOrders openId={openId} setOpenId={setOpenId} />}
+      {view === "stock" && <AdminStock me={me} />}
     </>
   );
 }

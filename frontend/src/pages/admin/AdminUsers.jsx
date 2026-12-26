@@ -4,7 +4,7 @@ import { X, Search, RefreshCw, Download, ChevronLeft, ChevronRight, Ban, CheckCi
 import { useAuthedApi, apiError, tnd, pts, fmtDate, fmtDateTime, can, ROLE_LABELS, AUDIT_LABELS, STATUS_LABELS, LOYALTY_TX_LABELS, PRODUCT_STATUS_LABELS } from "@/lib/api";
 
 const SORTS = [["new", "Inscription récente"], ["old", "Inscription ancienne"], ["active", "Activité récente"], ["spent", "Montant dépensé"], ["orders", "Nombre de commandes"], ["name", "Nom (A-Z)"]];
-const ROLE_FILTERS = [["", "Tous"], ["member", "Clients"], ["staff", "Équipe"], ["admin", "Admins"], ["superadmin", "Super admins"]];
+const ROLE_FILTERS = [["", "Tous"], ["member", "Clients"], ["staff", "Équipe"], ["admin", "Admins"], ["preparateur", "Préparateurs"], ["service_client", "Service client"], ["superadmin", "Super admins"]];
 const PAGE_SIZES = [25, 50, 100];
 
 const RoleBadge = ({ role }) => <span className={`status role-${role}`}>{ROLE_LABELS[role] || role}</span>;
@@ -309,7 +309,7 @@ function RolesMatrix({ roles, permissions, labels }) {
   return (
     <div className="panel overflow-x-auto" data-testid="admin-roles-matrix">
       <h3 className="display mb-1" style={{ fontSize: 18 }}>Rôles et permissions</h3>
-      <p className="meta mb-4">Le super admin a toutes les permissions de l'admin, plus la gestion de l'équipe, la configuration et le journal. Les adresses de SUPERADMIN_EMAIL (par défaut ADMIN_EMAIL) deviennent super admin à leur connexion.</p>
+      <p className="meta mb-4">Le préparateur et le service client ne voient ni les prix d'achat ni les bénéfices. Le super admin a toutes les permissions de l'admin, plus la gestion de l'équipe, la configuration et le journal. Les adresses de SUPERADMIN_EMAIL (par défaut ADMIN_EMAIL) deviennent super admin à leur connexion.</p>
       <table className="table perm-table">
         <thead><tr><th>Permission</th>{roles.map((r) => <th key={r}><RoleBadge role={r} /></th>)}</tr></thead>
         <tbody>
@@ -365,7 +365,7 @@ export default function AdminUsers({ me }) {
     <div className="grid gap-6" data-testid="admin-users">
       {s && (
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
-          {[["Comptes", s.total], ["Clients", s.by_role.member], ["Admins", s.by_role.admin], ["Super admins", s.by_role.superadmin],
+          {[["Comptes", s.total], ["Clients", s.by_role.member], ["Admins", s.by_role.admin + s.by_role.superadmin], ["Employés", s.by_role.preparateur + s.by_role.service_client],
             ["Suspendus", s.blocked], ["Nouveaux (30 j)", s.new_30d]].map(([k, v]) => (
             <div className="stat" key={k}><div className="k">{k}</div><div className="v">{v}</div></div>
           ))}

@@ -57,7 +57,7 @@ function Tiers({ editable }) {
 }
 
 // US-05.6: account history and administrative correction
-function AccountDrawer({ userId, onClose, onChanged }) {
+function AccountDrawer({ userId, editable, onClose, onChanged }) {
   const api = useAuthedApi();
   const [acc, setAcc] = useState(null);
   const [form, setForm] = useState({ points: "", reason: "", op_id: newOpId() });
@@ -91,14 +91,14 @@ function AccountDrawer({ userId, onClose, onChanged }) {
                 <div className="stat" key={k}><div className="k">{k}</div><div className="v">{v}</div></div>
               ))}
             </div>
-            <h4 className="od-title">Correction administrative</h4>
+            {editable && <><h4 className="od-title">Correction administrative</h4>
             <form className="od-box grid gap-2" onSubmit={submit} data-testid="admin-loyalty-adjust">
               <div className="flex gap-2 flex-wrap">
                 <input className="input" type="number" step={1} required placeholder="+20 ou −20" value={form.points} onChange={(e) => setForm({ ...form, points: e.target.value })} style={{ width: 130 }} data-testid="admin-loyalty-adjust-points" />
                 <input className="input flex-1" required minLength={3} maxLength={300} placeholder="Motif (obligatoire, historisé)" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} data-testid="admin-loyalty-adjust-reason" />
               </div>
               <button className="btn btn-ghost btn-sm w-fit" disabled={busy} data-testid="admin-loyalty-adjust-save">Appliquer la correction</button>
-            </form>
+            </form></>}
             <h4 className="od-title">Historique</h4>
             <table className="table">
               <tbody>
@@ -166,7 +166,7 @@ export default function AdminLoyalty({ me }) {
           </table>
         </div>
       </div>
-      {open && <AccountDrawer userId={open} onClose={() => setOpen(null)} onChanged={load} />}
+      {open && <AccountDrawer userId={open} editable={can(me, "loyalty.manage")} onClose={() => setOpen(null)} onChanged={load} />}
     </div>
   );
 }

@@ -65,7 +65,7 @@ def admin_api(monkeypatch):
     db, fs = SecDB(), FakeFS()
     monkeypatch.setattr(server, "db", db)
     monkeypatch.setattr(server, "images_fs", lambda: fs)
-    server.app.dependency_overrides[server.admin_only] = lambda: {"user_id": "a1", "email": "boss@x.tn", "role": "admin"}
+    server.app.dependency_overrides[server.products_only] = lambda: {"user_id": "a1", "email": "boss@x.tn", "role": "admin"}
     server.app.dependency_overrides[server.sensitive_limit] = lambda: None
     try:
         yield TestClient(server.app), db, fs

@@ -12,9 +12,10 @@ import AdminLoyalty from "@/pages/admin/AdminLoyalty";
 import AdminReviews from "@/pages/admin/AdminReviews";
 import AdminShipping from "@/pages/admin/AdminShipping";
 
-// [key, label, permission needed]: the site settings are for the super admin only
-const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits"], ["orders", "Commandes"], ["messages", "WhatsApp"], ["shipping", "Livraisons"], ["loyalty", "Fidélité"],
-  ["reviews", "Avis"], ["users", "Utilisateurs", "users.view"], ["settings", "Paramètres du site", "settings.manage"]];
+// [key, label, permission needed]: each role only sees its own tabs (the server checks every request too)
+const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits", "stock.manage"], ["orders", "Commandes", "orders.manage"],
+  ["messages", "WhatsApp", "messages.manage"], ["shipping", "Livraisons", "shipping.manage"], ["loyalty", "Fidélité", "loyalty.view"],
+  ["reviews", "Avis", "reviews.manage"], ["users", "Utilisateurs", "users.view"], ["settings", "Paramètres du site", "settings.manage"]];
 
 const Stats = () => {
   const api = useAuthedApi();
@@ -24,7 +25,7 @@ const Stats = () => {
   return (
     <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-4" data-testid="admin-stats">
       {[["Produits en vente", s.products_active ?? s.products], ["Stock faible / épuisé", `${s.products_low_stock ?? 0} / ${s.products_out_of_stock ?? 0}`],
-        ["Commandes", s.orders], ["En attente", s.pending], ["Chiffre d'affaires", tnd(s.revenue)], ["Produits inactifs", s.products_inactive ?? 0], ["Avis à modérer", s.reviews_pending ?? 0]].map(([k, v]) => (
+        ["Commandes", s.orders], ["En attente", s.pending], ...(s.revenue === undefined ? [] : [["Ventes confirmées", tnd(s.revenue)]]), ["Produits inactifs", s.products_inactive ?? 0], ["Avis à modérer", s.reviews_pending ?? 0]].map(([k, v]) => (
         <div className="stat" key={k}><div className="k">{k}</div><div className="v">{v}</div></div>
       ))}
     </div>
@@ -62,16 +63,18 @@ const Panel = () => {
   const staff = !!me && can(me, "admin.access") && !(me.mfa_required && !me.mfa_enabled);
   // The Messages tab refreshes the count itself
   useEffect(() => {
-    if (!staff || tab === "messages") return undefined;
+    if (!staff || !can(me, "messages.manage") || tab === "messages") return undefined;
     const check = () => { if (!document.hidden) api("get", "/admin/whatsapp/unread").then((r) => setUnread(r.unread)).catch(() => {}); };
     check();
     const timer = setInterval(check, 30000);
     return () => clearInterval(timer);
-  }, [api, staff, tab]);
+  }, [api, me, staff, tab]);
   if (!isLoaded || !me) return <div className="wrap empty">Chargement…</div>;
   if (!can(me, "admin.access")) return <div className="wrap empty" data-testid="admin-forbidden">Accès réservé à l'administrateur.</div>;
   if (me.mfa_required && !me.mfa_enabled) return <MfaRequired />;
   const tabs = TABS.filter(([, , perm]) => !perm || can(me, perm));
+  const shown = tabs.some(([k]) => k === tab) ? tab : "dashboard"; // a link to a tab this role does not have
+  const chatLink = can(me, "messages.manage") ? openChat : undefined;
   return (
     <div className="wrap" style={{ paddingTop: 48 }} data-testid="admin-page">
       <span className="eyebrow">Administration</span>
@@ -79,18 +82,18 @@ const Panel = () => {
       {/* <div className="meta mb-4" style={{ marginTop: -20 }} data-testid="admin-role">Connecté en tant que <span className={`status role-${me.role}`}>{ROLE_LABELS[me.role]}</span> {me.email}</div> */}
       <div className="tabs">
         {tabs.map(([k, l]) => (
-          <button key={k} className={`pill ${tab === k ? "active" : ""}`} onClick={() => openTab(k)} data-testid={`admin-tab-${k}`}>{l}{k === "messages" && unread > 0 && <span className="pill-count" data-testid="admin-messages-unread">{unread}</span>}</button>
+          <button key={k} className={`pill ${shown === k ? "active" : ""}`} onClick={() => openTab(k)} data-testid={`admin-tab-${k}`}>{l}{k === "messages" && unread > 0 && <span className="pill-count" data-testid="admin-messages-unread">{unread}</span>}</button>
         ))}
       </div>
-      {tab === "dashboard" && <><Stats /><div className="mt-8"><AdminOrders compact me={me} onChat={openChat} /></div></>}
-      {tab === "products" && <AdminCatalogue />}
-      {tab === "orders" && <AdminOrders me={me} onChat={openChat} />}
-      {tab === "messages" && <AdminWhatsapp key={chat} me={me} initial={chat} onUnread={setUnread} />}
-      {tab === "shipping" && <AdminShipping me={me} />}
-      {tab === "loyalty" && <AdminLoyalty me={me} />}
-      {tab === "reviews" && <AdminReviews />}
-      {tab === "users" && can(me, "users.view") && <AdminUsers me={me} />}
-      {tab === "settings" && can(me, "settings.manage") && <SiteSettings />}
+      {shown === "dashboard" && <><Stats /><div className="mt-8"><AdminOrders compact me={me} onChat={chatLink} /></div></>}
+      {shown === "products" && <AdminCatalogue me={me} />}
+      {shown === "orders" && <AdminOrders me={me} onChat={chatLink} />}
+      {shown === "messages" && <AdminWhatsapp key={chat} me={me} initial={chat} onUnread={setUnread} />}
+      {shown === "shipping" && <AdminShipping me={me} />}
+      {shown === "loyalty" && <AdminLoyalty me={me} />}
+      {shown === "reviews" && <AdminReviews />}
+      {shown === "users" && <AdminUsers me={me} />}
+      {shown === "settings" && <SiteSettings />}
     </div>
   );
 };

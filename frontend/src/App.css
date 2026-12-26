@@ -517,6 +517,7 @@ svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
 /* Admin > Utilisateurs: role badges, suspended rows, permission matrix */
 .status.role-superadmin { color: var(--sur-accent); background: var(--jaune); border-color: var(--jaune); }
 .status.role-admin { color: var(--jaune); border-color: var(--jaune-dim); }
+.status.role-preparateur, .status.role-service_client { color: #7cc4ff; border-color: #2d5a80; }
 .status.role-member { color: var(--gris); border-color: var(--ligne); }
 .status.user-blocked { color: #ff7b7b; border-color: #7a2d2d; }
 [data-mode="light"] .status.user-blocked { color: #b23b3b; border-color: #eab0b0; }

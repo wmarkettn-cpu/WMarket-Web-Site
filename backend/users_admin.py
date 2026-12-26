@@ -4,8 +4,11 @@ per-client figures and the audit log of administrative actions (collection admin
 Roles, from the most to the least powerful:
 - superadmin: everything an admin does, plus staff management (grant or take back the admin and
   super admin roles, suspend an admin), the site / loyalty / carrier configuration and the audit log.
-- admin: the daily back-office (catalogue, orders, shipping, reviews, loyalty accounts) and the
+- admin: the daily back-office (catalogue, orders, shipping, reviews, loyalty accounts, finances) and the
   client accounts (suspend, internal note), but not the roles.
+- preparateur: orders, shipping, returns and stock moves.
+- service_client: orders, WhatsApp and reviews; loyalty accounts read only.
+  Neither of these two ever receives purchase prices, margins or finances (finance.view).
 - member: a client.
 """
 import re
@@ -15,14 +18,24 @@ from typing import Optional
 
 from fastapi import HTTPException
 
-ROLES = ["superadmin", "admin", "member"]
+ROLES = ["superadmin", "admin", "preparateur", "service_client", "member"]
 DEFAULT_ROLE = "member"
-STAFF = ("superadmin", "admin")
+STAFF = ("superadmin", "admin", "preparateur", "service_client")
 RANK = {r: len(ROLES) - i for i, r in enumerate(ROLES)}
 
 # What each permission allows, in the words of the back-office (shown in Admin > Utilisateurs)
 PERMISSION_LABELS = {
-    "admin.access": "Accès au back-office (produits, commandes, livraisons, avis, comptes fidélité)",
+    "admin.access": "Ouvrir l'administration et consulter la liste des produits",
+    "orders.manage": "Commandes : saisie, statut, note, adresse, suivi",
+    "shipping.manage": "Livraisons : expéditions et enlèvements First Delivery",
+    "stock.manage": "Stock : retours, réceptions, inventaire, pertes, réapprovisionnement",
+    "messages.manage": "Conversations WhatsApp",
+    "reviews.manage": "Modération des avis",
+    "loyalty.view": "Voir les comptes fidélité",
+    "loyalty.manage": "Créer un compte fidélité, corriger des points",
+    "products.manage": "Créer, modifier, importer et supprimer des produits",
+    "promos.manage": "Codes promo",
+    "finance.view": "Prix d'achat, bons de commande, encaissements, dépenses et bénéfices",
     "users.view": "Voir les utilisateurs, leurs commandes et leur historique",
     "users.manage_members": "Suspendre / réactiver un client, note interne",
     "users.manage_staff": "Nommer ou retirer un admin / super admin, suspendre un admin",
@@ -34,7 +47,11 @@ PERMISSION_LABELS = {
 }
 PERMISSIONS = {
     "superadmin": list(PERMISSION_LABELS),
-    "admin": ["admin.access", "users.view", "users.manage_members"],
+    "admin": ["admin.access", "orders.manage", "shipping.manage", "stock.manage", "messages.manage", "reviews.manage",
+              "loyalty.view", "loyalty.manage", "products.manage", "promos.manage", "finance.view",
+              "users.view", "users.manage_members"],
+    "preparateur": ["admin.access", "orders.manage", "shipping.manage", "stock.manage"],
+    "service_client": ["admin.access", "orders.manage", "messages.manage", "reviews.manage", "loyalty.view"],
     "member": [],
 }
 
@@ -44,6 +61,7 @@ AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.s
                  "product.create", "product.update", "product.status", "product.delete", "product.import", "product.announce", "product.analyze", "file.upload",
                  "purchase.create", "purchase.update", "purchase.products", "purchase.delete",
                  "order.create", "order.status", "order.note", "order.delivery", "order.returns", "auth.mfa_denied",
+                 "stock.receive", "stock.adjust", "stock.inventory",
                  "whatsapp.command_denied", "whatsapp.delete")
 SEEN_EVERY = timedelta(minutes=10)
 SORTS = ("new", "old", "name", "orders", "spent", "active")

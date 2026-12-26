@@ -134,7 +134,7 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
       gender: GENDER_CATEGORIES.includes(f.category) ? f.gender || "" : "",
       price: Number(f.price), promo_price: hasPromo ? Number(f.promo_price) : null,
       promo_start: hasPromo ? f.promo_start || null : null, promo_end: hasPromo ? f.promo_end || null : null,
-      stock: Number(f.stock), low_stock_threshold: Number(f.low_stock_threshold || 0), status: f.status, loyalty_eligible: f.loyalty_eligible !== false,
+      stock: Number(f.stock), stock_seen: product.id ? product.stock : null, low_stock_threshold: Number(f.low_stock_threshold || 0), status: f.status, loyalty_eligible: f.loyalty_eligible !== false,
       purchase_price: f.purchase_price === "" ? null : Number(f.purchase_price), purchase_order_id: f.purchase_order_id || null,
       purchase_qty: f.purchase_order_id && f.purchase_qty !== "" ? Number(f.purchase_qty) : null,
       options: optText.split(",").map((s) => s.trim()).filter(Boolean),
