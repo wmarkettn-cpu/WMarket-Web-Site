@@ -10,11 +10,14 @@ import AdminUsers from "@/pages/admin/AdminUsers";
 import SiteSettings from "@/pages/admin/SiteSettings";
 import AdminLoyalty from "@/pages/admin/AdminLoyalty";
 import AdminReviews from "@/pages/admin/AdminReviews";
+import AdminFinance from "@/pages/admin/AdminFinance";
+import AdminPromos from "@/pages/admin/AdminPromos";
 import AdminShipping from "@/pages/admin/AdminShipping";
 
 // [key, label, permission needed]: each role only sees its own tabs (the server checks every request too)
 const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits", "stock.manage"], ["orders", "Commandes", "orders.manage"],
-  ["messages", "WhatsApp", "messages.manage"], ["shipping", "Livraisons", "shipping.manage"], ["loyalty", "Fidélité", "loyalty.view"],
+  ["messages", "WhatsApp", "messages.manage"], ["shipping", "Livraisons", "shipping.manage"], ["finance", "Finances", "finance.view"],
+  ["promos", "Codes promo", "promos.manage"], ["loyalty", "Fidélité", "loyalty.view"],
   ["reviews", "Avis", "reviews.manage"], ["users", "Utilisateurs", "users.view"], ["settings", "Paramètres du site", "settings.manage"]];
 
 const Stats = () => {
@@ -90,6 +93,8 @@ const Panel = () => {
       {shown === "orders" && <AdminOrders me={me} onChat={chatLink} />}
       {shown === "messages" && <AdminWhatsapp key={chat} me={me} initial={chat} onUnread={setUnread} />}
       {shown === "shipping" && <AdminShipping me={me} />}
+      {shown === "finance" && <AdminFinance />}
+      {shown === "promos" && <AdminPromos />}
       {shown === "loyalty" && <AdminLoyalty me={me} />}
       {shown === "reviews" && <AdminReviews />}
       {shown === "users" && <AdminUsers me={me} />}

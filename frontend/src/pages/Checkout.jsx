@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useUser } from "@clerk/react";
 import { toast } from "sonner";
-import { CheckCircle2, Banknote, Award } from "lucide-react";
+import { CheckCircle2, Banknote, Award, Tag } from "lucide-react";
 import { useCart } from "@/context/CartContext";
-import { useAuthedApi, tnd, pts, deliveryFor, GOUVERNORATS, imgUrl, addressLine, addressToCustomer } from "@/lib/api";
+import { useAuthedApi, tnd, pts, apiError, deliveryFor, GOUVERNORATS, imgUrl, addressLine, addressToCustomer } from "@/lib/api";
 import LocalityPicker from "@/components/shop/LocalityPicker";
 import { trackBeginCheckout, trackPurchase } from "@/lib/analytics";
 
@@ -24,6 +24,9 @@ export default function Checkout() {
   const [whatsapp, setWhatsapp] = useState(false); // explicit consent: never ticked in advance
   const [loyalty, setLoyalty] = useState(null); // the client's loyalty account
   const [tierId, setTierId] = useState(""); // points converted into a discount, "" = none
+  const [code, setCode] = useState("");
+  const [promo, setPromo] = useState(null); // { code, discount, subtotal } checked by the server for this basket
+  const [checking, setChecking] = useState(false);
   // Typing in a field means the order no longer uses the saved address as is
   const set = (k) => (e) => { setForm({ ...form, [k]: e.target.value, ...(k === "city" ? { locality_id: null } : {}) }); if (k !== "note") setPicked(""); };
   const pickLocality = (l) => { setForm({ ...form, locality_id: l ? l.locality_id : null, ...(l ? { delegation: l.delegation, locality: l.locality } : {}) }); setPicked(""); };
@@ -43,16 +46,27 @@ export default function Checkout() {
   // A tier is usable once the minimum is reached, with enough points, and when its value does not exceed the articles
   const usable = (t) => loyalty && loyalty.can_redeem && loyalty.balance >= t.points && t.value <= subtotal;
   const tier = loyalty?.tiers.find((t) => t.id === tierId && usable(t));
-  const discount = tier ? tier.value : 0;
+  const promoOk = promo && promo.subtotal === Math.round(subtotal * 1000) / 1000 ? promo : null; // the basket changed: check again
+  const discount = tier ? tier.value : promoOk ? promoOk.discount : 0;
   const total = subtotal + delivery - discount;
+
+  const lines = () => items.map((i) => ({ product_id: i.id, qty: i.qty, option: i.option }));
+  const applyCode = async () => {
+    if (!code.trim()) return;
+    setChecking(true);
+    try { setPromo(await api("post", "/promos/check", { code, items: lines() })); setTierId(""); }
+    catch (err) { setPromo(null); toast.error(apiError(err, "Code promo refusé")); }
+    finally { setChecking(false); }
+  };
 
   const submit = async (e) => {
     e.preventDefault();
+    if (code.trim() && !tier && !promoOk) return toast.error("Applique ton code promo ou efface-le avant de confirmer");
     if (!/^[0-9+\s]{8,}$/.test(form.phone)) return toast.error("Numéro de téléphone invalide");
     setLoading(true);
     try {
       const order = await api("post", "/orders", {
-        items: items.map((i) => ({ product_id: i.id, qty: i.qty, option: i.option })), customer: form, loyalty_tier: tier ? tier.id : null, whatsapp_consent: whatsapp });
+        items: lines(), customer: form, promo_code: promoOk && !tier ? promoOk.code : null, loyalty_tier: tier ? tier.id : null, whatsapp_consent: whatsapp });
       if (!picked && saveAddress && form.delegation && form.locality && /^\d{4}$/.test(form.postal_code)) {
         const { note, city, ...rest } = form;
         api("post", "/addresses", { ...rest, gouvernorat: city }).catch(() => toast.error("Commande envoyée, mais l'adresse n'a pas pu être enregistrée"));
@@ -139,7 +153,7 @@ export default function Checkout() {
                 </button>
                 {loyalty.tiers.map((t) => (
                   <button type="button" key={t.id} disabled={!usable(t)} className={`address-pick ${tier?.id === t.id ? "active" : ""}`}
-                    onClick={() => setTierId(t.id)} data-testid={`checkout-loyalty-${t.id}`}>
+                    onClick={() => { setTierId(t.id); setPromo(null); setCode(""); }} data-testid={`checkout-loyalty-${t.id}`}>
                     <b>−{tnd(t.value)}</b> <span className="meta">pour {pts(t.points)}</span>
                     <div className="meta">{!loyalty.can_redeem ? `Dès ${pts(loyalty.min_balance)} cumulés` : loyalty.balance < t.points ? `Il te manque ${pts(t.points - loyalty.balance)}` : t.value > subtotal ? "Supérieur au montant des articles" : `Reste ${pts(loyalty.balance - t.points)}`}</div>
                   </button>
@@ -147,6 +161,16 @@ export default function Checkout() {
               </div>
             </div>
           )}
+          <div className="field" data-testid="checkout-promo">
+            <label><Tag size={13} className="inline y" /> Code promo (facultatif)</label>
+            <div className="flex gap-2">
+              <input className="input mono" maxLength={40} value={code} onChange={(e) => { setCode(e.target.value.toUpperCase()); setPromo(null); }}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyCode(); } }} data-testid="checkout-promo-input" />
+              <button type="button" className="btn btn-ghost btn-sm" disabled={checking || !code.trim()} onClick={applyCode} data-testid="checkout-promo-apply">{checking ? "…" : "Appliquer"}</button>
+            </div>
+            {promoOk && <div className="meta y" data-testid="checkout-promo-ok">Code {promoOk.code} appliqué : −{tnd(promoOk.discount)}</div>}
+            {loyalty?.tiers.length > 0 && <div className="meta">Non cumulable avec une réduction fidélité.</div>}
+          </div>
           <div className="flex items-center gap-2 meta mb-5"><Banknote size={15} className="y" /> Tu paies en espèces au livreur à la réception.</div>
           <button className="btn btn-primary w-full" disabled={loading} data-testid="checkout-submit-button">{loading ? "Envoi…" : `Confirmer · ${tnd(total)}`}</button>
         </form>
@@ -163,6 +187,7 @@ export default function Checkout() {
             <div className="line"><span>Sous-total</span><span>{tnd(subtotal)}</span></div>
             <div className="line"><span>Livraison</span><span>{delivery === 0 ? "Gratuite" : tnd(delivery)}</span></div>
             {tier && <div className="line"><span>Réduction fidélité · {pts(tier.points)}</span><span className="y" data-testid="checkout-loyalty-discount">−{tnd(discount)}</span></div>}
+            {!tier && promoOk && <div className="line"><span>Code promo · {promoOk.code}</span><span className="y" data-testid="checkout-promo-discount">−{tnd(discount)}</span></div>}
             <div className="line total"><span>Total</span><b data-testid="checkout-total">{tnd(total)}</b></div>
           </div>
         </div>

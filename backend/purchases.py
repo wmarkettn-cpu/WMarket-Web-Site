@@ -6,7 +6,7 @@
   creation, unique (index), never changed by its content and never reused, even after a deletion.
 - Sales are read from the orders, never stored: a unit counts as sold once its order is confirmed, shipped or
   delivered, minus the units returned. A pending order is shown but not counted; a cancelled one is ignored.
-- Turnover is what clients really pay for the articles: the loyalty discount is prorated, delivery excluded.
+- Turnover is what clients really pay for the articles: the loyalty or promo discount is prorated, delivery excluded.
 
 Purchase prices are internal: server.public_view() only lets a fixed list of fields out to the shop.
 """
@@ -25,7 +25,7 @@ STATUSES = ["brouillon", "commande", "recu", "cloture"]
 SOLD_STATUSES = ("confirmee", "en_preparation", "expediee", "livree")
 NO_ORDER = "none"  # pseudo id: the products that are in no purchase order
 ORDER_FIELDS = {"_id": 0, "id": 1, "number": 1, "created_at": 1, "status": 1, "customer.full_name": 1, "customer.phone": 1,
-                "loyalty_discount": 1, "items.product_id": 1, "items.option": 1, "items.price": 1, "items.qty": 1,
+                "loyalty_discount": 1, "promo_discount": 1, "items.product_id": 1, "items.option": 1, "items.price": 1, "items.qty": 1,
                 "items.returned_qty": 1}
 PRODUCT_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "brand": 1, "images": 1, "price": 1, "stock": 1, "status": 1,
                   "is_deleted": 1, "created_at": 1, "purchase_order_id": 1, "purchase_price": 1, "purchase_qty": 1,
@@ -54,7 +54,8 @@ def order_sales(order: dict) -> Dict[str, List[dict]]:
     """{product_id: [sale lines]} of one order."""
     items = order.get("items", [])
     gross = sum(i["price"] * i["qty"] for i in items)
-    paid = 1 - min(1, (order.get("loyalty_discount") or 0) / gross) if gross else 1
+    off = (order.get("loyalty_discount") or 0) + (order.get("promo_discount") or 0)
+    paid = 1 - min(1, off / gross) if gross else 1
     customer = order.get("customer") or {}
     out: Dict[str, List[dict]] = {}
     for i in items:

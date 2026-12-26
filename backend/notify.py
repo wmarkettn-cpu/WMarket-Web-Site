@@ -179,6 +179,9 @@ def _wrap(title: str, intro: str, order: dict, extra: str = "") -> str:
     c = order["customer"]
     discount = (f'<tr><td></td><td style="padding:8px;color:#666">Réduction fidélité</td>'
                 f'<td style="text-align:right">−{_fmt(order["loyalty_discount"])}</td></tr>') if order.get("loyalty_discount") else ""
+    if order.get("promo_discount"):
+        discount += (f'<tr><td></td><td style="padding:8px;color:#666">Code promo {html.escape((order.get("promo") or {}).get("code", ""))}</td>'
+                     f'<td style="text-align:right">−{_fmt(order["promo_discount"])}</td></tr>')
     return f"""<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#111">
 <div style="background:#0a0a0a;color:#FFD300;padding:18px 22px;font-weight:bold;font-size:20px">WMARKET</div>
 <div style="padding:22px;border:1px solid #eee;border-top:0">
@@ -331,6 +334,18 @@ def notify_review_request(order: dict) -> list[dict]:
               f'<p><a href="{link}" style="background:#FFD300;color:#111;padding:10px 16px;text-decoration:none;'
               f'font-weight:bold;display:inline-block">Donner mon avis</a></p>'),
         text)]
+
+
+def notify_low_stock(products: list) -> list[dict]:
+    """Daily e-mail to the shop: the products that just went under their alert threshold."""
+    n = len(products)
+    label = [f"{p.get('name', '')} ({p.get('sku', '')}) : " + (f"{p['stock']} en stock" if (p.get("stock") or 0) > 0 else "épuisé") for p in products]
+    link = f"{site_url()}/admin?tab=products"
+    rows = "".join(f"<li>{html.escape(x)}</li>" for x in label[:100]) + (f"<li>… et {n - 100} autre(s)</li>" if n > 100 else "")
+    body = (f'<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#111"><h2>{n} produit(s) à réapprovisionner</h2>'
+            f'<ul>{rows}</ul><p><a href="{html.escape(link)}">Voir les quantités conseillées</a> (Produits &gt; Stock &gt; À commander)</p></div>')
+    text = f"{n} produit(s) à réapprovisionner :\n" + "\n".join(f"- {x}" for x in label) + f"\n\n{link}"
+    return _send_all([lambda to=to: send_email(to, f"Stock faible : {n} produit(s)", body, text) for to in admin_emails()])
 
 
 def notify_new_message(contact: dict) -> list[dict]:

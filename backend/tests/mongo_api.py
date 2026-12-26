@@ -1,15 +1,22 @@
-"""API tests on a real MongoDB (its own database, dropped at the end): TEST_MONGO_URL=mongodb://127.0.0.1:27017 pytest"""
+"""API tests on a real MongoDB: TEST_MONGO_URL=mongodb://127.0.0.1:27017 pytest
+
+One database per test process, emptied after each test (creating the indexes takes seconds) and dropped at the end."""
+import atexit
 import os
 import uuid
 
 import pytest
 from fastapi.testclient import TestClient
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import MongoClient
 
 try:
     from backend import server
 except ModuleNotFoundError:
     import server
+
+NAME = f"wm_test_{uuid.uuid4().hex[:10]}"
+_ready = []
 
 ADMIN = {"user_id": "a1", "email": "admin@x.tn", "role": "admin"}
 BOSS = {"user_id": "s1", "email": "boss@x.tn", "role": "superadmin"}
@@ -54,6 +61,22 @@ class Api:
     def status(self, o, status, code=200):
         return ok(self.patch(f"/api/admin/orders/{o['id']}/status", json={"status": status, "notify": False}), code)
 
+    def parcel(self, o, code, at=None, **kw):
+        """A parcel of this order, in this state at the carrier (2 delivered, 5 returned...)."""
+        doc = {"id": uuid.uuid4().hex, "order_id": o["id"], "order_number": o["number"], "status": "sent", "state_code": code,
+               "barcode": str(uuid.uuid4().int)[:12], "state_at": at or server.now_iso(), "created_at": server.now_iso(),
+               "payload": {"Produit": {"prix": o["total"]}}, **kw}
+
+        async def insert():
+            await server.db.shipments.insert_one(dict(doc))
+        self.run(insert)
+        return doc
+
+    def set(self, collection, flt, values):
+        async def update():
+            await server.db[collection].update_many(flt, {"$set": values})
+        self.run(update)
+
     def returns(self, o, *lines, code=200):
         """lines: (index, qty, damaged)"""
         return ok(self.post(f"/api/admin/orders/{o['id']}/returns",
@@ -66,11 +89,18 @@ def api(monkeypatch):
     if not url:
         pytest.skip("TEST_MONGO_URL not set")
     client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=5000)
-    name = f"wm_test_{uuid.uuid4().hex[:10]}"
-    monkeypatch.setattr(server, "db", client[name])
+    monkeypatch.setattr(server, "db", client[NAME])
+    if not _ready:
+        _ready.append(True)
+        atexit.register(lambda: MongoClient(url, serverSelectionTimeoutMS=5000).drop_database(NAME))
+    else:
+        monkeypatch.setattr(server, "INDEXES", {})
 
     async def nothing(*_, **__):
         return []
+    async def empty():
+        for name in await client[NAME].list_collection_names():
+            await client[NAME][name].delete_many({})
     monkeypatch.setattr(server, "seed_products", nothing)
     monkeypatch.setattr(server, "run_notifications", nothing)
     monkeypatch.setattr(server.rate_limit, "SENSITIVE_PER_MINUTE", 10000)
@@ -81,7 +111,7 @@ def api(monkeypatch):
         with TestClient(server.app) as c:
             c.portal.call(server.ensure_indexes)
             yield Api(c, actor)
-            c.portal.call(client.drop_database, name)
+            c.portal.call(empty)
     finally:
         server.app.dependency_overrides.clear()
         client.close()

@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { Search, RefreshCw, Download, Printer, Mail, MessageCircle, Phone, Bell, BellOff, Check, Plus } from "lucide-react";
 import { useAuthedApi, tnd, imgUrl, STATUS_LABELS, apiError, fdTone, can } from "@/lib/api";
 import OrderDetail from "@/pages/admin/OrderDetail";
+import RiskBadge from "@/pages/admin/RiskBadge";
 import NewOrder from "@/pages/admin/NewOrder";
 import { NEXT_STEP, NEXT_LABEL, itemRef, waLink, timeAgo, exportCsv, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
 
@@ -92,7 +93,7 @@ export default function AdminOrders({ compact = false, me, onChat }) {
 
   const onUpdated = useCallback((u) => {
     // The order stays visible (even if it no longer matches the filter) until the next refresh
-    setOrders((list) => (list || []).map((o) => (o.id === u.id ? u : o)));
+    setOrders((list) => (list || []).map((o) => (o.id === u.id ? { risk: o.risk, ...u } : o)));
     api("get", "/admin/orders/summary").then((s) => { known.current = s.counts.en_attente; setSummary(s); }).catch(() => {});
   }, [api]);
   const changeStatus = useOrderActions(api, onUpdated);
@@ -216,6 +217,7 @@ export default function AdminOrders({ compact = false, me, onChat }) {
                 <span className="mono y" style={{ fontWeight: 700 }}>{o.number}</span>
                 <span className={`status ${o.status}`}>{STATUS_LABELS[o.status]}</span>
                 <span className="meta" title={new Date(o.created_at).toLocaleString("fr-TN")}>{timeAgo(o.created_at)}</span>
+                <RiskBadge risk={o.risk} />
                 {o.source === "admin" && <span className="tag-note admin" title={`Saisie par ${o.created_by || "l'admin"} · client sans compte`}>Saisie admin</span>}
                 {o.client_action && <span className="tag-note">{o.client_action === "annulee" ? "Annulée par le client" : "Modifiée par le client"}</span>}
                 {o.customer.note && <span className="tag-note" title={o.customer.note}>Note client</span>}

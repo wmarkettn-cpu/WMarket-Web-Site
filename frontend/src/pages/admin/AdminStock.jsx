@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ChevronLeft, ChevronRight, ClipboardList, PackagePlus, PackageMinus, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, ClipboardList, PackagePlus, PackageMinus, Search, X } from "lucide-react";
 import { useAuthedApi, apiError, can, fmtDateTime, imgUrl, tnd, STOCK_REASON_LABELS } from "@/lib/api";
 
 const URL = "/admin/stock";
@@ -222,7 +222,70 @@ function Inventory() {
   );
 }
 
-const VIEWS = [["moves", "Mouvements"], ["inventory", "Inventaire"]];
+/** What to buy again, by supplier when this role may see them. */
+function Reorder({ me }) {
+  const api = useAuthedApi();
+  const [data, setData] = useState(null);
+  const [cover, setCover] = useState("");
+  const [busy, setBusy] = useState(false);
+  const show = (r) => { setData(r); setCover(r.cover_days); };
+  useEffect(() => { api("get", `${URL}/reorder`).then(show).catch((e) => toast.error(apiError(e))); }, [api]);
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try { show(await api("put", `${URL}/reorder`, { cover_days: Number(cover) })); } catch (err) { toast.error(apiError(err)); } finally { setBusy(false); }
+  };
+  const download = async () => {
+    try {
+      const a = document.createElement("a");
+      a.href = window.URL.createObjectURL(await api("get", `${URL}/reorder/export`, undefined, { responseType: "blob" }));
+      a.download = "a-commander.xlsx";
+      a.click();
+      window.URL.revokeObjectURL(a.href);
+    } catch { toast.error("Export impossible"); }
+  };
+  if (!data) return <div className="empty">Chargement…</div>;
+  const costs = can(me, "finance.view");
+  const groups = {};
+  data.items.forEach((x) => { (groups[x.supplier] = groups[x.supplier] || []).push(x); });
+  return (
+    <div data-testid="stock-reorder">
+      <form className="flex gap-3 items-center flex-wrap mb-3" onSubmit={save}>
+        <span className="meta">Quantités pour couvrir</span>
+        <input className="input po-input po-qty" type="number" min={1} max={365} step={1} required value={cover} onChange={(e) => setCover(e.target.value)} aria-label="Jours à couvrir" data-testid="reorder-cover" />
+        <span className="meta">jours de ventes</span>
+        <button className="btn btn-ghost btn-sm" disabled={busy || Number(cover) === data.cover_days}>Recalculer</button>
+        <button type="button" className="btn btn-primary btn-sm" disabled={!data.items.some((x) => x.suggested)} onClick={download} data-testid="reorder-export"><Download size={14} /> Excel</button>
+      </form>
+      <p className="meta mb-4">Calcul : ventes par jour des 30 derniers jours × {data.cover_days} jours − stock. Un produit sous son seuil qui ne se vend pas est listé sans quantité.</p>
+      {Object.entries(groups).map(([supplier, rows]) => (
+        <div key={supplier}>
+          {costs && <h4 className="od-title">{supplier || "Sans fournisseur"} <span className="meta">({rows.length} produit(s) · {tnd(rows.reduce((s, x) => s + (x.purchase_total || 0), 0))})</span></h4>}
+          <div className="panel overflow-x-auto mb-4" style={{ padding: 0 }}>
+            <table className="table">
+              <thead><tr><th></th><th>Produit</th><th className="text-right">Stock</th><th className="text-right">Vendus 30 j</th><th className="text-right">Tient encore</th><th className="text-right">À commander</th>{costs && <th className="text-right">Coût</th>}</tr></thead>
+              <tbody>
+                {rows.map((x) => (
+                  <tr key={x.id}>
+                    <td>{x.image && <img src={imgUrl(x.image)} alt="" className="w-10 h-10 object-cover rounded-sm bg-white" />}</td>
+                    <td>{x.name}<div className="meta">{x.sku}{x.low && " · sous le seuil"}</div></td>
+                    <td className="mono text-right">{x.stock}</td><td className="mono text-right">{x.sold_30d}</td>
+                    <td className="mono text-right">{x.days_left === null ? "—" : `${x.days_left} j`}</td>
+                    <td className="mono text-right"><b className={x.suggested ? "y" : "meta"}>{x.suggested || "—"}</b></td>
+                    {costs && <td className="mono text-right">{!x.suggested ? "—" : x.purchase_total === null ? <span className="meta">prix manquant</span> : tnd(x.purchase_total)}</td>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))}
+      {!data.items.length && <div className="empty">Rien à commander pour l'instant.</div>}
+    </div>
+  );
+}
+
+const VIEWS = [["moves", "Mouvements"], ["inventory", "Inventaire"], ["reorder", "À commander"]];
 
 /** Admin > Produits > Stock: why the stock changed, receptions, losses and inventory. */
 export default function AdminStock({ me }) {
@@ -234,6 +297,7 @@ export default function AdminStock({ me }) {
       </div>
       {view === "moves" && <Moves me={me} />}
       {view === "inventory" && <Inventory />}
+      {view === "reorder" && <Reorder me={me} />}
     </div>
   );
 }

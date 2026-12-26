@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Truck, RefreshCw, Printer, Ban, Copy, AlertTriangle, Send, MapPin, Link2 } from "lucide-react";
 import { useAuthedApi, apiError, fmtDateTime, tnd, SHIPMENT_STATUS_LABELS, fdTone } from "@/lib/api";
+import RiskBadge from "@/pages/admin/RiskBadge";
 import LocalityPicker from "@/components/shop/LocalityPicker";
 
 const ACTIVE = ["sending", "sent", "failed", "unknown"];
@@ -143,6 +144,7 @@ export default function ShipmentPanel({ order: o, onUpdated }) {
           {active?.status === "unknown" && (
             <label className="check mb-2"><input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} /> Je confirme que le colis n'existe pas chez First Delivery (renvoi sans vérification)</label>
           )}
+          {o.risk?.level && <div className="od-note mb-3"><RiskBadge risk={o.risk} /> Appelle ce client avant d'envoyer le colis.</div>}
           <button className="btn btn-primary btn-sm" disabled={busy || !preview?.payload} onClick={create} data-testid="shipment-create">
             <Send size={13} /> {active ? "Relancer l'envoi" : "Créer l'expédition First Delivery"}
           </button>

@@ -185,6 +185,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .stat .v { font-family: var(--display); font-weight: 700; font-size: 34px; margin-top: 8px; color: var(--jaune); }
 .table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .table th { font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--gris); text-align: left; padding: 10px; border-bottom: 1px solid var(--ligne); }
+.table th.text-right { text-align: right; }
 .table td { padding: 12px 10px; border-bottom: 1px solid var(--ligne); vertical-align: middle; }
 .status { font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; padding: 4px 9px; border-radius: 999px; border: 1px solid var(--ligne); white-space: nowrap; }
 .status.en_attente { color: var(--jaune); border-color: var(--jaune-dim); }
@@ -519,6 +520,19 @@ svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
 .status.role-admin { color: var(--jaune); border-color: var(--jaune-dim); }
 .status.role-preparateur, .status.role-service_client { color: #7cc4ff; border-color: #2d5a80; }
 .status.role-member { color: var(--gris); border-color: var(--ligne); }
+.status.risk-warn { color: #e0a43a; border-color: rgba(224, 164, 58, .45); }
+.status.risk-high { color: #ff7b7b; border-color: #7a2d2d; }
+[data-mode="light"] .status.risk-warn { color: #8a5a00; border-color: #e0c080; }
+[data-mode="light"] .status.risk-high { color: #b23b3b; border-color: #eab0b0; }
+/* Finance chart: two series, checked for colour-blind readers on the dark and the light panel */
+.viz, .chart-tip { --viz-1: #338ced; --viz-2: #e76624; }
+[data-mode="light"] .viz, [data-mode="light"] .chart-tip { --viz-1: #257de0; --viz-2: #f47230; }
+.chart-tip { background: var(--noir); border: 1px solid var(--ligne); border-radius: 6px; padding: 10px 12px; min-width: 200px; font-size: 12px; }
+.chart-tip i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; }
+.meta.trend-good { color: #6be39b; }
+.meta.trend-bad { color: #ff7b7b; }
+[data-mode="light"] .meta.trend-good { color: #1f7a47; }
+[data-mode="light"] .meta.trend-bad { color: #b23b3b; }
 .status.user-blocked { color: #ff7b7b; border-color: #7a2d2d; }
 [data-mode="light"] .status.user-blocked { color: #b23b3b; border-color: #eab0b0; }
 .user-row { cursor: pointer; }

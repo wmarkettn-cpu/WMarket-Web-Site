@@ -143,6 +143,7 @@ class FakeDB:
         self.users = Collection()
         self.admin_audit = Collection()
         self.stock_moves = Collection()
+        self.shipments = Collection()
 
 
 def run(coro):
@@ -207,7 +208,7 @@ def test_redemption_rules():
 
 def test_order_totals_free_delivery_decided_before_discount():
     t = server.order_totals(500, {"discount": 25})
-    assert t == {"subtotal": 500, "delivery_fee": 0, "loyalty_discount": 25, "total": 475}
+    assert t == {"subtotal": 500, "delivery_fee": 0, "loyalty_discount": 25, "promo_discount": 0, "total": 475}
     assert server.order_totals(100, None)["total"] == 108
 
 

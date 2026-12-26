@@ -51,12 +51,21 @@ export function timeAgo(iso) {
 
 const csvCell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
 
+export function downloadCsv(name, rows) {
+  const csv = "\uFEFF" + rows.map((r) => r.map((v) => csvCell(typeof v === "number" ? String(v).replace(".", ",") : v)).join(";")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
 export function exportCsv(orders) {
-  const head = ["Numéro", "Date", "Statut", "Client", "Téléphone", "E-mail", "Ville", "Adresse", "Articles", "Réfs", "Sous-total", "Livraison", "Réduction fidélité", "Total", "Note client", "Note admin"];
+  const head = ["Numéro", "Date", "Statut", "Client", "Téléphone", "E-mail", "Ville", "Adresse", "Articles", "Réfs", "Sous-total", "Livraison", "Réduction fidélité", "Code promo", "Réduction promo", "Total", "Note client", "Note admin"];
   const rows = orders.map((o) => [
     o.number, fmtDate(o.created_at), STATUS_LABELS[o.status], o.customer.full_name, o.customer.phone, o.email, o.customer.city, o.customer.address,
     o.items.map((i) => `${i.name}${i.option ? ` (${i.option})` : ""} x${i.qty}`).join(" | "), o.items.map(itemRef).join(" | "),
-    o.subtotal, o.delivery_fee, o.loyalty_discount || 0, o.total, o.customer.note, o.admin_note,
+    o.subtotal, o.delivery_fee, o.loyalty_discount || 0, o.promo?.code || "", o.promo_discount || 0, o.total, o.customer.note, o.admin_note,
   ]);
   const csv = "﻿" + [head, ...rows].map((r) => r.map(csvCell).join(";")).join("\r\n");
   const a = document.createElement("a");
@@ -80,7 +89,7 @@ export function printSlips(orders) {
       <table><thead><tr><th></th><th>Article</th><th>Réf.</th><th>Qté</th><th>Prix</th></tr></thead><tbody>
       ${o.items.map((i) => `<tr><td><img src="${esc(absImg(i.image))}"></td><td>${esc(i.name)}${i.option ? ` · ${esc(i.option)}` : ""}<br><small>${esc(i.brand || "")}</small></td><td class="m">${esc(itemRef(i))}</td><td>${i.qty}</td><td class="r">${esc(tnd(i.price * i.qty))}</td></tr>`).join("")}
       </tbody></table>
-      <div class="tot"><div>Sous-total : ${esc(tnd(o.subtotal))}</div><div>Livraison : ${esc(tnd(o.delivery_fee))}</div>${o.loyalty_discount ? `<div>Réduction fidélité : −${esc(tnd(o.loyalty_discount))}</div>` : ""}<div class="big">À encaisser : ${esc(tnd(o.total))}</div></div>
+      <div class="tot"><div>Sous-total : ${esc(tnd(o.subtotal))}</div><div>Livraison : ${esc(tnd(o.delivery_fee))}</div>${o.loyalty_discount ? `<div>Réduction fidélité : −${esc(tnd(o.loyalty_discount))}</div>` : ""}${o.promo_discount ? `<div>Code promo ${esc(o.promo?.code)} : −${esc(tnd(o.promo_discount))}</div>` : ""}<div class="big">À encaisser : ${esc(tnd(o.total))}</div></div>
       <footer>Paiement à la livraison · Merci pour votre commande !</footer>
     </section>`).join("");
   const w = window.open("", "_blank");
