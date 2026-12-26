@@ -56,7 +56,7 @@ def test_unusable_answers_become_clear_errors(response, status):
     assert e.value.status == status
 
 
-@pytest.mark.parametrize("provider,key", [("gemini", "GEMINI_API_KEY"), ("claude", "ANTHROPIC_API_KEY")])
+@pytest.mark.parametrize("provider,key", [(k, p["key"]) for k, p in pv.PROVIDERS.items()])
 def test_without_a_key_the_admin_is_told(monkeypatch, provider, key):
     monkeypatch.delenv(key, raising=False)
     with pytest.raises(pv.VisionError) as e:
@@ -65,16 +65,19 @@ def test_without_a_key_the_admin_is_told(monkeypatch, provider, key):
 
 
 def test_service_choice(monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    for p in pv.PROVIDERS.values():
+        monkeypatch.delenv(p["key"], raising=False)
+    monkeypatch.setenv("XAI_API_KEY", "x")
+    assert pv.active_provider(None) == "grok"
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     assert pv.active_provider(None) == "claude" and pv.active_provider("gemini") == "gemini"
     monkeypatch.setenv("GEMINI_API_KEY", "x")
     assert pv.active_provider(None) == "gemini" and pv.active_provider("claude") == "claude"
 
 
-def gemini(monkeypatch, *replies):
-    """Plays the given (status, body) replies; returns the number of calls made so far."""
-    monkeypatch.setenv("GEMINI_API_KEY", "x")
+def gemini(monkeypatch, *replies, key="GEMINI_API_KEY"):
+    """Plays the given (status, body) replies; returns the calls made so far."""
+    monkeypatch.setenv(key, "x")
     calls = []
 
     def post(url, **kw):
@@ -120,3 +123,62 @@ def test_check_accepts_a_picture_without_product(monkeypatch):
     asyncio.run(pv.check("gemini", CATS))
     with pytest.raises(pv.VisionError):
         asyncio.run(pv.check("gemini", CATS))
+
+
+def other_answer(provider, raw=None, done=True, **over):
+    text = json.dumps({**GOOD, **over}) if raw is None else raw
+    if provider == "grok":
+        return {"status": "completed" if done else "incomplete", "output": [
+            {"type": "reasoning"}, {"type": "message", "content": [{"type": "output_text", "text": text}]}]}
+    return {"model": "m", "choices": [{"finish_reason": "stop" if done else "length", "message": {"content": text}}]}
+
+
+OTHERS = ["groq", "openrouter", "grok"]
+
+
+@pytest.mark.parametrize("provider", OTHERS)
+def test_other_services_are_read_after_one_retry(monkeypatch, provider):
+    calls = gemini(monkeypatch, (503, {}), (200, other_answer(provider)), key=pv.PROVIDERS[provider]["key"])
+    assert ask(provider)["name"] == "Montre Casio F-91W" and len(calls) == 2
+    assert calls[0]["headers"]["Authorization"] == "Bearer x"
+    sent = json.dumps(calls[0]["json"])
+    assert "data:image/png;base64,YWJj" in sent and calls[0]["json"]["model"] == pv.PROVIDERS[provider]["model"]
+
+
+@pytest.mark.parametrize("provider", OTHERS)
+def test_other_services_unusable_answers(monkeypatch, provider):
+    key = pv.PROVIDERS[provider]["key"]
+    for reply, status in [(other_answer(provider, done=False), 502), (other_answer(provider, raw="no"), 502), ({}, 502),
+                          (other_answer(provider, is_product=False), 422)]:
+        gemini(monkeypatch, (200, reply), key=key)
+        with pytest.raises(pv.VisionError) as e:
+            ask(provider)
+        assert e.value.status == status
+
+
+def test_groq_free_plan_limits():
+    r = pv.build_chat_request("groq", [(b"abc", "image/png")] * 4, CATS, {"mode": [f"S{i}" for i in range(40)]})
+    text, *images = r["messages"][1]["content"]
+    assert len(images) == pv.GROQ_MAX_PHOTOS and "S9" in text["text"] and "S10" not in text["text"]
+
+
+def test_json_in_a_code_block_is_read():
+    assert pv.read_chat_response(other_answer("openrouter", raw="```json\n" + json.dumps(GOOD) + "\n```"), SLUGS)["brand"] == "Casio"
+
+
+@pytest.mark.parametrize("provider,reply,status,word", [
+    ("grok", (400, {"code": "invalid-argument", "error": "Incorrect API key provided."}), 503, "XAI_API_KEY"),
+    ("grok", (403, {"code": "x", "error": "Your team has no credits"}), 503, "Crédit"),
+    ("groq", (401, {"error": {"message": "Invalid API Key"}}), 503, "GROQ_API_KEY"),
+    ("groq", (413, {"error": {"message": "Request too large, tokens per minute"}}), 503, "une seule photo"),
+    ("groq", (429, {"error": {"message": "Limit reached on requests per day (RPD)"}}), 503, "demain"),
+    ("groq", (429, {"error": {"message": "Limit reached on tokens per minute (TPM)"}}), 503, "minute"),
+    ("openrouter", (429, {"error": {"message": "Rate limit exceeded: free-models-per-day. Add 10 credits", "code": 429}}), 503, "demain"),
+    ("openrouter", (404, {"error": {"message": "No endpoints found", "code": 404}}), 503, "Privacy"),
+    ("openrouter", (200, {"error": {"message": "Provider failed", "code": 502}}), 502, "échoué"),
+    ("openrouter", (400, {}), 502, "échoué")])
+def test_other_services_failures_are_explained(monkeypatch, provider, reply, status, word):
+    gemini(monkeypatch, reply, key=pv.PROVIDERS[provider]["key"])
+    with pytest.raises(pv.VisionError) as e:
+        ask(provider)
+    assert e.value.status == status and word in e.value.message

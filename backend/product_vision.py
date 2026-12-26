@@ -1,8 +1,9 @@
 """Product form filled from photos: an AI reads the pictures and proposes the product's fields.
 
 Nothing is saved here: the admin checks the proposal in the form, completes the price and the stock, then saves.
-Two services, chosen in Admin > Paramètres du site: Google Gemini (free quota) and Claude (paid). Each needs its key
-(GEMINI_API_KEY, ANTHROPIC_API_KEY) in the Vercel env vars, or in .env.local on a local machine.
+The service is chosen in Admin > Paramètres du site: Google Gemini, Groq and OpenRouter (free quotas), Claude and Grok
+(paid). Each needs its key (see PROVIDERS) in the Vercel env vars, or in .env.local on a local machine.
+Groq (runs open models, free) and Grok (xAI's model, paid) are two unrelated companies.
 """
 import base64
 import json
@@ -21,12 +22,19 @@ logger = logging.getLogger(__name__)
 MODEL = "claude-opus-5-6"
 GEMINI_MODEL = "gemini-3.8-flash"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
-# In order of preference while the admin has not chosen
+GROK_URL = "https://api.grok.com/v1/responses"
+CHAT_URLS = {"groq": "https://api.groq.com/openai/v1/chat/completions",
+             "openrouter": "https://openrouter.ai/api/v1/chat/completions"}
+# In order of preference while the admin has not chosen: the free ones first
 PROVIDERS = {"gemini": {"name": "Google Gemini", "model": GEMINI_MODEL, "key": "GEMINI_API_KEY"},
-             "claude": {"name": "Claude (Anthropic)", "model": MODEL, "key": "ANTHROPIC_API_KEY"}}
+             "groq": {"name": "Groq (Qwen)", "model": "qwen/qwen3.8-27b", "key": "GROQ_API_KEY"},
+             "openrouter": {"name": "OpenRouter", "model": "openrouter/free", "key": "OPENROUTER_API_KEY"},
+             "claude": {"name": "Claude (Anthropic)", "model": MODEL, "key": "ANTHROPIC_API_KEY"},
+             "grok": {"name": "Grok (xAI)", "model": "grok-4.7", "key": "XAI_API_KEY"}}
 MAX_PHOTOS = 4
+GROQ_MAX_PHOTOS = 2  # its free plan takes 8000 tokens a minute, answer included, and a photo costs 2048
 MAX_PHOTO_BYTES = 3_700_000  # the API takes 5 MB per image once base64-encoded
-PHOTO_TYPES = {"image/jpeg", "image/png", "image/webp"}  # read by both services
+PHOTO_TYPES = {"image/jpeg", "image/png", "image/webp"}  # read by all the services
 TIMEOUT = 90  # seconds, per attempt
 # Same limits as ProductIn (server.py)
 LIMITS = {"name": 200, "name_ar": 200, "brand": 100, "subcategory": 80}
@@ -55,6 +63,9 @@ Champs :
 - price : le prix en dinars tunisiens s'il est écrit lisiblement sur une étiquette, sinon null. N'estime jamais un prix.
 - confidence : haute si le modèle exact est identifié, moyenne si seul le type ou la marque l'est, faible sinon.
 - to_check : en une phrase courte, ce que le vendeur doit vérifier en priorité ; vide si rien de particulier."""
+
+
+REFUSED = "L'IA n'a pas pu traiter ces photos : remplis la fiche à la main"
 
 
 class VisionError(Exception):
@@ -135,10 +146,43 @@ def build_gemini_request(photos: list, categories: list, subcategories: dict) ->
     }
 
 
+def data_url(data: bytes, ctype: str) -> str:
+    return f"data:{ctype};base64,{base64.standard_b64encode(data).decode('ascii')}"
+
+
+def build_grok_request(photos: list, categories: list, subcategories: dict) -> dict:
+    return {
+        "model": PROVIDERS["grok"]["model"], "store": False, "max_output_tokens": 16000, "reasoning": {"effort": "low"},
+        "input": [{"role": "system", "content": SYSTEM},
+                  {"role": "user", "content": [{"type": "input_image", "image_url": data_url(*p), "detail": "high"} for p in photos]
+                   + [{"type": "input_text", "text": instruction(categories, subcategories)}]}],
+        "text": {"format": {"type": "json_schema", "name": "fiche_produit", "strict": True,
+                            "schema": schema([c["slug"] for c in categories])}},
+    }
+
+
+def build_chat_request(provider: str, photos: list, categories: list, subcategories: dict) -> dict:
+    """Groq or OpenRouter request (OpenAI's chat format)."""
+    if provider == "groq":
+        photos = photos[:GROQ_MAX_PHOTOS]
+        subcategories = {k: v[:10] for k, v in subcategories.items()}
+        extra = {"max_completion_tokens": 1800, "reasoning_effort": "none"}
+    else:  # only the free models that can follow the schema
+        extra = {"max_tokens": 8000, "provider": {"require_parameters": True}}
+    return {
+        "model": PROVIDERS[provider]["model"], **extra,
+        "messages": [{"role": "system", "content": SYSTEM},
+                     {"role": "user", "content": [{"type": "text", "text": instruction(categories, subcategories)}]
+                      + [{"type": "image_url", "image_url": {"url": data_url(*p)}} for p in photos]}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "fiche_produit", "strict": True,
+                                                                   "schema": schema([c["slug"] for c in categories])}},
+    }
+
+
 def read_response(response, slugs: list) -> dict:
     """Claude's answer as a checked proposal."""
     if response.stop_reason == "refusal":
-        raise VisionError(422, "L'IA n'a pas pu traiter ces photos : remplis la fiche à la main")
+        raise VisionError(422, REFUSED)
     texts = [b.text for b in response.content if b.type == "text"]
     done = response.stop_reason == "end_turn" and texts
     return read_proposal(texts[-1] if done else "", slugs, response.stop_reason)
@@ -149,6 +193,26 @@ def read_gemini_response(data: dict, slugs: list) -> dict:
              for c in s.get("content") or [] if c.get("type") == "text"]
     done = data.get("status") == "completed"
     return read_proposal("".join(texts) if done else "", slugs, f"{data.get('status')} {data.get('errors') or ''}")
+
+
+def read_grok_response(data: dict, slugs: list) -> dict:
+    parts = [c for o in data.get("output") or [] if o.get("type") == "message" for c in o.get("content") or []]
+    if any(c.get("type") == "refusal" for c in parts):
+        raise VisionError(422, REFUSED)
+    done = data.get("status") == "completed"
+    return read_proposal("".join(c.get("text") or "" for c in parts if c.get("type") == "output_text") if done else "",
+                         slugs, f"{data.get('status')} {data.get('incomplete_details') or ''}")
+
+
+def read_chat_response(data: dict, slugs: list) -> dict:
+    choice = (data.get("choices") or [{}])[0]
+    message, reason = choice.get("message") or {}, choice.get("finish_reason")
+    if message.get("refusal") or reason == "content_filter":
+        raise VisionError(422, REFUSED)
+    text = (message.get("content") or "").strip() if reason == "stop" else ""
+    if text.startswith("```"):  # some free models wrap the JSON in a code block
+        text = text.strip("`").removeprefix("json").strip()
+    return read_proposal(text, slugs, f"{data.get('model')} {reason}")
 
 
 def read_proposal(text: str, slugs: list, state: str) -> dict:
@@ -174,22 +238,30 @@ def read_proposal(text: str, slugs: list, state: str) -> dict:
 async def analyze(photos: list, categories: list, subcategories: dict, provider: str) -> dict:
     if not has_key(provider):
         p = PROVIDERS[provider]
-        raise VisionError(503, f"{p['name']} n'est pas configuré : ajoute {p['key']} dans Vercel, ou choisis l'autre IA dans Paramètres du site")
+        raise VisionError(503, f"{p['name']} n'est pas configuré : ajoute {p['key']} dans Vercel, ou choisis une autre IA dans Paramètres du site")
+    slugs = [c["slug"] for c in categories]
     if provider == "gemini":
         data = await run_in_threadpool(call_gemini, build_gemini_request(photos, categories, subcategories))
-        return read_gemini_response(data, [c["slug"] for c in categories])
+        return read_gemini_response(data, slugs)
+    if provider == "grok":
+        data = await run_in_threadpool(call_bearer, provider, GROK_URL, build_grok_request(photos, categories, subcategories))
+        return read_grok_response(data, slugs)
+    if provider in CHAT_URLS:
+        data = await run_in_threadpool(call_bearer, provider, CHAT_URLS[provider],
+                                       build_chat_request(provider, photos, categories, subcategories))
+        return read_chat_response(data, slugs)
     return await ask_claude(photos, categories, subcategories)
 
 
-def call_gemini(body: dict) -> dict:
+def post(provider: str, url: str, headers: dict, body: dict) -> tuple:
+    """(HTTP status, JSON answer), after one more try when the service is failing."""
     for attempt in (1, 2):
         try:
-            r = requests.post(GEMINI_URL, json=body, timeout=TIMEOUT,
-                              headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"].strip(), "Api-Revision": "2026-05-20"})
+            r = requests.post(url, json=body, timeout=TIMEOUT, headers=headers)
         except requests.RequestException as exc:
-            logger.error("product photos: Gemini unreachable: %s", type(exc).__name__)
+            logger.error("product photos: %s unreachable: %s", provider, type(exc).__name__)
             raise VisionError(504, "L'IA met trop de temps à répondre : réessaie")
-        if r.status_code not in (500, 503) or attempt == 2:
+        if r.status_code not in (500, 502, 503) or attempt == 2:
             break
     try:
         data = r.json()
@@ -197,18 +269,51 @@ def call_gemini(body: dict) -> dict:
         data = {}
     if isinstance(data, list) and data:  # Google wraps some errors in a list
         data = data[0]
-    if r.ok and isinstance(data, dict):
+    return r.status_code, data if isinstance(data, dict) else {}
+
+
+def call_gemini(body: dict) -> dict:
+    status, data = post("gemini", GEMINI_URL, {"x-goog-api-key": os.environ["GEMINI_API_KEY"].strip(), "Api-Revision": "2026-05-20"}, body)
+    if status < 400:
         return data
-    error = (data.get("error") if isinstance(data, dict) else None) or {}
+    error = data.get("error") or {}
     code, message = str(error.get("code", "")), str(error.get("message", ""))
-    logger.error("product photos: Gemini error %s %s: %s", r.status_code, code, message[:500])
-    if r.status_code in (401, 403) or "api key" in message.lower():
+    logger.error("product photos: Gemini error %s %s: %s", status, code, message[:500])
+    if status in (401, 403) or "api key" in message.lower():
         raise VisionError(503, "Clé GEMINI_API_KEY refusée : vérifie-la dans les variables d'environnement")
-    if r.status_code == 429:
-        raise VisionError(503, "Quota gratuit de Gemini épuisé pour aujourd'hui : réessaie demain, ou choisis Claude dans Paramètres du site"
+    if status == 429:
+        raise VisionError(503, "Quota gratuit de Gemini épuisé pour aujourd'hui : réessaie demain, ou choisis une autre IA dans Paramètres du site"
                           if code == "quota_exceeded" or "perday" in json.dumps(error).lower() else "Limite de Gemini atteinte : réessaie dans une minute")
-    if r.status_code == 503:
+    if status == 503:
         raise VisionError(503, "Gemini est surchargé pour le moment : réessaie dans quelques minutes")
+    raise VisionError(502, "L'analyse des photos a échoué : réessaie")
+
+
+def call_bearer(provider: str, url: str, body: dict) -> dict:
+    """Grok, Groq and OpenRouter: same authentication, errors told in slightly different shapes."""
+    p = PROVIDERS[provider]
+    status, data = post(provider, url, {"Authorization": f"Bearer {os.environ[p['key']].strip()}"}, body)
+    error = data.get("error")
+    if status < 400 and not error:
+        return data
+    if status < 400:  # OpenRouter may report the failure of the model it picked in a 200 answer
+        code = error.get("code") if isinstance(error, dict) else None
+        status = code if isinstance(code, int) else 502
+    logger.error("product photos: %s error %s: %s", provider, status, str(error or data)[:500])
+    text = json.dumps(data).lower()
+    if status == 402 or (status in (403, 429) and provider == "grok" and "credit" in text):
+        raise VisionError(503, f"Crédit {p['name']} épuisé : recharge le compte, ou choisis une autre IA dans Paramètres du site")
+    if status in (401, 403) or "api key" in text:
+        raise VisionError(503, f"Clé {p['key']} refusée : vérifie-la dans les variables d'environnement")
+    if status == 413:
+        raise VisionError(503, f"Photos trop lourdes pour {p['name']} : essaie avec une seule photo, ou choisis une autre IA dans Paramètres du site")
+    if status == 429:
+        raise VisionError(503, f"Quota gratuit de {p['name']} épuisé pour aujourd'hui : réessaie demain, ou choisis une autre IA dans Paramètres du site"
+                          if "per day" in text or "per-day" in text else f"Limite de {p['name']} atteinte : réessaie dans une minute")
+    if status == 404 and provider == "openrouter":
+        raise VisionError(503, "Aucun modèle gratuit disponible : autorise les modèles gratuits dans openrouter.ai > Settings > Privacy, ou réessaie plus tard")
+    if status == 503:
+        raise VisionError(503, f"{p['name']} est surchargé pour le moment : réessaie dans quelques minutes")
     raise VisionError(502, "L'analyse des photos a échoué : réessaie")
 
 

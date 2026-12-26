@@ -5,7 +5,10 @@ import { useAuthedApi, apiError } from "@/lib/api";
 
 const NOTES = {
   gemini: "Gratuit dans la limite d'un quota. Google peut utiliser les photos envoyées pour améliorer ses produits, et des personnes peuvent les relire.",
+  groq: "Gratuit : environ 100 analyses par jour. Lit les 2 premières photos seulement. À ne pas confondre avec Grok.",
+  openrouter: "Gratuit : environ 50 analyses par jour. Le modèle change d'une analyse à l'autre, la qualité aussi. Selon le modèle, les photos peuvent servir à l'entraînement.",
   claude: "Payant : chaque analyse est facturée sur ton crédit Anthropic. Les photos sont conservées 30 jours.",
+  grok: "Payant : chaque analyse est facturée sur ton crédit xAI. Les photos sont conservées 30 jours.",
 };
 
 // The AI that reads product photos in the product form. Its keys are server environment variables
