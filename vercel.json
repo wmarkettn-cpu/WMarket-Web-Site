@@ -15,7 +15,8 @@
     }
   },
   "crons": [
-    { "path": "/api/cron/first-delivery", "schedule": "0 5 * * *" }
+    { "path": "/api/cron/first-delivery", "schedule": "0 5 * * *" },
+    { "path": "/api/cron/whatsapp", "schedule": "30 5 * * *" }
   ],
   "rewrites": [
     {

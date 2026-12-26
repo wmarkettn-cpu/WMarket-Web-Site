@@ -19,6 +19,7 @@ export default function NewOrder({ onClose, onCreated }) {
   const [adminNote, setAdminNote] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [notifyClient, setNotifyClient] = useState(true);
+  const [consent, setConsent] = useState(false);
   const [q, setQ] = useState("");
   const [results, setResults] = useState([]);
   const [lines, setLines] = useState([]); // { product, option, qty }
@@ -61,7 +62,7 @@ export default function NewOrder({ onClose, onCreated }) {
     try {
       const order = await api("post", "/admin/orders", {
         items: lines.map((l) => ({ product_id: l.product.id, qty: l.qty, option: l.option })),
-        customer, email: email.trim(), confirm, notify: notifyClient, admin_note: adminNote,
+        customer, email: email.trim(), confirm, notify: notifyClient, admin_note: adminNote, whatsapp_consent: consent,
       });
       notifFailures(order.notifications).forEach((m) => toast.error(m));
       toast.success(`Commande ${order.number} créée · ${tnd(order.total)}`);
@@ -161,6 +162,10 @@ export default function NewOrder({ onClose, onCreated }) {
           <label className="check">
             <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} data-testid="admin-new-order-confirm" />
             Créer directement en « Confirmée » <span className="meta">(le stock est réservé tout de suite)</span>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} data-testid="admin-new-order-consent" />
+            Le client accepte de recevoir le suivi sur WhatsApp <span className="meta">(demande-lui ; sa réponse est enregistrée)</span>
           </label>
           <label className="check">
             <input type="checkbox" checked={notifyClient} onChange={(e) => setNotifyClient(e.target.checked)} data-testid="admin-new-order-notify" />

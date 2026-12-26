@@ -160,7 +160,7 @@ def test_access_and_connection(wa, monkeypatch):
     monkeypatch.delenv("SITE_URL", raising=False)
     ok(wa.post("/api/admin/notifications/webhook"))
     assert [c[:2] for c in calls] == [("GET", "app"), ("POST", "777/subscriptions"), ("POST", "222/subscribed_apps")]
-    assert calls[1][2]["json"]["callback_url"] == "https://www.wmarket.tn/api/whatsapp/webhook"
+    assert calls[1][2]["json"]["callback_url"] == "https://www.wmarket.tn/api/v1/whatsapp/webhook"
     ok(post(wa, text()))
     s = wa.get("/api/admin/notifications/settings")
     assert s.json()["whatsapp_reception"] and s.json()["webhook_last_at"] and "app-secret" not in s.text

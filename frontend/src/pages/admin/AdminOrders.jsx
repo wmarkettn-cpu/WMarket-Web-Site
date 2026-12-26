@@ -118,7 +118,7 @@ export default function AdminOrders({ compact = false, me, onChat }) {
 
   // FD-04: one First Delivery batch (100 max) for the selected confirmed orders
   const bulkShip = async () => {
-    const targets = selectedOrders.filter((o) => o.status === "confirmee" && !["sent", "sending"].includes(o.shipment?.status));
+    const targets = selectedOrders.filter((o) => ["confirmee", "en_preparation"].includes(o.status) && !["sent", "sending"].includes(o.shipment?.status));
     if (!targets.length) return toast.error("Sélectionne des commandes confirmées pas encore expédiées");
     if (targets.length > 100) return toast.error("100 commandes maximum par lot First Delivery");
     if (!window.confirm(`Créer ${targets.length} expédition(s) First Delivery ?`)) return;
@@ -177,6 +177,7 @@ export default function AdminOrders({ compact = false, me, onChat }) {
             {selectedOrders.length > 0 && (
               <div className="flex gap-2 flex-wrap">
                 <button className="btn btn-ghost btn-sm" onClick={() => bulk("confirmee")}>Confirmer</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => bulk("en_preparation")}>Préparer</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => bulk("expediee")}>Expédier</button>
                 <button className="btn btn-ghost btn-sm" onClick={bulkShip} data-testid="admin-orders-bulk-ship">Créer expéditions First Delivery</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => bulk("livree")}>Livrer</button>

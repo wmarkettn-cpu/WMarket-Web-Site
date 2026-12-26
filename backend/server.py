@@ -34,7 +34,7 @@ try:
     from backend.storage import get_object, APP_NAME
     from backend import product_import, notify, loyalty, reviews, notifications
     from backend import first_delivery as fd
-    from backend import users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_inbox, product_vision
+    from backend import users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_commands, wa_inbox, product_vision
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
     from storage import get_object, APP_NAME
@@ -49,6 +49,7 @@ except ModuleNotFoundError:
     import purchases
     import purchase_export
     import whatsapp
+    import wa_commands
     import wa_inbox
     import product_vision
 
@@ -176,6 +177,13 @@ INDEXES: dict[str, list[IndexModel]] = {
     "wa_messages": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("contact_id", ASCENDING), ("at", DESCENDING)], name="contact_at"),
+        IndexModel([("at", DESCENDING)], name="at_desc"),
+        IndexModel([("retry.next_at", ASCENDING)], name="retry_due", sparse=True),
+        IndexModel([("expires_at", ASCENDING)], name="expires", expireAfterSeconds=0),
+    ],
+    "wa_events": [
+        IndexModel([("key", ASCENDING)], name="key", unique=True),
+        IndexModel([("processed", ASCENDING), ("received_at", DESCENDING)], name="processed_received"),
         IndexModel([("expires_at", ASCENDING)], name="expires", expireAfterSeconds=0),
     ],
     # Request counters (rate_limit.py): one per key and minute, deleted once the window is over
@@ -205,11 +213,12 @@ def docs_settings(live: bool) -> dict:
 
 app = FastAPI(**docs_settings(IS_LIVE))
 api_router = APIRouter(prefix="/api")
+api_v1 = APIRouter(prefix="/api/v1")
 logger = logging.getLogger(__name__)
 
 DELIVERY_FEE = 8.0
 FREE_DELIVERY_FROM = 500.0
-ORDER_STATUSES = ["en_attente", "confirmee", "expediee", "livree", "annulee"]
+ORDER_STATUSES = ["en_attente", "confirmee", "en_preparation", "expediee", "livree", "annulee"]
 CATEGORIES = [
     {"slug": "chaussures", "name": "Chaussures", "ar": "أحذية", "icon": "Footprints"},
     {"slug": "electronique", "name": "Électronique", "ar": "إلكترونيك", "icon": "Headphones"},
@@ -515,6 +524,7 @@ class OrderIn(BaseModel):
     items: List[OrderItemIn] = Field(min_length=1)
     customer: CustomerIn
     loyalty_tier: Optional[str] = Field(default=None, max_length=40)  # points converted into a discount
+    whatsapp_consent: Optional[bool] = None  # the checkout box; None = not asked (order edited later)
 
 
 class AdminOrderIn(BaseModel):
@@ -525,6 +535,7 @@ class AdminOrderIn(BaseModel):
     confirm: bool = False  # created directly as « confirmée » (stock taken now)
     notify: bool = True  # tell the client (e-mail and WhatsApp, whichever is available)
     admin_note: str = Field(default="", max_length=2000)
+    whatsapp_consent: Optional[bool] = None  # the client told the shop whether they accept WhatsApp messages
 
 
 class StatusIn(BaseModel):
@@ -598,11 +609,14 @@ async def run_notifications(fn, *args) -> list:
     res = res if isinstance(res, list) else [res]
     for r in res:  # order updates also show in the client's WhatsApp conversation
         log = r.pop("log", None)
-        if log and fn is not notify.send_test:
+        if r["channel"] == "whatsapp":
             try:
-                await wa_inbox.record_sent(db, {"phone": r["to"]}, r["message_id"], log["text"], "système", log["name"])
+                await wa_inbox.note_health(db, r.get("error", ""))
+                if log and fn is not notify.send_test and await wa_inbox.record_result(db, r, log):
+                    r["error"] += " (nouvel essai automatique prévu)"
             except Exception as exc:
-                logger.error("WhatsApp message %s not stored: %s", r["message_id"], exc)
+                logger.error("WhatsApp message to %s not stored: %s", r["to"], exc)
+        r.pop("retry", None)
     return [{**r, "at": now_iso()} for r in res]
 
 
@@ -837,6 +851,7 @@ async def notification_settings(_: dict = Depends(require_permission("settings.m
     return {**await run_in_threadpool(notify.settings_view), "webhook_last_at": seen.get("webhook_last_at")}
 
 
+@api_v1.post("/whatsapp/connect")
 @api_router.post("/admin/notifications/webhook")
 async def connect_whatsapp_webhook(admin: dict = Depends(require_permission("settings.manage"))):
     """Asks Meta to send the clients' WhatsApp messages to the published site."""
@@ -858,6 +873,7 @@ async def test_notifications(body: NotificationTestIn, admin: dict = Depends(req
     return {"results": sent}
 
 
+@api_v1.post("/whatsapp/templates")
 @api_router.post("/admin/notifications/templates")
 async def submit_whatsapp_templates(admin: dict = Depends(require_permission("settings.manage"))):
     """Submits to Meta the WhatsApp message templates it does not have yet."""
@@ -1042,6 +1058,17 @@ async def sync_loyalty(order: dict, by: str = "system", cause: str = "") -> None
         logger.error("loyalty sync failed for order %s: %s", order.get("number"), exc)
 
 
+CONSENT_TEXT = "J'accepte de recevoir le suivi de ma commande sur WhatsApp à ce numéro."
+
+
+def consent_record(accepted: Optional[bool], phone: str, source: str, by: str) -> dict:
+    """Proof of the client's choice, kept with the order. Empty when the question was not asked."""
+    if accepted is None:
+        return {}
+    return {"whatsapp_consent": {"accepted": accepted, "at": now_iso(), "phone": whatsapp.phone_e164(phone), "source": source,
+                                 "by": by, "text": CONSENT_TEXT}}
+
+
 async def new_order_number() -> str:
     number = f"WM-{random.randint(100000, 999999)}"
     for _ in range(10):
@@ -1069,6 +1096,7 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
         "loyalty": redeem, "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
         "history": [{"status": "en_attente", "at": created, "by": "client"}],
         "admin_note": "", "notifications": [], "stock_taken": False,
+        **consent_record(body.whatsapp_consent, customer["phone"], "checkout", "client"),
     }
     if redeem:  # points are taken first (atomic, balance checked), and given back if the order is not saved
         await loyalty.move_order_points(db, order, "redeemed", redeem["points_used"], by="client", min_balance=min_balance)
@@ -1134,7 +1162,8 @@ async def update_my_order(order_id: str, body: OrderIn, member: dict = Depends(c
     items, subtotal = await priced_items(body.items)
     # The points discount chosen at checkout is kept (it cannot be changed here)
     return await _client_change(current, {"items": items, "customer": await checked_customer(body.customer),
-                                          **order_totals(subtotal, current.get("loyalty"))}, "modifiee")
+                                          **order_totals(subtotal, current.get("loyalty")),
+                                          **consent_record(body.whatsapp_consent, body.customer.phone, "checkout", "client")}, "modifiee")
 
 
 @api_router.post("/orders/{order_id}/cancel")
@@ -1728,7 +1757,7 @@ async def admin_orders_summary(_: dict = Depends(admin_only)):
             "notifications": notify.config()}
 
 
-STOCK_HOLDING_STATUSES = {"confirmee", "expediee", "livree"}
+STOCK_HOLDING_STATUSES = {"confirmee", "en_preparation", "expediee", "livree"}
 
 
 def _holds_stock(order: dict) -> bool:
@@ -1765,6 +1794,13 @@ async def set_order_status(order_id: str, body: StatusIn, admin: dict = Depends(
         raise HTTPException(status_code=404, detail="Commande introuvable")
     if current["status"] == body.status:
         return with_refs(current)
+    return await change_order_status(current, body, admin)
+
+
+async def change_order_status(current: dict, body: StatusIn, admin: dict) -> dict:
+    """Stock, loyalty, history, audit and client notification of a status change, from the back-office or from a
+    WhatsApp command. Refused if the order is no longer as `current`."""
+    order_id = current["id"]
     had, want = _holds_stock(current), body.status in STOCK_HOLDING_STATUSES
     move = -1 if want and not had else (+1 if had and not want else 0)
     if move:
@@ -1819,7 +1855,7 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(admin_onl
         "loyalty": None, "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
         "history": [{"status": "en_attente", "at": created, "by": by, "action": "creee_admin"}],
         "admin_note": body.admin_note.strip(), "notifications": [], "stock_taken": False,
-        "source": "admin", "created_by": by,
+        "source": "admin", "created_by": by, **consent_record(body.whatsapp_consent, customer["phone"], "admin", by),
     }
     if body.confirm:  # taken now, as a confirmation would (refused if the stock is short)
         await _restock(order, -1)
@@ -1899,6 +1935,7 @@ async def set_order_returns(order_id: str, body: ReturnsIn, admin: dict = Depend
     return with_refs(o)
 
 
+@api_v1.post("/whatsapp/orders/{order_id}/notify")
 @api_router.post("/admin/orders/{order_id}/notify")
 async def resend_order_notification(order_id: str, _: dict = Depends(admin_only)):
     o = await db.orders.find_one({"id": order_id}, {"_id": 0})
@@ -2151,7 +2188,7 @@ async def admin_audit(action: Optional[str] = None, target_id: Optional[str] = N
 async def loyalty_overview(user_id: str, account: dict) -> dict:
     """Balance, totals, tiers and history of one account, plus the points of orders not delivered yet."""
     settings = await loyalty.load_settings(db)
-    open_orders = await db.orders.find({"user_id": user_id, "status": {"$in": ["en_attente", "confirmee", "expediee"]}},
+    open_orders = await db.orders.find({"user_id": user_id, "status": {"$in": ["en_attente", "confirmee", "en_preparation", "expediee"]}},
                                        {"_id": 0, "items": 1, "loyalty": 1}).to_list(200)
     unlocked = loyalty.can_redeem(account["balance"], settings["min_balance"])
     tiers = [{**t, "affordable": unlocked and account["balance"] >= t["points"]} for t in settings["tiers"] if t["active"]]
@@ -2376,7 +2413,7 @@ async def carrier_localities(gouvernorat: Optional[str] = None, q: Optional[str]
 
 async def _to_ship(limit: int = 200) -> list:
     """FD-US-033: confirmed orders with no shipment at the carrier yet, and why each one can or cannot be sent."""
-    query = {"status": "confirmee", "$or": [{"shipment": None}, {"shipment.status": {"$in": ["failed", "unknown", "cancelled"]}}]}
+    query = {"status": {"$in": ["confirmee", "en_preparation"]}, "$or": [{"shipment": None}, {"shipment.status": {"$in": ["failed", "unknown", "cancelled"]}}]}
     orders = await db.orders.find(query, {"_id": 0, "id": 1, "number": 1, "customer": 1, "total": 1, "status": 1, "items": 1,
                                           "created_at": 1, "shipment": 1}).sort("created_at", 1).to_list(limit)
     ids = {o["customer"].get("locality_id") for o in orders if o.get("customer", {}).get("locality_id")}
@@ -2546,12 +2583,16 @@ async def carrier_logs(ok: Optional[bool] = None, operation: Optional[str] = Que
     return {"items": items, "total": total, "page": page, "pages": max(1, -(-total // 50))}
 
 
+def check_cron(authorization: str) -> None:
+    """Vercel Cron (vercel.json) sends `Authorization: Bearer $CRON_SECRET`."""
+    secret = os.environ.get("CRON_SECRET", "")
+    if not secret or not hmac.compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
+        raise HTTPException(status_code=401, detail="Non autorisé")
+
+
 @api_router.get("/cron/first-delivery")
 async def cron_first_delivery(authorization: str = Header(default="")):
-    """Vercel Cron (vercel.json): sends `Authorization: Bearer $CRON_SECRET`."""
-    secret = os.environ.get("CRON_SECRET", "")
-    if not secret or not hmac.compare_digest(authorization, f"Bearer {secret}"):
-        raise HTTPException(status_code=401, detail="Non autorisé")
+    check_cron(authorization)
     return await fd.run_scheduled(db)
 
 
@@ -2559,6 +2600,7 @@ async def cron_first_delivery(authorization: str = Header(default="")):
 WA = "/admin/whatsapp"
 
 
+@api_v1.get("/whatsapp/webhook")
 @api_router.get("/whatsapp/webhook")
 async def verify_whatsapp_webhook(request: Request):
     """Meta checks the address once: it expects its challenge back."""
@@ -2568,6 +2610,7 @@ async def verify_whatsapp_webhook(request: Request):
     return Response(q.get("hub.challenge", ""), media_type="text/plain")
 
 
+@api_v1.post("/whatsapp/webhook")
 @api_router.post("/whatsapp/webhook")
 async def receive_whatsapp(request: Request):
     """Incoming messages and delivery statuses, signed by Meta. An error here makes Meta send them again later."""
@@ -2578,11 +2621,75 @@ async def receive_whatsapp(request: Request):
         payload = json.loads(body)
     except ValueError:
         raise HTTPException(status_code=400, detail="JSON invalide")
-    alerts = await wa_inbox.handle(db, payload if isinstance(payload, dict) else {})
+    payload = payload if isinstance(payload, dict) else {}
+    key = await wa_inbox.begin_event(db, body, payload)
+    if not key:  # sent again by Meta, already processed
+        return {"ok": True}
+    try:
+        todo = await wa_inbox.handle(db, payload)
+    except Exception as exc:
+        logger.exception("WhatsApp webhook not processed")
+        await wa_inbox.end_event(db, key, payload, type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Événement non traité")
+    await wa_inbox.end_event(db, key, payload)
     await db.settings.update_one({"_id": "whatsapp"}, {"$set": {"webhook_last_at": now_iso()}}, upsert=True)
-    for contact in alerts[:5]:
+    # The messages are stored: nothing below may fail the call, or Meta would send them again for nothing
+    for command in todo["command"]:
+        await answer_command(command)
+    for d in todo["denied"]:
+        await users_admin.log(db, {"user_id": f"whatsapp:{d['phone']}", "email": f"+{d['phone']} (WhatsApp)"}, "whatsapp.command_denied",
+                              details={"number": d["number"], "command": d["action"]})
+    for contact in todo["alert"][:5]:
         await run_notifications(notify.notify_new_message, contact)
+    await wa_retries()
     return {"ok": True}
+
+
+async def wa_retries() -> None:
+    try:
+        await wa_inbox.retry_due(db)
+    except Exception as exc:
+        logger.error("WhatsApp retries failed: %s", exc)
+
+
+async def run_command(command: dict) -> str:
+    """Applies an order command from an allowed phone. Returns the answer to send back."""
+    action, number = command["action"], command["number"]
+    if not number:
+        return wa_commands.HELP
+    order = await db.orders.find_one({"number": number}, {"_id": 0})
+    if not order:
+        return f"Commande {number} introuvable."
+    await db.wa_messages.update_one({"id": command["id"]}, {"$set": {"order_id": order["id"], "order_number": number}})
+    label, (status, allowed_from) = notify.STATUS_LABELS[order["status"]], wa_commands.ACTIONS[action]
+    if status is None:
+        return f"{number} : {label}\nClient : {order['customer']['full_name']}\nTotal : {order['total']:g} DT"
+    if order["status"] == status:
+        return f"{number} est déjà « {label} »."
+    if order["status"] not in allowed_from:
+        return f"Action refusée : {number} est « {label} », {action} n'est pas possible."
+    before = len(order.get("notifications") or [])
+    who = {"user_id": f"whatsapp:{command['phone']}", "email": f"+{command['phone']} (WhatsApp)", "role": "admin"}
+    try:
+        order = await change_order_status(order, StatusIn(status=status), who)
+    except HTTPException as exc:
+        return f"{number} non modifiée : {exc.detail}"
+    told = any(n.get("ok") for n in (order.get("notifications") or [])[before:])
+    return f"{number} : {notify.STATUS_LABELS[status]} ✅" + ("" if told or not notify.client_channels(order) else "\nLe client n'a pas pu être prévenu.")
+
+
+async def answer_command(command: dict) -> None:
+    try:
+        reply = await run_command(command)
+    except Exception:
+        logger.exception("WhatsApp command failed")
+        reply = "Erreur : vérifie la commande dans l'administration."
+    try:
+        message_id, error = await run_in_threadpool(whatsapp.send_text, command["contact"], reply)
+        if not error:
+            await wa_inbox.record_sent(db, command["contact"], message_id, reply, "système")
+    except Exception as exc:
+        logger.error("WhatsApp command answer not sent: %s", exc)
 
 
 class WhatsappTextIn(BaseModel):
@@ -2591,6 +2698,15 @@ class WhatsappTextIn(BaseModel):
 
 class WhatsappQuestionIn(BaseModel):
     order_id: str
+
+
+class WhatsappSendIn(WhatsappTextIn):
+    phone: str = Field(min_length=8, max_length=20)
+
+
+class WhatsappSettingsIn(BaseModel):
+    command_phones: List[str] = Field(max_length=10)  # may change orders from WhatsApp; empty = nobody
+    retention_days: Optional[int] = Field(default=None, ge=30, le=3650)  # None = messages are kept
 
 
 async def wa_contact(contact_id: str) -> dict:
@@ -2602,15 +2718,18 @@ async def wa_contact(contact_id: str) -> dict:
 
 @api_router.get(f"{WA}/unread")
 async def whatsapp_unread(_: dict = Depends(admin_only)):
-    """Conversations with a message nobody has opened yet (badge of the Messages tab)."""
+    """Conversations with a message nobody has opened yet (badge of the WhatsApp tab)."""
+    await wa_retries()
     return {"unread": await db.wa_contacts.count_documents({"unread": {"$gt": 0}}), "enabled": whatsapp.enabled()}
 
 
+@api_v1.get("/whatsapp/conversations")
 @api_router.get(f"{WA}/conversations")
 async def whatsapp_conversations(q: str = Query(default="", max_length=80), _: dict = Depends(admin_only)):
     return {"items": await wa_inbox.conversations(db, q), "enabled": whatsapp.enabled()}
 
 
+@api_v1.get("/whatsapp/conversations/{contact_id}")
 @api_router.get(f"{WA}/conversations/{{contact_id}}")
 async def whatsapp_conversation(contact_id: str, _: dict = Depends(admin_only)):
     contact = await wa_contact(contact_id)
@@ -2628,6 +2747,7 @@ async def read_whatsapp_conversation(contact_id: str, _: dict = Depends(admin_on
     return {"ok": True}
 
 
+@api_v1.post("/whatsapp/conversations/{contact_id}/messages", status_code=201)
 @api_router.post(f"{WA}/conversations/{{contact_id}}/messages", status_code=201)
 async def send_whatsapp_message(contact_id: str, body: WhatsappTextIn, admin: dict = Depends(admin_only)):
     contact, text = await wa_contact(contact_id), body.text.strip()
@@ -2636,6 +2756,7 @@ async def send_whatsapp_message(contact_id: str, body: WhatsappTextIn, admin: di
     if not wa_inbox.open_until(contact):
         raise HTTPException(status_code=409, detail=whatsapp.ERRORS[131047])
     message_id, error = await run_in_threadpool(whatsapp.send_text, contact, text)
+    await wa_inbox.note_health(db, error)
     if error:
         raise HTTPException(status_code=502, detail=error)
     return await wa_inbox.record_sent(db, contact, message_id, text, _by(admin))
@@ -2648,12 +2769,96 @@ async def ask_whatsapp_question(contact_id: str, body: WhatsappQuestionIn, admin
     order = next((o for o in await wa_inbox.client_orders(db, contact.get("phone", "")) if o["id"] == body.order_id), None)
     if not order:
         raise HTTPException(status_code=404, detail="Commande introuvable pour ce client")
-    r = await run_in_threadpool(notify.send_client_template, contact["phone"], whatsapp.QUESTION_TEMPLATE, [order["client"], order["number"]])
+    if not notify.whatsapp_accepted(order):
+        raise HTTPException(status_code=409, detail="Ce client n'a pas accepté les messages WhatsApp : appelle-le")
+    r = await run_in_threadpool(notify.send_logged, contact["phone"], whatsapp.QUESTION_TEMPLATE, [order["client"], order["number"]])
+    await wa_inbox.note_health(db, r.get("error", ""))
     if not r["ok"]:
         raise HTTPException(status_code=502, detail=r["error"])
-    if not r.get("log"):
+    if not r.get("message_id"):
         raise HTTPException(status_code=502, detail="Réponse inattendue de WhatsApp")
-    return await wa_inbox.record_sent(db, contact, r["message_id"], r["log"]["text"], _by(admin), order["client"])
+    return await wa_inbox.record_sent(db, contact, r["message_id"], r["log"]["text"], _by(admin), order["client"],
+                                      order_id=order["id"], order_number=order["number"])
+
+
+@api_v1.post("/whatsapp/send", status_code=201)
+async def send_whatsapp(body: WhatsappSendIn, admin: dict = Depends(admin_only)):
+    """A free message to a phone number, under the same 24-hour rule as an answer."""
+    return await send_whatsapp_message(body.phone, body, admin)
+
+
+@api_v1.get("/whatsapp/messages")
+async def whatsapp_history(direction: Literal["", "in", "out"] = "", status: Literal["", "pending", "sent", "delivered", "read", "failed"] = "",
+                           q: str = Query(default="", max_length=80), order: str = Query(default="", max_length=20),
+                           date_from: str = Query(default="", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
+                           date_to: str = Query(default="", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
+                           page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(admin_only)):
+    return await wa_inbox.history(db, direction=direction, status=status, q=q, order=order, date_from=date_from, date_to=date_to, page=page)
+
+
+@api_v1.get("/whatsapp/stats")
+async def whatsapp_stats(days: int = Query(default=30, ge=1, le=365), _: dict = Depends(admin_only)):
+    return await wa_inbox.stats(db, days)
+
+
+@api_v1.get("/whatsapp/templates")
+async def whatsapp_templates(_: dict = Depends(admin_only)):
+    statuses, error = await run_in_threadpool(whatsapp.template_statuses)
+    return {"error": error, "items": [{"name": n, "language": whatsapp.LANGUAGE, "category": whatsapp.CATEGORY, "text": t["text"],
+                                       "status": statuses.get(n)} for n, t in whatsapp.TEMPLATES.items()]}
+
+
+@api_v1.get("/whatsapp/status")
+async def whatsapp_status(_: dict = Depends(admin_only)):
+    """State of the connection. `health` is what the shop should act on."""
+    number, error = await run_in_threadpool(whatsapp.connection)
+    if whatsapp.enabled():
+        await wa_inbox.note_health(db, error)
+    return {"enabled": whatsapp.enabled(), "reception": bool(whatsapp.enabled() and whatsapp.verify_token()), "number": number, "error": error,
+            "coexistence": bool(number.get("is_on_biz_app")), "alert_phones": whatsapp.alert_phones(),
+            "settings": await wa_inbox.settings(db), "health": await wa_inbox.health(db)}
+
+
+@api_v1.get("/whatsapp/health")
+async def whatsapp_health(_: dict = Depends(admin_only)):
+    """The same warnings, without asking Meta (read often by the back-office)."""
+    return await wa_inbox.health(db)
+
+
+@api_v1.put("/whatsapp/settings")
+async def update_whatsapp_settings(body: WhatsappSettingsIn, admin: dict = Depends(require_permission("settings.manage"))):
+    phones = [whatsapp.phone_e164(p) for p in body.command_phones]
+    if not all(phones):
+        raise HTTPException(status_code=400, detail="Numéro de téléphone invalide")
+    values = {"command_phones": list(dict.fromkeys(phones)), "retention_days": body.retention_days}
+    await db.settings.update_one({"_id": "whatsapp"}, {"$set": values}, upsert=True)
+    await users_admin.log(db, admin, "settings.update", details={"fields": ["whatsapp.command_phones", "whatsapp.retention_days"], **values})
+    return values
+
+
+@api_v1.post("/whatsapp/sync")
+async def sync_whatsapp_phone(admin: dict = Depends(require_permission("settings.manage"))):
+    """Coexistence: imports the contacts and past chats of the phone (once, within 24 hours of the connection)."""
+    error = await run_in_threadpool(whatsapp.sync_app_data)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    await users_admin.log(db, admin, "settings.update", details={"fields": ["whatsapp.sync"]})
+    return {"ok": True}
+
+
+@api_v1.delete("/whatsapp/conversations/{contact_id}", dependencies=SENSITIVE)
+async def delete_whatsapp_conversation(contact_id: str, admin: dict = Depends(require_permission("settings.manage"))):
+    contact = await wa_contact(contact_id)
+    deleted = await wa_inbox.forget(db, contact["id"])
+    await users_admin.log(db, admin, "whatsapp.delete", details={"label": f"{deleted} message(s)"})
+    return {"deleted": deleted}
+
+
+@api_router.get("/cron/whatsapp")
+async def cron_whatsapp(authorization: str = Header(default="")):
+    """Vercel Cron: last chance for the messages still waiting, and the retention period."""
+    check_cron(authorization)
+    return {"sent": await wa_inbox.retry_due(db, limit=50), "purged": await wa_inbox.purge(db)}
 
 
 @api_router.get(f"{WA}/media")
@@ -2672,7 +2877,6 @@ async def whatsapp_media(id: str = Query(max_length=300), _: dict = Depends(admi
                     headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment", "Cache-Control": "private, max-age=3600"})
 
 
-api_v1 = APIRouter(prefix="/api/v1")
 REVIEW_PAGE = 12
 
 

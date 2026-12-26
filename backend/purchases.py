@@ -17,7 +17,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 STATUSES = ["brouillon", "commande", "recu", "cloture"]
-SOLD_STATUSES = ("confirmee", "expediee", "livree")
+SOLD_STATUSES = ("confirmee", "en_preparation", "expediee", "livree")
 NO_ORDER = "none"  # pseudo id: the products that are in no purchase order
 PRODUCT_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "brand": 1, "images": 1, "price": 1, "stock": 1, "status": 1,
                   "is_deleted": 1, "created_at": 1, "purchase_order_id": 1, "purchase_price": 1, "purchase_qty": 1}

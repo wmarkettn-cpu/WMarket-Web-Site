@@ -15,18 +15,48 @@ L'état de chaque canal se lit dans **Admin > Paramètres du site > Notification
 | Statut changé dans l'administration | - | WhatsApp + e-mail |
 | Commande saisie par la boutique | - | WhatsApp + e-mail (si une adresse est donnée) |
 
-Le changement de statut ne prévient le client que si la case « Prévenir le client » est cochée.
+Le changement de statut ne prévient le client que si la case « Prévenir le client » est cochée. Sur WhatsApp, il faut aussi
+que le client ait coché « J'accepte de recevoir le suivi… » à la commande ; son choix est gardé avec la commande (date,
+numéro, texte accepté). Les commandes d'avant cette case suivent l'ancienne règle (information affichée à la commande).
+
+Si Meta est momentanément indisponible, le message est renvoyé jusqu'à 4 fois (après environ 1, 5, 30 et 120 minutes). Il
+n'y a pas de programme permanent sur Vercel : les renvois partent quand l'administration est ouverte, quand un message
+arrive, ou une fois par jour (`CRON_SECRET` doit être défini). Un refus définitif n'est jamais renvoyé.
 
 ## Répondre aux clients sur WhatsApp
 
-Les messages écrits par les clients au numéro d'envoi arrivent dans **Admin > Messages**. Tu réponds depuis cette page, et le
+Les messages écrits par les clients au numéro d'envoi arrivent dans **Admin > WhatsApp**. Tu réponds depuis cette page, et le
 suivi de commande envoyé automatiquement y apparaît aussi, avec l'état de chaque message (envoyé, reçu, lu, non remis).
 
 - WhatsApp autorise une réponse libre pendant **24 h** après le dernier message du client. Ensuite, la page propose d'envoyer
   une question au sujet de sa commande ; dès que le client répond, la discussion s'ouvre de nouveau.
 - Les photos, messages vocaux et documents reçus s'ouvrent depuis la page pendant **7 jours** (4 Mo maximum).
-- Si l'e-mail est configuré, la boutique reçoit un e-mail au premier message non lu d'une conversation.
+- La boutique est prévenue par WhatsApp et par e-mail au premier message non lu d'une conversation.
 - Un message écrit à un **autre** numéro (par exemple celui affiché en bas du site) n'arrive pas ici.
+
+L'onglet contient aussi l'**historique** de tous les messages, les **statistiques**, les **modèles** et la **configuration**.
+
+## Gérer les commandes depuis ton téléphone
+
+Dans **Admin > WhatsApp > Configuration**, saisis les numéros autorisés (vide = personne). Depuis l'un d'eux, écris au numéro
+de la boutique :
+
+| Message | Effet | Possible depuis |
+| --- | --- | --- |
+| `CONFIRMER WM-123456` | confirme et réserve le stock | En attente |
+| `REFUSER WM-123456` | annule et remet le stock en vente | En attente, Confirmée, En préparation |
+| `PREPARATION WM-123456` | passe en préparation | Confirmée |
+| `EXPEDIER WM-123456` | passe en expédiée | Confirmée, En préparation |
+| `STATUT WM-123456` | donne le statut, le client et le total | tous |
+
+Le site répond à chaque commande et prévient le client. La même commande écrite depuis un autre numéro est ignorée et notée
+dans le journal d'activité. Le téléphone autorisé doit être **différent** du numéro de la boutique : on ne s'écrit pas à soi-même.
+
+## Données personnelles
+
+- La durée de conservation des messages se choisit dans **WhatsApp > Configuration** (vide = pas de suppression).
+- Un super admin peut supprimer une conversation si un client le demande. Ses commandes restent.
+- Le journal technique des événements de Meta est effacé après 30 jours.
 
 ## E-mail (Gmail)
 
@@ -48,10 +78,25 @@ Il faut **deux numéros** : celui qui envoie (rattaché à l'API) et celui qui r
 Numéro d'envoi choisi : **+216 26 500 936**, celui affiché sur le site. `WHATSAPP_ALERT_PHONES` doit donc être un **autre**
 numéro.
 
-**Avant de le rattacher, attention** : s'il est utilisé dans l'application WhatsApp ou WhatsApp Business, il faut en général y
-supprimer le compte WhatsApp de ce numéro. Les discussions et les groupes du téléphone sont alors perdus, et les réponses se font
-ensuite depuis **Admin > Messages**. Exporte d'abord les discussions importantes, et fais-le seulement quand le site est publié
-et que les variables sont prêtes. La carte SIM doit rester active pour recevoir le code de Meta.
+### Garder le numéro dans l'application du téléphone (Coexistence)
+
+C'est la solution à choisir : le numéro reste dans WhatsApp Business, et le site voit aussi les messages.
+
+- Meta n'ouvre ce parcours (« Embedded Signup ») qu'à ses partenaires **Solution Partner** ou **Tech Provider**. Il faut donc
+  passer par un fournisseur qui le propose et te laisse utiliser l'API de Meta directement, ou devenir Tech Provider.
+  Demande-lui de confirmer que ton numéro tunisien est accepté : la documentation de Meta ne le précise pas.
+- Application WhatsApp Business **2.24.17 ou plus**, à jour ; sauvegarde d'abord les discussions.
+- **Ne supprime pas** le compte WhatsApp du numéro et ne lance pas de migration classique.
+- Après la connexion, les appareils liés (WhatsApp Web…) sont déconnectés et doivent être liés de nouveau. Les groupes et les
+  appels ne sont pas synchronisés, et les listes de diffusion ne peuvent plus être utilisées.
+- **Dans les 24 h**, connecte la réception (étape 6), puis clique sur **WhatsApp > Configuration > Importer les discussions
+  du téléphone**. Meta ne l'accepte qu'une fois.
+- Une réponse écrite sur le téléphone apparaît dans le site, mais n'ouvre pas la fenêtre de 24 h.
+
+Sans Coexistence, il faudrait retirer le numéro de l'application du téléphone : les discussions seraient perdues et les
+réponses ne se feraient plus que depuis le site.
+
+### Réglages
 
 1. Sur https://developers.facebook.com, crée une application avec le produit **WhatsApp**. Dans **API Setup**, ajoute le
    numéro d'envoi, puis note le **Phone number ID** et l'identifiant du compte WhatsApp Business.
@@ -69,14 +114,14 @@ et que les variables sont prêtes. La carte SIM doit rester active pour recevoir
 | `WHATSAPP_APP_SECRET` | la clé secrète de l'application Meta (**App settings > Basic > App secret**) : sert à recevoir les messages |
 | `WHATSAPP_ALERT_PHONES` | ton numéro, ex. `216XXXXXXXX` (plusieurs : séparés par des virgules) |
 
-5. Redéploie, ouvre **Admin > Paramètres du site > Notifications** et clique sur **Envoyer à Meta** : les 8 modèles de
-   messages partent en validation. Quand ils sont « approuvés », clique sur **Envoyer un test**.
+5. Redéploie, ouvre **Admin > WhatsApp > Modèles** et clique sur **Envoyer à Meta** : les 10 modèles de messages partent en
+   validation. Quand ils sont « approuvés », clique sur **Envoyer un test** dans **Configuration**.
 
-6. Sur la même page, clique sur **Connecter la réception**, puis écris « bonjour » au numéro d'envoi depuis ton téléphone : le
-   message doit apparaître dans **Admin > Messages**. Si la connexion échoue, déplie « réglage à la main chez Meta » et
+6. Dans **WhatsApp > Configuration**, clique sur **Connecter la réception**, puis écris « bonjour » au numéro d'envoi depuis ton téléphone : le
+   message doit apparaître dans **Admin > WhatsApp**. Si la connexion échoue, déplie « réglage à la main chez Meta » et
    recopie les deux valeurs. L'application Meta doit être **publiée (mode Live)** pour recevoir les messages des clients.
 
-Dans une commande, « envoyé » signifie que Meta a accepté le message. L'état réel (reçu, lu) se voit dans **Admin > Messages**.
+Dans une commande, « envoyé » signifie que Meta a accepté le message. L'état réel (reçu, lu) se voit dans **Admin > WhatsApp**.
 
 L'adresse du site doit rester `https://www.wmarket.tn` (avec www) : sans www, le site n'a pas de certificat HTTPS et Meta
 refuserait l'adresse.

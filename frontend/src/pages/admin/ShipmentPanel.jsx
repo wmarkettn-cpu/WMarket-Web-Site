@@ -146,7 +146,7 @@ export default function ShipmentPanel({ order: o, onUpdated }) {
           <button className="btn btn-primary btn-sm" disabled={busy || !preview?.payload} onClick={create} data-testid="shipment-create">
             <Send size={13} /> {active ? "Relancer l'envoi" : "Créer l'expédition First Delivery"}
           </button>
-          {o.status !== "confirmee" && <span className="meta ml-2">Disponible une fois la commande confirmée.</span>}
+          {!["confirmee", "en_preparation"].includes(o.status) && <span className="meta ml-2">Disponible une fois la commande confirmée.</span>}
           {o.status !== "annulee" && (
             <form className="flex gap-2 items-center flex-wrap mt-3" onSubmit={(e) => { e.preventDefault(); link(); }} data-testid="shipment-link">
               <span className="meta">Colis déjà créé chez First Delivery ?</span>

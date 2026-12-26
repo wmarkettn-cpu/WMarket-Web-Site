@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Bell, Link2, RefreshCw, Send, Upload } from "lucide-react";
+import { Bell, Link2, Send } from "lucide-react";
 import { useAuthedApi, apiError, fmtDateTime } from "@/lib/api";
 import { channelLabel } from "@/pages/admin/orderUtils";
-
-const TEMPLATE_STATUS = { APPROVED: "approuvé", PENDING: "en attente de Meta", IN_APPEAL: "en appel", REJECTED: "refusé", PAUSED: "suspendu", DISABLED: "désactivé" };
 
 const Channel = ({ title, on, detail, children }) => (
   <div className="panel" style={{ padding: 16 }}>
@@ -35,18 +33,6 @@ export default function NotificationSettings() {
       const { results } = await api("post", "/admin/notifications/test", { channel });
       results.forEach((r) => (r.ok ? toast.success(`Test ${channelLabel(r.channel)} envoyé à ${r.to}`) : toast.error(`Test ${channelLabel(r.channel)} : ${r.error}`)));
     } catch (e) { toast.error(apiError(e, "Test impossible")); }
-    finally { setBusy(""); }
-  };
-
-  const submitTemplates = async () => {
-    setBusy("templates");
-    try {
-      const { results } = await api("post", "/admin/notifications/templates");
-      results.filter((r) => !r.ok).forEach((r) => toast.error(`${r.name} : ${r.error}`));
-      const ok = results.filter((r) => r.ok).length;
-      if (ok) toast.success(`${ok} modèle(s) envoyé(s) à Meta pour approbation`);
-      await load();
-    } catch (e) { toast.error(apiError(e, "Envoi des modèles impossible")); }
     finally { setBusy(""); }
   };
 
@@ -84,7 +70,7 @@ export default function NotificationSettings() {
               {testButton("whatsapp_admin", !s.whatsapp_admin)}
             </Channel>
             <Channel title="WhatsApp · clients" on={s.whatsapp_client}
-              detail={s.whatsapp_client ? "Message à la commande, puis à chaque changement de statut." : missing(s.whatsapp_missing.filter((n) => n !== "WHATSAPP_ALERT_PHONES"))}>
+              detail={s.whatsapp_client ? "Message à la commande, puis à chaque changement de statut, si le client l'accepte. Les modèles doivent être approuvés par Meta (WhatsApp > Modèles)." : missing(s.whatsapp_missing.filter((n) => n !== "WHATSAPP_ALERT_PHONES"))}>
               {testButton("whatsapp_client", !s.whatsapp_client || !s.alert_phones.length)}
             </Channel>
           </div>
@@ -92,7 +78,7 @@ export default function NotificationSettings() {
           <div className="mt-4" data-testid="notif-reception">
             <Channel title="WhatsApp · messages reçus" on={s.whatsapp_reception && !!s.webhook_last_at}
               detail={!s.whatsapp_reception ? missing([...s.whatsapp_missing.filter((n) => n !== "WHATSAPP_ALERT_PHONES"), ...(s.webhook_verify_token ? [] : ["WHATSAPP_APP_SECRET"])])
-                : s.webhook_last_at ? `Dernier signal de Meta : ${fmtDateTime(s.webhook_last_at)}. Les messages arrivent dans l'onglet Messages.`
+                : s.webhook_last_at ? `Dernier signal de Meta : ${fmtDateTime(s.webhook_last_at)}. Les messages arrivent dans l'onglet WhatsApp.`
                 : "Aucun signal reçu de Meta pour l'instant : connecte la réception, puis écris un message au numéro de la boutique."}>
               <button className="btn btn-ghost btn-sm" disabled={!!busy || !s.whatsapp_reception} onClick={connect} data-testid="notif-webhook-connect">
                 <Link2 size={13} /> {busy === "webhook" ? "Connexion…" : "Connecter la réception"}
@@ -106,26 +92,6 @@ export default function NotificationSettings() {
             </Channel>
           </div>
 
-          {s.whatsapp_client && (
-            <div className="panel mt-4" style={{ padding: 16 }} data-testid="notif-templates">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <b>Modèles de messages WhatsApp</b>
-                <div className="flex gap-2">
-                  <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={load}><RefreshCw size={13} /> Actualiser</button>
-                  {s.templates.some((t) => !t.status) && (
-                    <button className="btn btn-primary btn-sm" disabled={!!busy} onClick={submitTemplates} data-testid="notif-templates-submit"><Upload size={13} /> {busy === "templates" ? "Envoi…" : "Envoyer à Meta"}</button>
-                  )}
-                </div>
-              </div>
-              <div className="meta mt-2">Un message WhatsApp ne part que lorsque son modèle est approuvé par Meta.</div>
-              {s.templates_error && <div className="od-note mt-2">{s.templates_error}</div>}
-              <ul className="timeline mt-3">
-                {s.templates.map((t) => (
-                  <li key={t.name}><span className={`notif-chip ${t.status === "APPROVED" ? "ok" : "ko"}`}>{t.status ? TEMPLATE_STATUS[t.status] || t.status : "à envoyer"}</span> <span className="meta">{t.name}</span></li>
-                ))}
-              </ul>
-            </div>
-          )}
         </>
       )}
     </section>

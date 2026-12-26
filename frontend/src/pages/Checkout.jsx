@@ -21,6 +21,7 @@ export default function Checkout() {
   const [addresses, setAddresses] = useState([]);
   const [picked, setPicked] = useState(""); // id of the saved address used, "" = typed by hand
   const [saveAddress, setSaveAddress] = useState(false);
+  const [whatsapp, setWhatsapp] = useState(false); // explicit consent: never ticked in advance
   const [loyalty, setLoyalty] = useState(null); // the client's loyalty account
   const [tierId, setTierId] = useState(""); // points converted into a discount, "" = none
   // Typing in a field means the order no longer uses the saved address as is
@@ -51,7 +52,7 @@ export default function Checkout() {
     setLoading(true);
     try {
       const order = await api("post", "/orders", {
-        items: items.map((i) => ({ product_id: i.id, qty: i.qty, option: i.option })), customer: form, loyalty_tier: tier ? tier.id : null });
+        items: items.map((i) => ({ product_id: i.id, qty: i.qty, option: i.option })), customer: form, loyalty_tier: tier ? tier.id : null, whatsapp_consent: whatsapp });
       if (!picked && saveAddress && form.delegation && form.locality && /^\d{4}$/.test(form.postal_code)) {
         const { note, city, ...rest } = form;
         api("post", "/addresses", { ...rest, gouvernorat: city }).catch(() => toast.error("Commande envoyée, mais l'adresse n'a pas pu être enregistrée"));
@@ -105,7 +106,8 @@ export default function Checkout() {
           )}
           <Field label="Nom complet"><input className="input" required value={form.full_name} onChange={set("full_name")} data-testid="checkout-name-input" /></Field>
           <Field label="Téléphone"><input className="input" required placeholder="+216 20 000 000" value={form.phone} onChange={set("phone")} data-testid="checkout-phone-input" /></Field>
-          <p className="meta" data-testid="checkout-whatsapp-notice">En commandant, tu acceptes de recevoir le suivi de ta commande sur WhatsApp à ce numéro et par e-mail.</p>
+          <label className="check mb-4"><input type="checkbox" checked={whatsapp} onChange={(e) => setWhatsapp(e.target.checked)} data-testid="checkout-whatsapp-consent" />
+            J'accepte de recevoir le suivi de ma commande sur WhatsApp à ce numéro. <span className="meta">(facultatif)</span></label>
           <Field label="Gouvernorat">
             <select className="input" value={form.city} onChange={set("city")} data-testid="checkout-city-select">
               {GOUVERNORATS.map((g) => <option key={g}>{g}</option>)}

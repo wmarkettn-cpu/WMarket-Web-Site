@@ -142,7 +142,7 @@ def order_problems(order: dict, locality: Optional[dict]) -> list:
     """Why this order cannot be shipped yet (empty list = it can)."""
     c = order.get("customer") or {}
     problems = []
-    if order.get("status") != "confirmee":
+    if order.get("status") not in ("confirmee", "en_preparation"):
         problems.append("La commande doit être confirmée")
     if not c.get("locality_id"):
         problems.append("Localité First Delivery manquante dans l'adresse")

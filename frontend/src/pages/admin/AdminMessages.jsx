@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ArrowLeft, Check, CheckCheck, Download, FileText, RefreshCw, Search, Send, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Check, CheckCheck, Download, FileText, RefreshCw, Search, Send, Trash2, TriangleAlert, Clock } from "lucide-react";
 import { useAuthedApi, apiError, tnd, STATUS_LABELS } from "@/lib/api";
 import { fmtDate, timeAgo } from "@/pages/admin/orderUtils";
 
 const REFRESH_MS = 10000;
 const path = (id) => `/admin/whatsapp/conversations/${encodeURIComponent(id)}`;
 const nameOf = (c) => c.name || c.profile || (c.phone ? `+${c.phone}` : "Client");
-const STATUS = { sent: "Envoyé", delivered: "Reçu", read: "Lu", played: "Écouté", failed: "Non remis" };
+const STATUS = { pending: "En attente", sent: "Envoyé", delivered: "Reçu", read: "Lu", played: "Écouté", failed: "Non remis" };
 
 // A received file is read through the API (it needs the session), then shown from memory. Voice and photos open on demand.
 function Media({ message: m }) {
@@ -37,11 +37,11 @@ function Media({ message: m }) {
 
 const Tick = ({ message: m }) => {
   if (m.direction !== "out" || !m.status) return null;
-  const Icon = m.status === "failed" ? TriangleAlert : m.status === "sent" ? Check : CheckCheck;
+  const Icon = m.status === "failed" ? TriangleAlert : m.status === "pending" ? Clock : m.status === "sent" ? Check : CheckCheck;
   return <span className={`wa-tick ${m.status}`} title={STATUS[m.status]}><Icon size={13} /> {STATUS[m.status]}</span>;
 };
 
-function Thread({ id, onBack, onChanged }) {
+function Thread({ id, onBack, onChanged, canDelete }) {
   const api = useAuthedApi();
   const [t, setT] = useState(null);
   const [failed, setFailed] = useState("");
@@ -79,6 +79,12 @@ function Thread({ id, onBack, onChanged }) {
   };
   const send = (e) => { e?.preventDefault(); if (text.trim() && !busy) post("messages", { text }); };
 
+  const remove = async () => {
+    if (!window.confirm("Supprimer définitivement cette conversation ? Les commandes du client sont conservées.")) return;
+    try { await api("delete", `/v1/whatsapp/conversations/${encodeURIComponent(id)}`); toast.success("Conversation supprimée"); onBack(); onChanged(); }
+    catch (e) { toast.error(apiError(e, "Suppression impossible")); }
+  };
+
   if (!t) return <div className="empty">{failed || "Chargement…"}</div>;
   const c = t.contact;
   const chosen = orderId || t.orders[0]?.id;
@@ -90,6 +96,7 @@ function Thread({ id, onBack, onChanged }) {
           <b>{nameOf(c)}</b>
           <div className="meta">{c.phone ? <a href={`tel:+${c.phone}`}>+{c.phone}</a> : "Numéro masqué par le client"}{c.name && c.profile && c.profile !== c.name ? ` · ${c.profile} sur WhatsApp` : ""}</div>
         </div>
+        {canDelete && t.messages.length > 0 && <button className="icon-btn sm" style={{ marginLeft: "auto" }} onClick={remove} title="Supprimer la conversation" data-testid="wa-delete"><Trash2 size={14} /></button>}
       </div>
       {t.orders.length > 0 && (
         <div className="wa-orders" data-testid="wa-orders">
@@ -133,7 +140,7 @@ function Thread({ id, onBack, onChanged }) {
 }
 
 // WhatsApp conversations with the clients (backend/wa_inbox.py)
-export default function AdminMessages({ initial = "", onUnread }) {
+export default function AdminMessages({ initial = "", onUnread, canDelete }) {
   const api = useAuthedApi();
   const [list, setList] = useState(null);
   const [failed, setFailed] = useState("");
@@ -152,7 +159,7 @@ export default function AdminMessages({ initial = "", onUnread }) {
 
   return (
     <div data-testid="admin-messages">
-      {list && !list.enabled && <div className="od-note mb-4">WhatsApp n'est pas encore configuré : voir Paramètres du site &gt; Notifications.</div>}
+      {list && !list.enabled && <div className="od-note mb-4">WhatsApp n'est pas encore configuré : voir l'onglet Configuration (super admin).</div>}
       <div className={`wa-inbox ${open ? "is-open" : ""}`}>
         <div className="wa-list">
           <div className="wa-tools">
@@ -170,7 +177,7 @@ export default function AdminMessages({ initial = "", onUnread }) {
           ))}
         </div>
         <div className="wa-pane">
-          {open ? <Thread key={open} id={open} onBack={() => setOpen("")} onChanged={load} /> : <div className="empty">Choisis une conversation.</div>}
+          {open ? <Thread key={open} id={open} onBack={() => setOpen("")} onChanged={load} canDelete={canDelete} /> : <div className="empty">Choisis une conversation.</div>}
         </div>
       </div>
     </div>

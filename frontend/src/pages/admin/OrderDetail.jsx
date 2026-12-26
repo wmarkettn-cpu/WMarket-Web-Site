@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { X, Phone, MessageCircle, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2 } from "lucide-react";
+import { X, Phone, MessageCircle, Package, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2 } from "lucide-react";
 import { useAuthedApi, tnd, pts, imgUrl, STATUS_LABELS, addressLine, apiError } from "@/lib/api";
 import { FLOW, NEXT_STEP, NEXT_LABEL, itemRef, waLink, fmtDate, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
 import ShipmentPanel from "@/pages/admin/ShipmentPanel";
@@ -204,6 +204,9 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
             {NEXT_STEP[o.status] && (
               <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => act(NEXT_STEP[o.status])} data-testid="admin-order-detail-next"><Check size={13} /> {NEXT_LABEL[o.status]}</button>
             )}
+            {o.status === "confirmee" && (
+              <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => act("en_preparation")} data-testid="admin-order-detail-prepare"><Package size={13} /> En préparation</button>
+            )}
             {o.status !== "annulee" && o.status !== "livree" && (
               <button className="btn btn-ghost btn-sm danger" disabled={busy} onClick={() => act("annulee")} data-testid="admin-order-detail-cancel"><Ban size={13} /> Annuler</button>
             )}
@@ -216,7 +219,7 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
           </div>
           <label className="check mt-3">
             <input type="checkbox" checked={notifyClient} onChange={(e) => setNotifyClient(e.target.checked)} />
-            Prévenir le client lors du changement de statut <span className="meta">(WhatsApp {c.phone}{o.email ? ` · ${o.email}` : ""})</span>
+            Prévenir le client lors du changement de statut <span className="meta">({o.whatsapp_consent?.accepted === false ? "WhatsApp refusé par le client" : `WhatsApp ${c.phone}`}{o.email ? ` · ${o.email}` : ""})</span>
           </label>
 
           {/* Customer */}
@@ -226,6 +229,7 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
             <div className="mono mt-1">{c.phone}</div>
             <div className="meta mt-1">{addressLine(c)}</div>
             {o.email && <div className="meta">{o.email}</div>}
+            {o.whatsapp_consent && <div className="meta" data-testid="admin-order-consent">Suivi WhatsApp {o.whatsapp_consent.accepted ? "accepté" : "refusé"} le {fmtDate(o.whatsapp_consent.at)}{o.whatsapp_consent.source === "admin" ? ` · noté par ${o.whatsapp_consent.by}` : ""}</div>}
             {c.note && <div className="od-note mt-2"><b>Note du client :</b> {c.note}</div>}
             <div className="flex gap-2 flex-wrap mt-3">
               <a className="btn btn-ghost btn-sm" href={`tel:${c.phone}`}><Phone size={13} /> Appeler</a>

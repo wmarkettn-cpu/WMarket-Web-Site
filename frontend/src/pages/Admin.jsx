@@ -5,7 +5,7 @@ import { useAuthedApi, tnd, can, ROLE_LABELS } from "@/lib/api";
 import { useMe } from "@/hooks/useMe";
 import AdminCatalogue from "@/pages/admin/AdminCatalogue";
 import AdminOrders from "@/pages/admin/AdminOrders";
-import AdminMessages from "@/pages/admin/AdminMessages";
+import AdminWhatsapp from "@/pages/admin/AdminWhatsapp";
 import AdminUsers from "@/pages/admin/AdminUsers";
 import SiteSettings from "@/pages/admin/SiteSettings";
 import AdminLoyalty from "@/pages/admin/AdminLoyalty";
@@ -13,7 +13,7 @@ import AdminReviews from "@/pages/admin/AdminReviews";
 import AdminShipping from "@/pages/admin/AdminShipping";
 
 // [key, label, permission needed]: the site settings are for the super admin only
-const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits"], ["orders", "Commandes"], ["messages", "Messages"], ["shipping", "Livraisons"], ["loyalty", "Fidélité"],
+const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits"], ["orders", "Commandes"], ["messages", "WhatsApp"], ["shipping", "Livraisons"], ["loyalty", "Fidélité"],
   ["reviews", "Avis"], ["users", "Utilisateurs", "users.view"], ["settings", "Paramètres du site", "settings.manage"]];
 
 const Stats = () => {
@@ -85,7 +85,7 @@ const Panel = () => {
       {tab === "dashboard" && <><Stats /><div className="mt-8"><AdminOrders compact me={me} onChat={openChat} /></div></>}
       {tab === "products" && <AdminCatalogue />}
       {tab === "orders" && <AdminOrders me={me} onChat={openChat} />}
-      {tab === "messages" && <AdminMessages initial={chat} onUnread={setUnread} />}
+      {tab === "messages" && <AdminWhatsapp key={chat} me={me} initial={chat} onUnread={setUnread} />}
       {tab === "shipping" && <AdminShipping me={me} />}
       {tab === "loyalty" && <AdminLoyalty me={me} />}
       {tab === "reviews" && <AdminReviews />}

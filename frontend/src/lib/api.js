@@ -11,13 +11,14 @@ export const tnd = (n) => `${Number(n || 0).toLocaleString("fr-TN", { maximumFra
 export const STATUS_LABELS = {
   en_attente: "En attente",
   confirmee: "Confirmée",
+  en_preparation: "En préparation",
   expediee: "Expédiée",
   livree: "Livrée",
   annulee: "Annulée",
 };
 
 // Order progress, in order (a cancelled order leaves this flow)
-export const ORDER_FLOW = ["en_attente", "confirmee", "expediee", "livree"];
+export const ORDER_FLOW = ["en_attente", "confirmee", "en_preparation", "expediee", "livree"];
 
 /** Full delivery address: street, ville, délégation, code postal and gouvernorat (same as the backend). */
 export const addressLine = (c = {}) => {
@@ -80,6 +81,7 @@ export const AUDIT_LABELS = {
   "product.import": "Import de produits", "product.analyze": "Photos analysées par l'IA", "purchase.create": "Bon de commande créé", "purchase.update": "Bon de commande modifié",
   "purchase.products": "Produits d'un bon de commande", "purchase.delete": "Bon de commande supprimé", "file.upload": "Image envoyée", "order.create": "Commande saisie par l'admin", "order.status": "Statut commande", "order.note": "Note de commande",
   "order.delivery": "Infos de livraison", "order.returns": "Retour d'articles", "auth.mfa_denied": "Accès refusé (2FA manquante)",
+  "whatsapp.command_denied": "Commande WhatsApp refusée (numéro non autorisé)", "whatsapp.delete": "Conversation WhatsApp supprimée",
 };
 // Today in Tunisia (UTC+1 all year), as YYYY-MM-DD: same rule as the backend for promotion periods
 export const todayTn = () => new Date(Date.now() + 3600e3).toISOString().slice(0, 10);

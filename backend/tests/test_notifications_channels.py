@@ -60,7 +60,7 @@ def test_phone(raw, expected):
 
 
 def test_templates_follow_meta_rules():
-    assert {whatsapp.client_template(s) for s in [*notify.STATUS_LABELS, "modifiee"]} | {whatsapp.SHOP_TEMPLATE, whatsapp.QUESTION_TEMPLATE} == set(whatsapp.TEMPLATES)
+    assert {whatsapp.client_template(s) for s in [*notify.STATUS_LABELS, "modifiee"]} | {whatsapp.SHOP_TEMPLATE, whatsapp.QUESTION_TEMPLATE, whatsapp.MESSAGE_TEMPLATE} == set(whatsapp.TEMPLATES)
     for name, t in whatsapp.TEMPLATES.items():
         numbers = [int(n) for n in re.findall(r"\{\{(\d+)\}\}", t["text"])]
         assert numbers == list(range(1, len(t["sample"]) + 1)), name
@@ -86,8 +86,9 @@ def test_client_change(meta):
 
 def test_failures_are_readable_and_hold_no_secret(meta, monkeypatch):
     monkeypatch.setattr(requests, "request", lambda *a, **k: Reply({"error": {"code": 132001, "message": "x"}}, 404))
-    assert notify.notify_client(order(), "livree") == [{"channel": "whatsapp", "to": "21620000000", "ok": False,
-                                                       "error": whatsapp.ERRORS[132001]}]
+    r = notify.notify_client(order(), "livree")[0]
+    assert r.pop("log")["template"] == "wmarket_commande_livree"
+    assert r == {"channel": "whatsapp", "to": "21620000000", "ok": False, "error": whatsapp.ERRORS[132001]}
 
     def boom(*_, **kwargs):
         raise requests.ConnectionError(f"failed {kwargs}")

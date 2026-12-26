@@ -43,6 +43,9 @@ TEMPLATES: dict[str, dict] = {
     "wmarket_commande_confirmee": _client(
         "Bonjour {{1}}, ta commande WMARKET {{2}} est confirmée.\nTotal à payer à la livraison : {{3}}.\n"
         "Nous la préparons pour l'expédition."),
+    "wmarket_commande_en_preparation": _client(
+        "Bonjour {{1}}, ta commande WMARKET {{2}} est en cours de préparation.\nTotal à payer à la livraison : {{3}}.\n"
+        "Nous te prévenons dès qu'elle part."),
     "wmarket_commande_expediee": _client(
         "Bonjour {{1}}, ta commande WMARKET {{2}} est en route.\nMontant à préparer : {{3}}.\n"
         "Le livreur t'appellera avant de passer."),
@@ -60,6 +63,11 @@ TEMPLATES: dict[str, dict] = {
                 "Articles : {{6}}\nTotal : {{7}}\nOuvre l'administration du site pour traiter la commande.",
         "sample": ["WM-123456", "nouvelle", "Hela Trabelsi", "22 333 444", "5 rue de Marseille, Tunis",
                    "Sneakers · 42 x1", "127 DT"]},
+    # To the shop: a client wrote on WhatsApp (name, phone, message)
+    "wmarket_message_client": {
+        "text": "Alerte boutique WMARKET : nouveau message WhatsApp de {{1}}.\nTéléphone : {{2}}\nMessage : {{3}}\n"
+                "Réponds depuis l'administration du site.",
+        "sample": ["Hela Trabelsi", "+21622333444", "Bonjour, avez-vous la taille 42 ?"]},
     # To a client the shop wants to talk to again after the 24-hour reply window: name, order number
     "wmarket_question_commande": {
         "text": "Bonjour {{1}}, nous avons une question au sujet de ta commande WMARKET {{2}}.\n"
@@ -68,6 +76,8 @@ TEMPLATES: dict[str, dict] = {
 }
 QUESTION_TEMPLATE = "wmarket_question_commande"
 SHOP_TEMPLATE = "wmarket_alerte_boutique"
+MESSAGE_TEMPLATE = "wmarket_message_client"
+CATEGORY = "UTILITY"
 
 # Meta error codes the shop can act on
 ERRORS = {
@@ -80,6 +90,9 @@ ERRORS = {
     132001: "Modèle de message inexistant ou pas encore approuvé par Meta",
     133010: "Le numéro d'envoi n'est pas enregistré sur l'API WhatsApp",
 }
+
+# Meta is busy or down: the same message may pass a little later
+TEMPORARY = {1, 2, 4, 80007, 130429, 131000, 131016, 131056, 131057, 133004}
 
 
 def _env(name: str) -> str:
@@ -130,8 +143,15 @@ def _error(data, status: int) -> str:
     return error_text(err) if isinstance(err, dict) else f"WhatsApp : HTTP {status}"
 
 
+def _temporary(data, status: int) -> bool:
+    err = data.get("error") if isinstance(data, dict) else None
+    code = err.get("code") if isinstance(err, dict) else None
+    return code in TEMPORARY or status == 429 or (status >= 500 and code is None)
+
+
 def _call(method: str, path: str, token: str = "", **kwargs) -> tuple[bool, dict, str]:
-    """(ok, data, error): never raises, and never puts the token in an error."""
+    """(ok, data, error): never raises, and never puts the token in an error. A refusal that may pass later sets
+    data["temporary"]; an answer that never came does not, because Meta may have sent the message."""
     try:
         r = requests.request(method, f"{GRAPH_URL}/{_env('WHATSAPP_API_VERSION') or DEFAULT_VERSION}/{path}", timeout=10,
                              headers={"Authorization": f"Bearer {token or _env('WHATSAPP_TOKEN')}"}, **kwargs)
@@ -141,11 +161,11 @@ def _call(method: str, path: str, token: str = "", **kwargs) -> tuple[bool, dict
             data = {}
     except Exception as exc:
         logger.error("WhatsApp call failed: %s", type(exc).__name__)
-        return False, {}, "WhatsApp injoignable"
+        return False, {"temporary": isinstance(exc, requests.ConnectionError)}, "WhatsApp injoignable"
     if r.status_code >= 400:
         error = _error(data, r.status_code)
         logger.error("WhatsApp refused the call: %s", error)
-        return False, data, error
+        return False, {"temporary": _temporary(data, r.status_code)}, error
     return True, data, ""
 
 
@@ -161,7 +181,7 @@ def send_template(to: str, name: str, params: list) -> dict:
         "template": {"name": name, "language": {"code": LANGUAGE},
                      "components": [{"type": "body", "parameters": [{"type": "text", "text": clean_param(p)} for p in params]}]}})
     if not ok:
-        return {**result, "error": error}
+        return {**result, "error": error, **({"retry": True} if data.get("temporary") else {})}
     message_id = _message_id(data)
     return {**result, "ok": True, **({"message_id": message_id} if message_id else {})}
 
@@ -241,6 +261,32 @@ def is_our_number(phone_number_id) -> bool:
     return bool(phone_number_id) and str(phone_number_id) == _env("WHATSAPP_PHONE_NUMBER_ID")
 
 
+# Coexistence (the number stays in the WhatsApp Business app): messages sent from the phone, past chats, contacts
+COEXISTENCE_FIELDS = ["smb_message_echoes", "history", "smb_app_state_sync"]
+
+
+def connection() -> tuple[dict, str]:
+    """What Meta says of the sending number. `is_on_biz_app`: it also works in the phone's app (Coexistence)."""
+    if not enabled():
+        return {}, "WhatsApp non configuré"
+    ok, data, error = _call("GET", _env("WHATSAPP_PHONE_NUMBER_ID"), params={
+        "fields": "display_phone_number,verified_name,quality_rating,platform_type,is_on_biz_app"})
+    return (data, "") if ok else ({}, error)
+
+
+def sync_app_data() -> str:
+    """Coexistence: asks for the phone's contacts and past chats, which then come through the webhook. Meta accepts it
+    once, within 24 hours of the connection. Returns the error, if any."""
+    if not enabled():
+        return "WhatsApp non configuré"
+    for kind in ("smb_app_state_sync", "history"):
+        ok, _, error = _call("POST", f"{_env('WHATSAPP_PHONE_NUMBER_ID')}/smb_app_data",
+                             json={"messaging_product": "whatsapp", "sync_type": kind})
+        if not ok:
+            return error
+    return ""
+
+
 def connect_webhook(callback_url: str) -> str:
     """Tells Meta to send the incoming messages to this site (safe to run again). Returns the error, if any.
 
@@ -251,8 +297,11 @@ def connect_webhook(callback_url: str) -> str:
     ok, app, error = _call("GET", "app", params={"fields": "id"})
     if not ok:
         return error
-    ok, _, error = _call("POST", f"{app.get('id')}/subscriptions", token=f"{app.get('id')}|{_env('WHATSAPP_APP_SECRET')}", json={
-        "object": "whatsapp_business_account", "callback_url": callback_url, "verify_token": verify_token(), "fields": ["messages"]})
+    for fields in (["messages", *COEXISTENCE_FIELDS], ["messages"]):  # an app without Coexistence may refuse the first list
+        ok, _, error = _call("POST", f"{app.get('id')}/subscriptions", token=f"{app.get('id')}|{_env('WHATSAPP_APP_SECRET')}", json={
+            "object": "whatsapp_business_account", "callback_url": callback_url, "verify_token": verify_token(), "fields": fields})
+        if ok:
+            break
     if not ok:
         return error
     ok, _, error = _call("POST", f"{_env('WHATSAPP_BUSINESS_ID')}/subscribed_apps")
@@ -281,7 +330,7 @@ def submit_templates() -> tuple[list[dict], str]:
     for name in (n for n, status in statuses.items() if status is None):
         t = TEMPLATES[name]
         ok, data, err = _call("POST", f"{_env('WHATSAPP_BUSINESS_ID')}/message_templates", json={
-            "name": name, "language": LANGUAGE, "category": "UTILITY", "parameter_format": "POSITIONAL",
+            "name": name, "language": LANGUAGE, "category": CATEGORY, "parameter_format": "POSITIONAL",
             "components": [{"type": "BODY", "text": t["text"], "example": {"body_text": [t["sample"]]}}]})
         results.append({"name": name, "ok": ok, **({"status": data.get("status")} if ok else {"error": err})})
     return results, ""

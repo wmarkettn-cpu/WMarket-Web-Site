@@ -1,9 +1,9 @@
 import { imgUrl, tnd, STATUS_LABELS, addressLine } from "@/lib/api";
 
 // Normal path an order follows; "annulee" can be reached from any non-final step.
-export const FLOW = ["en_attente", "confirmee", "expediee", "livree"];
-export const NEXT_STEP = { en_attente: "confirmee", confirmee: "expediee", expediee: "livree" };
-export const NEXT_LABEL = { en_attente: "Confirmer", confirmee: "Marquer expédiée", expediee: "Marquer livrée" };
+export const FLOW = ["en_attente", "confirmee", "en_preparation", "expediee", "livree"];
+export const NEXT_STEP = { en_attente: "confirmee", confirmee: "expediee", en_preparation: "expediee", expediee: "livree" };
+export const NEXT_LABEL = { en_attente: "Confirmer", confirmee: "Marquer expédiée", en_preparation: "Marquer expédiée", expediee: "Marquer livrée" };
 
 // Same rule as backend/server.py product_ref(): unique, stable reference per product
 export const productRef = (productId) => "P-" + String(productId || "").replace(/-/g, "").slice(0, 8).toUpperCase();
@@ -20,6 +20,7 @@ export function waPhone(phone) {
 const WA_TEMPLATES = {
   en_attente: (o) => `Bonjour ${o.customer.full_name}, ici WMARKET 👋\nNous avons bien reçu ta commande ${o.number} (${tnd(o.total)}).\nPeux-tu nous confirmer la commande et l'adresse de livraison : ${addressLine(o.customer)} ?`,
   confirmee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est confirmée ✅\nNous la préparons pour l'expédition. Total à payer à la livraison : ${tnd(o.total)}.`,
+  en_preparation: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est en cours de préparation 📦\nNous te prévenons dès qu'elle part. Total à payer à la livraison : ${tnd(o.total)}.`,
   expediee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est en route 🚚\nLe livreur t'appellera avant de passer. Montant à préparer : ${tnd(o.total)}.`,
   livree: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} a été livrée. Merci pour ta confiance ! 🙏`,
   annulee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} a été annulée. N'hésite pas à nous écrire pour toute question.`,

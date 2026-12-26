@@ -22,6 +22,7 @@ import os
 import smtplib
 import ssl
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import formataddr
 
@@ -37,6 +38,7 @@ logger = logging.getLogger(__name__)
 STATUS_LABELS = {
     "en_attente": "En attente",
     "confirmee": "Confirmée",
+    "en_preparation": "En préparation",
     "expediee": "Expédiée",
     "livree": "Livrée",
     "annulee": "Annulée",
@@ -45,6 +47,7 @@ STATUS_LABELS = {
 STATUS_MESSAGES = {
     "en_attente": "Nous avons bien reçu ta commande. Nous t'appelons très vite pour la confirmer.",
     "confirmee": "Ta commande est confirmée ! Nous la préparons pour l'expédition.",
+    "en_preparation": "Ta commande est en cours de préparation. Nous te prévenons dès qu'elle part.",
     "expediee": "Ta commande est en route. Le livreur t'appellera avant de passer. Prépare le montant à payer à la livraison.",
     "livree": "Ta commande a été livrée. Merci pour ta confiance et à bientôt sur WMARKET !",
     "annulee": "Ta commande a été annulée. Pour toute question, réponds simplement à ce message.",
@@ -72,10 +75,15 @@ def whatsapp_enabled() -> bool:
     return bool(whatsapp.enabled() and whatsapp.alert_phones()) or callmebot_enabled()
 
 
+def whatsapp_accepted(order: dict) -> bool:
+    """Orders from before the consent box went through the notice shown at checkout."""
+    return (order.get("whatsapp_consent") or {}).get("accepted", True)
+
+
 def client_channels(order: dict) -> list[str]:
     """How this order's client can be reached."""
     return ([*(["email"] if email_enabled() and order.get("email") else []),
-             *(["whatsapp"] if whatsapp.enabled() and order["customer"].get("phone") else [])])
+             *(["whatsapp"] if whatsapp.enabled() and order["customer"].get("phone") and whatsapp_accepted(order) else [])])
 
 
 def admin_emails() -> list[str]:
@@ -204,9 +212,11 @@ def _shop_jobs(order: dict, what: str, alert_text: str, subject: str, html_body:
     c, jobs = order["customer"], []
     phones = whatsapp.alert_phones() if whatsapp.enabled() else []
     if phones:
-        items = ", ".join(f"{i['name']}{' · ' + i['option'] if i.get('option') else ''} x{i['qty']}" for i in order["items"])
-        params = [order["number"], what, c["full_name"], c["phone"], address_line(c), items, _fmt(order["total"])]
-        jobs += [lambda to=to: whatsapp.send_template(to, whatsapp.SHOP_TEMPLATE, params) for to in phones]
+        items = ", ".join(f"{i['name']}{' · ' + i['option'] if i.get('option') else ''} x{i['qty']} à {_fmt(i['price'])}" for i in order["items"])
+        total = f"{_fmt(order['total'])} dont livraison {_fmt(order['delivery_fee'])}, paiement à la livraison"
+        # The whole message must stay under 1024 characters
+        params = [order["number"], what, c["full_name"][:80], c["phone"], address_line(c)[:200], items, total]
+        jobs += [lambda to=to: send_logged(to, whatsapp.SHOP_TEMPLATE, params, order=order, shop=True, about=whatsapp.phone_e164(c["phone"])) for to in phones]
     elif callmebot_enabled():
         jobs.append(lambda: send_callmebot(alert_text))
     if email_enabled():
@@ -217,14 +227,27 @@ def _shop_jobs(order: dict, what: str, alert_text: str, subject: str, html_body:
 def _client_whatsapp(order: dict, key: str) -> dict:
     """`key`: an order status, or « modifiee »."""
     c = order["customer"]
-    return send_client_template(c.get("phone", ""), whatsapp.client_template(key),
-                                [c["full_name"], order["number"], _fmt(order["total"])])
+    return send_logged(c.get("phone", ""), whatsapp.client_template(key),
+                       [c["full_name"], order["number"], _fmt(order["total"])], order=order, order_status=key)
 
 
-def send_client_template(phone: str, name: str, params: list) -> dict:
-    """`log`: what the server adds to the client's conversation (Admin > Messages), then removes from the result."""
+def send_logged(phone: str, name: str, params: list, order: dict = None, shop: bool = False, order_status: str = "",
+                about: str = "") -> dict:
+    """`log`: what the server keeps of the message (Admin > WhatsApp), then removes from the result. `shop`: an alert
+    to the shop's own phone, `about` a client: it is deleted with their conversation. `order_status`: a late retry is pointless once the order has moved on."""
     result = whatsapp.send_template(phone, name, params)
-    return {**result, "log": {"text": whatsapp.render(name, params), "name": params[0]}} if result.get("message_id") else result
+    return {**result, "log": {
+        "text": whatsapp.render(name, params), "name": "" if shop else params[0], "shop": shop, "template": name,
+        "params": [whatsapp.clean_param(p) for p in params], "order_id": (order or {}).get("id"),
+        "order_number": (order or {}).get("number"), "order_status": order_status, "about": about}}
+
+
+def _when(order: dict) -> str:
+    """Date of the order in Tunisia (UTC+1 all year)."""
+    try:
+        return (datetime.fromisoformat(order["created_at"]) + timedelta(hours=1)).strftime(" (%d/%m/%Y %H:%M)")
+    except (KeyError, TypeError, ValueError):
+        return ""
 
 
 def _client_jobs(order: dict, status: str) -> list:
@@ -244,7 +267,7 @@ def notify_new_order(order: dict) -> list[dict]:
                   f"{_items_text(order)}\nTotal : {_fmt(order['total'])}"
                   + (f"\nNote : {c['note']}" if c.get("note") else "") + f"\n{site_url()}/admin")
     return _send_all([
-        *_shop_jobs(order, "nouvelle", alert_text, f"Nouvelle commande {order['number']} · {_fmt(order['total'])}",
+        *_shop_jobs(order, f"nouvelle{_when(order)}", alert_text, f"Nouvelle commande {order['number']} · {_fmt(order['total'])}",
                     _wrap("Nouvelle commande", f"Client : {html.escape(order.get('email', ''))}"
                           + (f"<br>Note : {html.escape(c['note'])}" if c.get("note") else ""), order,
                           f'<p><a href="{site_url()}/admin" style="color:#111">Ouvrir l\'administration</a></p>')),
@@ -311,16 +334,18 @@ def notify_review_request(order: dict) -> list[dict]:
 
 
 def notify_new_message(contact: dict) -> list[dict]:
-    """A client wrote on WhatsApp: e-mail the shop (first unread message of the conversation only)."""
-    if not email_enabled():
-        return []
+    """A client wrote on WhatsApp: alert the shop by WhatsApp and e-mail (first unread message of the conversation only)."""
     who = contact.get("name") or contact.get("profile") or "Client"
     phone = f"+{contact['phone']}" if contact.get("phone") else "numéro masqué"
     link, text = f"{site_url()}/admin?tab=messages", contact.get("last_text", "")
     subject = " ".join(f"Message WhatsApp de {who}".split())
     body = (f'<div style="font-family:Arial,sans-serif;color:#111"><p><b>{html.escape(who)}</b> · {html.escape(phone)}</p>'
             f'<p>{html.escape(text)}</p><p><a href="{link}" style="color:#111">Répondre dans l\'administration</a></p></div>')
-    return _send_all([lambda to=to: send_email(to, subject, body, f"{who} · {phone}\n\n{text}\n\n{link}") for to in admin_emails()])
+    jobs = [lambda to=to: send_email(to, subject, body, f"{who} · {phone}\n\n{text}\n\n{link}") for to in admin_emails()] if email_enabled() else []
+    if whatsapp.enabled():
+        jobs += [lambda to=to: send_logged(to, whatsapp.MESSAGE_TEMPLATE, [who, phone, text], shop=True, about=contact["id"])
+                 for to in whatsapp.alert_phones() if to != contact.get("phone")]
+    return _send_all(jobs)
 
 
 # ---------- Settings page ----------
@@ -349,7 +374,7 @@ def send_test(channel: str) -> list[dict]:
 
 
 def webhook_url() -> str:
-    return f"{site_url()}/api/whatsapp/webhook"
+    return f"{site_url()}/api/v1/whatsapp/webhook"
 
 
 def settings_view() -> dict:
