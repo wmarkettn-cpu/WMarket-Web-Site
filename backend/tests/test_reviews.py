@@ -210,7 +210,8 @@ def test_review_flow_through_the_api(monkeypatch):
     monkeypatch.setattr(server, "sync_loyalty", no_loyalty)
     user = {"user_id": "u1", "email": "c@x.tn", "name": "Sami", "role": "member"}
     server.app.dependency_overrides[server.current_member] = lambda: user
-    server.app.dependency_overrides[server.admin_only] = lambda: {**user, "email": "boss@x.tn", "role": "admin"}
+    for guard in (server.orders_only, server.reviews_only):
+        server.app.dependency_overrides[guard] = lambda: {**user, "email": "boss@x.tn", "role": "admin"}
     try:
         api = TestClient(server.app)
         assert api.post("/api/v1/reviews", json={"order_id": "o1", "rating": 5}).status_code == 409  # not delivered

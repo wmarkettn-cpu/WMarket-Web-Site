@@ -1,0 +1,83 @@
+# Carrier payments: parcels due, settlements, gap, cash received by hand
+from concurrent.futures import ThreadPoolExecutor
+
+try:
+    from backend import settlements
+    from backend.tests.mongo_api import CUSTOMER, api, ok  # noqa: F401
+except ModuleNotFoundError:
+    import settlements
+    from mongo_api import CUSTOMER, api, ok  # noqa: F401
+
+
+URL = "/api/admin/finance/settlements"
+CFG = {"fee_delivered": 7, "fee_returned": 4, "alert_days": 7, "start_date": None}
+
+
+def body(*parcels, amount=0):
+    return {"date": "2026-01-05", "reference": "VIR 1", "amount": amount, "shipment_ids": [p["id"] for p in parcels]}
+
+
+def test_barcodes_and_days():
+    assert settlements.split_barcodes("123456789012, 123456789012\n999999999999;12") == ["123456789012", "999999999999"]
+    assert settlements.day("2026-01-01T23:30:00+00:00") == "2026-01-02" and settlements.day("2026-01-01") == "2026-01-01"
+
+
+def test_a_settlement_and_its_gap(api):
+    p = api.product(stock=20)
+    a, b, c = (api.order((p["id"], n)) for n in (1, 2, 1))
+    pa, pb = api.parcel(a, 2, at="2025-01-01T10:00:00+00:00"), api.parcel(b, 2)
+    back, on_the_way = api.parcel(c, 5), api.parcel(api.order((p["id"], 1)), 1)
+    ok(api.put(f"{URL}/settings", json=CFG))
+    o = ok(api.get(URL))
+    due = a["total"] + b["total"]
+    assert o["totals"]["due"] == due - 7 * 2 - 4 and o["totals"]["parcels"] == 2 and o["totals"]["returns"] == 1
+    assert o["totals"]["late_count"] == 1 and o["totals"]["late"] == a["total"] and o["totals"]["to_mark"] == 2
+
+    found = ok(api.post(f"{URL}/barcodes", json={"text": f"{pa['barcode']} {on_the_way['barcode']} 000000000000"}))
+    assert [x["id"] for x in found["parcels"]] == [pa["id"]] and len(found["problems"]) == 2
+
+    s = ok(api.post(URL, json=body(pa, pb, back, amount=due - 20)), 201)
+    assert (s["expected"], s["gap"], s["fees"], s["count"]) == (due - 18, -2, 18, 3)
+    assert api.post(URL, json=body(pa, amount=1)).status_code == 409
+    after = ok(api.get(URL))
+    assert not after["parcels"] and [x["id"] for x in after["settlements"]] == [s["id"]]
+    assert len(ok(api.get(f"{URL}/{s['id']}"))["parcels"]) == 3
+    # entered by mistake: the parcels are due again
+    ok(api.delete(f"{URL}/{s['id']}"))
+    assert len(ok(api.get(URL))["parcels"]) == 3
+    assert api.delete(f"{URL}/{s['id']}").status_code == 404
+
+
+def test_a_refused_settlement_keeps_no_parcel(api):
+    p = api.product(stock=20)
+    good, not_delivered = api.parcel(api.order((p["id"], 1)), 2), api.parcel(api.order((p["id"], 1)), 1)
+    assert api.post(URL, json=body(good, not_delivered)).status_code == 409
+    assert [x["id"] for x in ok(api.get(URL))["parcels"]] == [good["id"]]
+
+
+def test_two_settlements_at_once_for_one_parcel(api):
+    s = api.parcel(api.order((api.product()["id"], 1)), 2)
+    with ThreadPoolExecutor(6) as pool:
+        codes = sorted(r.status_code for r in pool.map(lambda _: api.post(URL, json=body(s, amount=10)), range(6)))
+    assert codes == [201] + [409] * 5 and len(ok(api.get(URL))["settlements"]) == 1
+
+
+def test_cash_received_without_the_carrier(api):
+    p = api.product(stock=20)
+    o, shipped = api.order((p["id"], 1)), api.order((p["id"], 1))
+    assert api.post(f"/api/admin/finance/orders/{o['id']}/collected", json={"collected": True}).status_code == 404  # not delivered
+    for x in (o, shipped):
+        api.status(x, "livree")
+    api.parcel(shipped, 2)
+    assert [x["order_id"] for x in ok(api.get(URL))["by_hand"]] == [o["id"]]
+    ok(api.post(f"/api/admin/finance/orders/{o['id']}/collected", json={"collected": True}))
+    assert not ok(api.get(URL))["by_hand"]
+    ok(api.post(f"/api/admin/finance/orders/{o['id']}/collected", json={"collected": False}))
+    assert len(ok(api.get(URL))["by_hand"]) == 1
+
+
+def test_nothing_before_the_start_date(api):
+    api.parcel(api.order((api.product()["id"], 1)), 2, at="2025-01-01T10:00:00+00:00")
+    ok(api.put(f"{URL}/settings", json={**CFG, "start_date": "2025-06-01"}))
+    assert not ok(api.get(URL))["parcels"]
+    assert api.put(f"{URL}/settings", json={**CFG, "start_date": "2025-02-31"}).status_code == 400

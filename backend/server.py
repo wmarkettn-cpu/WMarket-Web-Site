@@ -34,7 +34,8 @@ try:
     from backend.storage import get_object, APP_NAME
     from backend import product_import, notify, loyalty, reviews, notifications
     from backend import first_delivery as fd
-    from backend import users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_commands, wa_inbox, product_vision
+    from backend import settlements, finance, reorder, risk, promos
+    from backend import stock, users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_commands, wa_inbox, product_vision
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
     from storage import get_object, APP_NAME
@@ -44,6 +45,12 @@ except ModuleNotFoundError:
     import reviews
     import notifications
     import first_delivery as fd
+    import settlements
+    import finance
+    import reorder
+    import risk
+    import promos
+    import stock
     import users_admin
     import rate_limit
     import purchases
@@ -90,6 +97,7 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("created_at", DESCENDING)], name="created_desc"),
         IndexModel([("number", ASCENDING)], name="number"),
         IndexModel([("items.product_id", ASCENDING)], name="items_product"),
+        IndexModel([("phone_key", ASCENDING)], name="phone_key"),
         IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
     ],
     "users": [
@@ -185,6 +193,26 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("key", ASCENDING)], name="key", unique=True),
         IndexModel([("processed", ASCENDING), ("received_at", DESCENDING)], name="processed_received"),
         IndexModel([("expires_at", ASCENDING)], name="expires", expireAfterSeconds=0),
+    ],
+    # Why the stock of a product changed (stock.py)
+    "stock_moves": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("product_id", ASCENDING), ("at", DESCENDING)], name="product_at"),
+        IndexModel([("reason", ASCENDING), ("at", DESCENDING)], name="reason_at"),
+        IndexModel([("at", DESCENDING)], name="at_desc"),
+    ],
+    # Carrier payments, expenses and promo codes (settlements.py, finance.py, promos.py)
+    "settlements": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("date", DESCENDING)], name="date_desc"),
+    ],
+    "expenses": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("date", DESCENDING)], name="date_desc"),
+    ],
+    "promo_codes": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("code", ASCENDING)], name="code", unique=True),
     ],
     # Request counters (rate_limit.py): one per key and minute, deleted once the window is over
     "rate_limits": [
@@ -416,7 +444,18 @@ async def sensitive_limit(member: dict = Depends(current_member)) -> None:
 SENSITIVE = [Depends(sensitive_limit)]
 
 
-admin_only = require_permission("admin.access")  # admin and super admin
+# Every back-office route names the permission it needs (users_admin.PERMISSIONS: which role has it)
+staff_only = require_permission("admin.access")  # any member of the team
+orders_only = require_permission("orders.manage")
+shipping_only = require_permission("shipping.manage")
+stock_only = require_permission("stock.manage")
+products_only = require_permission("products.manage")
+finance_only = require_permission("finance.view")
+messages_only = require_permission("messages.manage")
+reviews_only = require_permission("reviews.manage")
+loyalty_view = require_permission("loyalty.view")
+loyalty_manage = require_permission("loyalty.manage")
+promos_only = require_permission("promos.manage")
 superadmin_only = require_role("superadmin")
 
 # ---------- Models ----------
@@ -436,6 +475,7 @@ class ProductIn(BaseModel):
     description: str = ""
     description_ar: str = ""
     stock: int = Field(ge=0, default=10)
+    stock_seen: Optional[int] = None  # stock shown when the form was opened: unchanged in the form = the stock is not written
     low_stock_threshold: int = Field(ge=0, le=100000, default=DEFAULT_LOW_STOCK)
     options: List[str] = []
     featured: bool = False
@@ -524,6 +564,7 @@ class OrderIn(BaseModel):
     items: List[OrderItemIn] = Field(min_length=1)
     customer: CustomerIn
     loyalty_tier: Optional[str] = Field(default=None, max_length=40)  # points converted into a discount
+    promo_code: Optional[str] = Field(default=None, max_length=40)  # not with a loyalty discount
     whatsapp_consent: Optional[bool] = None  # the checkout box; None = not asked (order edited later)
 
 
@@ -550,6 +591,7 @@ class AdminNoteIn(BaseModel):
 class ReturnLineIn(BaseModel):
     index: int = Field(ge=0)  # position of the line in the order
     qty: int = Field(ge=0, le=50)  # total quantity returned for this line (0 = none)
+    damaged: int = Field(default=0, ge=0, le=50)  # of which not sellable: the others are put back in stock
 
 
 class ReturnsIn(BaseModel):
@@ -595,6 +637,8 @@ def with_refs(order: dict) -> dict:
     # Orders placed before refs existed: derive them from product_id
     for i in order.get("items", []):
         i.setdefault("ref", product_ref(i.get("product_id", "")))
+    order.pop("phone_key", None)
+    order.pop("costs", None)  # purchase prices: read from the database by finance.py only
     order["loyalty_points"] = loyalty.order_points(order)  # what the order earns once delivered
     return order
 
@@ -698,9 +742,17 @@ def admin_view(p: dict, today: Optional[str] = None) -> dict:
             "out_of_stock": p["stock"] <= 0, "low_stock": 0 < p["stock"] <= p["low_stock_threshold"]}
 
 
+def staff_view(p: dict, member: dict) -> dict:
+    """A product for this member of the team: what it cost and where it was bought need finance.view."""
+    if users_admin.has(member, "finance.view"):
+        return p
+    return {k: v for k, v in p.items() if not k.startswith("purchase")}
+
+
 def product_fields(body: ProductIn) -> dict:
     """Validated product fields to store (raises 400 when a business rule is broken)."""
     d = body.model_dump()
+    d.pop("stock_seen")
     legacy = d.pop("old_price", None)
     if legacy and d["promo_price"] is None and legacy > d["price"]:
         d["price"], d["promo_price"] = float(legacy), d["price"]
@@ -1021,7 +1073,8 @@ async def priced_items(lines: List[OrderItemIn]):
     return items, subtotal
 
 
-CLIENT_HIDDEN = {"_id": 0, "admin_note": 0, "notifications": 0, "stock_taken": 0, "shipment": 0}
+PROMO_CHECKS_PER_MINUTE = 10  # per client: a code cannot be guessed by trying them all
+CLIENT_HIDDEN = {"_id": 0, "costs": 0, "phone_key": 0, "cash_collected": 0, "admin_note": 0, "notifications": 0, "stock_taken": 0, "shipment": 0}
 
 
 async def checked_customer(c: CustomerIn) -> dict:
@@ -1040,14 +1093,15 @@ def client_view(order: dict) -> dict:
     return o
 
 
-def order_totals(subtotal: float, redeem: Optional[dict]) -> dict:
-    """Amounts of an order: free delivery is decided on the articles, before the loyalty discount."""
+def order_totals(subtotal: float, redeem: Optional[dict], promo: Optional[dict] = None) -> dict:
+    """Amounts of an order: free delivery is decided on the articles, before the loyalty or promo discount."""
     delivery = delivery_for(subtotal)
     discount = (redeem or {}).get("discount", 0)
     if discount > subtotal:
         raise HTTPException(status_code=400, detail="La réduction fidélité dépasse le montant des articles")
-    return {"subtotal": round(subtotal, 3), "delivery_fee": delivery, "loyalty_discount": discount,
-            "total": round(subtotal + delivery - discount, 3)}
+    off = (promo or {}).get("discount", 0)
+    return {"subtotal": round(subtotal, 3), "delivery_fee": delivery, "loyalty_discount": discount, "promo_discount": off,
+            "total": round(subtotal + delivery - discount - off, 3)}
 
 
 async def sync_loyalty(order: dict, by: str = "system", cause: str = "") -> None:
@@ -1078,31 +1132,51 @@ async def new_order_number() -> str:
     return number
 
 
+class PromoCheckIn(BaseModel):
+    code: str = Field(min_length=1, max_length=40)
+    items: List[OrderItemIn] = Field(min_length=1, max_length=100)
+
+
+@api_router.post("/promos/check")
+async def check_promo(body: PromoCheckIn, member: dict = Depends(current_member)):
+    """What a code takes off this basket. Nothing is reserved before the order is placed."""
+    await rate_limit.enforce(db, f"promo:{member['user_id']}", PROMO_CHECKS_PER_MINUTE)
+    rule = await promos.find_valid(db, body.code, member["user_id"], today_tn())
+    _, subtotal = await priced_items(body.items)
+    return {"code": rule["code"], "discount": promos.discount_of(rule, subtotal), "subtotal": round(subtotal, 3)}
+
+
 @api_router.post("/orders")
 async def create_order(body: OrderIn, member: dict = Depends(current_member)):
     items, subtotal = await priced_items(body.items)
     customer = await checked_customer(body.customer)
     await loyalty.ensure_account(db, member["user_id"], member.get("email", ""), body.customer.full_name)
-    redeem, min_balance = None, 0
+    redeem, min_balance, promo = None, 0, None
+    if body.promo_code and body.promo_code.strip():
+        if body.loyalty_tier:
+            raise HTTPException(status_code=400, detail="Un code promo ne se cumule pas avec une réduction fidélité")
+        promo = promos.snapshot(await promos.find_valid(db, body.promo_code, member["user_id"], today_tn()), subtotal)
     if body.loyalty_tier:
         settings = await loyalty.load_settings(db)
         redeem, min_balance = loyalty.redemption(settings["tiers"], body.loyalty_tier, subtotal), settings["min_balance"]
-    totals = order_totals(subtotal, redeem)
+    totals = order_totals(subtotal, redeem, promo)
     number = await new_order_number()
     created = now_iso()
     order = {
         "id": str(uuid.uuid4()), "number": number, "user_id": member["user_id"],
         "email": member.get("email", ""), "items": items, "customer": customer, **totals,
-        "loyalty": redeem, "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
+        "loyalty": redeem, "promo": promo, "phone_key": risk.phone_key(customer["phone"]), "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
         "history": [{"status": "en_attente", "at": created, "by": "client"}],
         "admin_note": "", "notifications": [], "stock_taken": False,
         **consent_record(body.whatsapp_consent, customer["phone"], "checkout", "client"),
     }
+    await promos.take(db, promo, order["id"], member["user_id"])  # atomic, limits checked; given back if the order is not saved
     if redeem:  # points are taken first (atomic, balance checked), and given back if the order is not saved
         await loyalty.move_order_points(db, order, "redeemed", redeem["points_used"], by="client", min_balance=min_balance)
     try:
         await db.orders.insert_one(dict(order))
     except Exception:
+        await promos.give_back(db, promo, order["id"], member["user_id"])
         if redeem:
             await loyalty.move_order_points(db, order, "redeemed", 0, by="system", cause="Commande non enregistrée")
         raise
@@ -1147,8 +1221,9 @@ async def _client_change(current: dict, changes: dict, action: str) -> dict:
     if not o:  # confirmed by the shop in the meantime
         raise HTTPException(status_code=409, detail="Cette commande vient d'être confirmée : contacte-nous pour la modifier")
     if _holds_stock(current):  # orders from before stock was taken on confirmation
-        await _restock(current, +1)
+        await _restock(current, +1, "client")
     if action == "annulee":
+        await promos.give_back(db, o.get("promo"), o["id"], o.get("user_id"))
         await sync_loyalty(o, by="client", cause="Commande annulée par le client")
     sent = await run_notifications(notify.notify_client_change, o, action)
     if sent:
@@ -1160,9 +1235,11 @@ async def _client_change(current: dict, changes: dict, action: str) -> dict:
 async def update_my_order(order_id: str, body: OrderIn, member: dict = Depends(current_member)):
     current = await _pending_order(order_id, member)
     items, subtotal = await priced_items(body.items)
-    # The points discount chosen at checkout is kept (it cannot be changed here)
-    return await _client_change(current, {"items": items, "customer": await checked_customer(body.customer),
-                                          **order_totals(subtotal, current.get("loyalty")),
+    # The points discount or the promo code chosen at checkout is kept (it cannot be changed here)
+    promo = current.get("promo") and promos.snapshot(current["promo"], subtotal)
+    return await _client_change(current, {"items": items, "customer": await checked_customer(body.customer), "promo": promo,
+                                          "phone_key": risk.phone_key(body.customer.phone),
+                                          **order_totals(subtotal, current.get("loyalty"), promo),
                                           **consent_record(body.whatsapp_consent, body.customer.phone, "checkout", "client")}, "modifiee")
 
 
@@ -1325,7 +1402,7 @@ async def admin_products(q: Optional[str] = None, category: Optional[str] = None
                          status: str = "", stock: str = "", promo: str = "", featured: Optional[bool] = None,
                          purchase_order: str = Query("", max_length=64),
                          sort: str = "new", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
-                         _: dict = Depends(admin_only)):
+                         member: dict = Depends(staff_only)):
     """Back-office product table: search, filters, sort and pagination done by the database."""
     today = today_tn()
     conds: list = [{"active": VISIBLE, "inactive": {"status": "inactive", "is_deleted": {"$ne": True}},
@@ -1349,6 +1426,8 @@ async def admin_products(q: Optional[str] = None, category: Optional[str] = None
         conds.append({"$nor": [_promo_cond(today)]})
     if featured is not None:
         conds.append({"featured": featured})
+    if not users_admin.has(member, "finance.view"):
+        purchase_order = ""
     if purchase_order == purchases.NO_ORDER:
         conds.append({"purchase_order_id": None})
     elif purchase_order:
@@ -1374,7 +1453,7 @@ async def admin_products(q: Optional[str] = None, category: Optional[str] = None
         line = purchases.product_line(p, sales.get(p["id"], []))
         return {**admin_view(p, today), "order_count": used.get(p["id"], 0), "sold_qty": line["sold_qty"],
                 "sale_state": line["sale_state"], "purchase_order_ref": refs.get(p.get("purchase_order_id"))}
-    return {"items": [row(p) for p in docs],
+    return {"items": [staff_view(row(p), member) for p in docs],
             "total": total, "page": page, "page_size": page_size, "pages": max(1, -(-total // page_size)),
             "counts": await product_counts(), "subcategories": subs}
 
@@ -1390,15 +1469,15 @@ async def product_counts() -> dict:
 
 
 @api_router.get("/admin/products/{product_id}")
-async def admin_product(product_id: str, _: dict = Depends(admin_only)):
+async def admin_product(product_id: str, member: dict = Depends(staff_only)):
     p = await db.products.find_one({"id": product_id}, {"_id": 0})
     if not p:
         raise HTTPException(status_code=404, detail="Produit introuvable")
-    return {**admin_view(p), "order_count": await db.orders.count_documents({"items.product_id": product_id})}
+    return staff_view({**admin_view(p), "order_count": await db.orders.count_documents({"items.product_id": product_id})}, member)
 
 
 @api_router.post("/admin/products")
-async def create_product(body: ProductIn, admin: dict = Depends(admin_only)):
+async def create_product(body: ProductIn, admin: dict = Depends(products_only)):
     fields = product_fields(body)
     if fields["sku"]:
         await check_sku(fields["sku"])
@@ -1407,12 +1486,13 @@ async def create_product(body: ProductIn, admin: dict = Depends(admin_only)):
         fields["purchase_qty"] = fields["stock"]
     doc = new_product_doc(fields)
     await db.products.insert_one(dict(doc))
+    await stock.record(db, [stock.line(doc, doc["stock"], "creation", _by(admin))])
     await users_admin.log(db, admin, "product.create", details=product_details(doc))
     return admin_view(doc)
 
 
 @api_router.post("/admin/products/analyze", dependencies=SENSITIVE)
-async def analyze_product_photos(body: ProductPhotosIn, admin: dict = Depends(admin_only)):
+async def analyze_product_photos(body: ProductPhotosIn, admin: dict = Depends(products_only)):
     """Proposes the product's fields from photos already sent to /admin/upload. Saves no product."""
     prefix, photos = "/api/files/", []
     for url in body.images:
@@ -1455,7 +1535,7 @@ async def _check_import_skus(rows: list) -> None:
 async def import_products(file: UploadFile = File(...), dry_run: bool = True, sheet: Optional[str] = None,
                           default_category: Optional[str] = None,
                           purchase_order: str = Query("new", max_length=64), supplier: str = Query("", max_length=120),
-                          admin: dict = Depends(admin_only)):
+                          admin: dict = Depends(products_only)):
     """Excel/CSV product list. dry_run=true only returns the preview; false creates the valid rows.
     `purchase_order`: « new » (default) files them in a new purchase order, « none » in none, else in that one."""
     data = await file.read(10 * 1024 * 1024 + 1)
@@ -1498,6 +1578,7 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
                 if purchase_order == "new" and not await db.products.find_one({"purchase_order_id": po_id}, {"_id": 1}):
                     await db.purchase_orders.delete_one({"id": po_id})
                 raise
+            await stock.record(db, [stock.line(d, d["stock"], "creation", _by(admin), note=f"Import {file.filename or ''}"[:200]) for d in docs])
             if purchase_order != purchases.NO_ORDER:
                 po = (await purchases.references(db, [po_id]))[0]
             await users_admin.log(db, admin, "product.import", details={
@@ -1509,7 +1590,7 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
 
 
 @api_router.put("/admin/products/{product_id}")
-async def update_product(product_id: str, body: ProductIn, admin: dict = Depends(admin_only)):
+async def update_product(product_id: str, body: ProductIn, admin: dict = Depends(products_only)):
     fields = product_fields(body)
     fields["sku"] = fields["sku"] or product_ref(product_id)
     await check_sku(fields["sku"], exclude_id=product_id)
@@ -1520,11 +1601,16 @@ async def update_product(product_id: str, body: ProductIn, admin: dict = Depends
         if fields["purchase_qty"] is None:
             sales = (await purchases.sales_by_product(db, [product_id])).get(product_id, [])
             fields["purchase_qty"] = fields["stock"] + sum(s["sold"] for s in sales)
-    p = await db.products.find_one_and_update(
-        {"id": product_id, **NOT_ARCHIVED}, {"$set": {**fields, "updated_at": now_iso()}, "$unset": {"old_price": ""}},
-        projection={"_id": 0}, return_document=ReturnDocument.AFTER)
-    if not p:
+    if body.stock_seen == fields["stock"]:  # not touched in the form: a sale made meanwhile must not be erased
+        fields.pop("stock")
+    fields["updated_at"] = now_iso()
+    before = await db.products.find_one_and_update(
+        {"id": product_id, **NOT_ARCHIVED}, {"$set": fields, "$unset": {"old_price": ""}},
+        projection={"_id": 0}, return_document=ReturnDocument.BEFORE)
+    if not before:
         raise HTTPException(status_code=404, detail="Produit introuvable (ou archivé : restaure-le d'abord)")
+    p = {**{k: v for k, v in before.items() if k != "old_price"}, **fields}
+    await stock.record(db, [stock.line(p, (p.get("stock") or 0) - (before.get("stock") or 0), "correction", _by(admin), note="Fiche produit")])
     await users_admin.log(db, admin, "product.update", details=product_details(p))
     return admin_view(p)
 
@@ -1537,7 +1623,7 @@ def _status_update(status: str) -> dict:
 
 
 @api_router.patch("/admin/products/{product_id}/status")
-async def set_product_status(product_id: str, body: ProductStatusIn, admin: dict = Depends(admin_only)):
+async def set_product_status(product_id: str, body: ProductStatusIn, admin: dict = Depends(products_only)):
     """Quick actions: activate, deactivate, archive, restore."""
     p = await db.products.find_one_and_update({"id": product_id}, _status_update(body.status),
                                               projection={"_id": 0}, return_document=ReturnDocument.AFTER)
@@ -1548,7 +1634,7 @@ async def set_product_status(product_id: str, body: ProductStatusIn, admin: dict
 
 
 @api_router.post("/admin/products/status")
-async def bulk_product_status(body: BulkStatusIn, admin: dict = Depends(admin_only)):
+async def bulk_product_status(body: BulkStatusIn, admin: dict = Depends(products_only)):
     res = await db.products.update_many({"id": {"$in": body.ids}}, _status_update(body.status))
     await users_admin.log(db, admin, "product.status", details={"label": f"{res.matched_count} produit(s)", "status": body.status,
                                                                "product_ids": body.ids[:200]})
@@ -1556,7 +1642,7 @@ async def bulk_product_status(body: BulkStatusIn, admin: dict = Depends(admin_on
 
 
 @api_router.post("/admin/products/{product_id}/announce", dependencies=SENSITIVE)
-async def announce_product(product_id: str, admin: dict = Depends(admin_only)):
+async def announce_product(product_id: str, admin: dict = Depends(products_only)):
     """Product form: tells every client (site notification, in the bell) that this product is new. Only a
     product on sale can be announced; each client is told once per product, so sending again only reaches
     the clients who signed up since."""
@@ -1574,7 +1660,7 @@ async def announce_product(product_id: str, admin: dict = Depends(admin_only)):
 
 
 @api_router.delete("/admin/products/{product_id}", dependencies=SENSITIVE)
-async def delete_product(product_id: str, admin: dict = Depends(admin_only)):
+async def delete_product(product_id: str, admin: dict = Depends(products_only)):
     """Rule 7: a product that appears in orders is archived instead of deleted, so their history stays
     complete (orders also keep their own copy of name, reference, price and image)."""
     p = await db.products.find_one({"id": product_id}, {"_id": 0, "id": 1, "sku": 1, "name": 1, "status": 1, "is_deleted": 1})
@@ -1616,25 +1702,25 @@ async def log_purchase(admin: dict, action: str, po: dict, **extra) -> None:
 
 
 @api_router.get("/admin/purchase-orders")
-async def list_purchase_orders(_: dict = Depends(admin_only)):
+async def list_purchase_orders(_: dict = Depends(finance_only)):
     return await purchases.overview(db)
 
 
 @api_router.get("/admin/purchase-orders/choices")
-async def purchase_order_choices(_: dict = Depends(admin_only)):
+async def purchase_order_choices(_: dict = Depends(finance_only)):
     """Reference and supplier only: the lists of the product form, of the import and of the bulk action."""
     return await purchases.references(db)
 
 
 @api_router.get("/admin/purchase-orders/{order_id}")
-async def get_purchase_order(order_id: str, _: dict = Depends(admin_only)):
+async def get_purchase_order(order_id: str, _: dict = Depends(finance_only)):
     """Products of a purchase order with their sales (« none »: the products that are in no purchase order)."""
     return await purchase_order_or_404(order_id)
 
 
 @api_router.get("/admin/purchase-orders/{order_id}/export")
 async def export_purchase_order(order_id: str, kind: Literal["pdf", "xlsx"] = Query("pdf", alias="format"),
-                                _: dict = Depends(admin_only)):
+                                _: dict = Depends(finance_only)):
     """The purchase order as a file for the supplier (no sales, clients or profit): see purchase_export.py."""
     if order_id == purchases.NO_ORDER:
         raise HTTPException(status_code=404, detail="Bon de commande introuvable")
@@ -1645,7 +1731,7 @@ async def export_purchase_order(order_id: str, kind: Literal["pdf", "xlsx"] = Qu
 
 
 @api_router.post("/admin/purchase-orders", status_code=201)
-async def create_purchase_order(body: PurchaseOrderCreateIn, admin: dict = Depends(admin_only)):
+async def create_purchase_order(body: PurchaseOrderCreateIn, admin: dict = Depends(finance_only)):
     doc = await new_purchase_order(admin, **body.model_dump(exclude={"product_ids"}))
     if body.product_ids:
         await purchases.assign(db, doc["id"], body.product_ids, now_iso())
@@ -1655,7 +1741,7 @@ async def create_purchase_order(body: PurchaseOrderCreateIn, admin: dict = Depen
 
 
 @api_router.put("/admin/purchase-orders/{order_id}")
-async def update_purchase_order(order_id: str, body: PurchaseOrderIn, admin: dict = Depends(admin_only)):
+async def update_purchase_order(order_id: str, body: PurchaseOrderIn, admin: dict = Depends(finance_only)):
     fields = {**body.model_dump(), "supplier": purchases.clean_supplier(body.supplier),
               "supplier_phone": body.supplier_phone.strip(), "note": body.note.strip(), "updated_at": now_iso()}
     res = await db.purchase_orders.update_one({"id": order_id}, {"$set": fields})
@@ -1667,7 +1753,7 @@ async def update_purchase_order(order_id: str, body: PurchaseOrderIn, admin: dic
 
 
 @api_router.delete("/admin/purchase-orders/{order_id}", dependencies=SENSITIVE)
-async def delete_purchase_order(order_id: str, admin: dict = Depends(admin_only)):
+async def delete_purchase_order(order_id: str, admin: dict = Depends(finance_only)):
     """Deletes the purchase order only: its products stay in the catalogue, in no purchase order."""
     po = next(iter(await purchases.references(db, [order_id])), None)
     if not po:
@@ -1679,7 +1765,7 @@ async def delete_purchase_order(order_id: str, admin: dict = Depends(admin_only)
 
 
 @api_router.post("/admin/purchase-orders/{order_id}/products")
-async def assign_products(order_id: str, body: ProductIdsIn, admin: dict = Depends(admin_only)):
+async def assign_products(order_id: str, body: ProductIdsIn, admin: dict = Depends(finance_only)):
     await check_purchase_order(order_id)
     n = await purchases.assign(db, order_id, body.ids, now_iso())
     po = await purchase_order_or_404(order_id)
@@ -1688,7 +1774,7 @@ async def assign_products(order_id: str, body: ProductIdsIn, admin: dict = Depen
 
 
 @api_router.post("/admin/purchase-orders/{order_id}/products/remove")
-async def detach_products(order_id: str, body: ProductIdsIn, admin: dict = Depends(admin_only)):
+async def detach_products(order_id: str, body: ProductIdsIn, admin: dict = Depends(finance_only)):
     await check_purchase_order(order_id)
     n = await purchases.detach(db, order_id, now_iso(), body.ids)
     po = await purchase_order_or_404(order_id)
@@ -1697,7 +1783,7 @@ async def detach_products(order_id: str, body: ProductIdsIn, admin: dict = Depen
 
 
 @api_router.patch("/admin/purchase-orders/{order_id}/products/{product_id}")
-async def update_purchase_line(order_id: str, product_id: str, body: PurchaseLineIn, admin: dict = Depends(admin_only)):
+async def update_purchase_line(order_id: str, product_id: str, body: PurchaseLineIn, admin: dict = Depends(finance_only)):
     """Purchase price and quantity of a product, typed directly in the purchase order."""
     res = await db.products.update_one({"id": product_id, "purchase_order_id": order_id},
                                        {"$set": {**body.model_dump(), "updated_at": now_iso()}})
@@ -1709,7 +1795,7 @@ async def update_purchase_line(order_id: str, product_id: str, body: PurchaseLin
 
 
 @api_router.post("/admin/upload", dependencies=SENSITIVE)
-async def upload(file: UploadFile = File(...), admin: dict = Depends(admin_only)):
+async def upload(file: UploadFile = File(...), admin: dict = Depends(products_only)):
     data = await file.read(8 * 1024 * 1024 + 1)
     if len(data) > 8 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Image trop lourde (max 8 Mo)")
@@ -1737,7 +1823,7 @@ ORDER_SORTS = {"new": [("created_at", -1)], "old": [("created_at", 1)],
 @api_router.get("/admin/orders")
 async def admin_orders(status: Optional[str] = None, q: Optional[str] = None, sort: str = "new",
                        date_from: Optional[str] = None, date_to: Optional[str] = None,
-                       _: dict = Depends(admin_only)):
+                       _: dict = Depends(orders_only)):
     query: dict = {"status": status} if status else {}
     if q and q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
@@ -1747,11 +1833,11 @@ async def admin_orders(status: Optional[str] = None, q: Optional[str] = None, so
         query["created_at"] = {**({"$gte": date_from} if date_from else {}),
                                **({"$lte": date_to + "T23:59:59.999999+00:00"} if date_to else {})}
     orders = await db.orders.find(query, {"_id": 0}).sort(ORDER_SORTS.get(sort, ORDER_SORTS["new"])).to_list(500)
-    return [with_refs(o) for o in orders]
+    return [with_refs(o) for o in await risk.attach(db, orders)]
 
 
 @api_router.get("/admin/orders/summary")
-async def admin_orders_summary(_: dict = Depends(admin_only)):
+async def admin_orders_summary(_: dict = Depends(orders_only)):
     counts = {d["_id"]: d["n"] async for d in db.orders.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
     return {"counts": {s: counts.get(s, 0) for s in ORDER_STATUSES}, "total": sum(counts.values()),
             "notifications": notify.config()}
@@ -1765,28 +1851,25 @@ def _holds_stock(order: dict) -> bool:
     return order.get("stock_taken", order["status"] != "annulee")
 
 
-async def _restock(order: dict, sign: int) -> None:
-    """sign=+1 puts stock back (cancel / back to pending); sign=-1 takes it (confirm), atomically with rollback."""
-    totals: dict = {}
-    for i in order["items"]:
-        totals[i["product_id"]] = totals.get(i["product_id"], 0) + i["qty"]
-    if sign > 0:
-        for pid, qty in totals.items():
-            await db.products.update_one({"id": pid}, {"$inc": {"stock": qty}})
-        return
-    taken = []
-    for pid, qty in totals.items():
-        res = await db.products.update_one({"id": pid, "stock": {"$gte": qty}}, {"$inc": {"stock": -qty}})
-        if res.matched_count == 0:
-            for tpid, tqty in taken:
-                await db.products.update_one({"id": tpid}, {"$inc": {"stock": tqty}})
-            name = next((i["name"] for i in order["items"] if i["product_id"] == pid), pid)
-            raise HTTPException(status_code=400, detail=f"Stock insuffisant pour confirmer : {name}")
-        taken.append((pid, qty))
+async def _restock(order: dict, sign: int, by: str = "system", note: str = "") -> None:
+    """sign=+1 puts back the units the order still holds (cancel / back to pending / deletion); sign=-1 takes them
+    (confirm), all or nothing. Units already returned are left out, so they are never put back twice."""
+    units = {pid: sign * n for pid, n in stock.held_units(order).items()}
+    short = await stock.move_all(db, units, "annulation" if sign > 0 else "vente", by, order=order, note=note)
+    if short:
+        name = next((i["name"] for i in order["items"] if i["product_id"] == short), short)
+        raise HTTPException(status_code=400, detail=f"Stock insuffisant pour confirmer : {name}")
+
+
+async def current_costs(order: dict) -> dict:
+    """{product_id: purchase price} at the time the order is confirmed: a later price does not change past profits."""
+    ids = list({i["product_id"] for i in order["items"]})
+    return {p["id"]: p["purchase_price"] async for p in db.products.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "purchase_price": 1})
+            if p.get("purchase_price") is not None}
 
 
 @api_router.patch("/admin/orders/{order_id}/status")
-async def set_order_status(order_id: str, body: StatusIn, admin: dict = Depends(admin_only)):
+async def set_order_status(order_id: str, body: StatusIn, admin: dict = Depends(orders_only)):
     if body.status not in ORDER_STATUSES:
         raise HTTPException(status_code=400, detail="Statut invalide")
     current = await db.orders.find_one({"id": order_id}, {"_id": 0})
@@ -1803,9 +1886,9 @@ async def change_order_status(current: dict, body: StatusIn, admin: dict) -> dic
     order_id = current["id"]
     had, want = _holds_stock(current), body.status in STOCK_HOLDING_STATUSES
     move = -1 if want and not had else (+1 if had and not want else 0)
-    if move:
-        await _restock(current, move)
     by = admin.get("email") or "admin"
+    if move:
+        await _restock(current, move, by)
     # Reactivating a cancelled order takes its points again: done first, so a short balance refuses the change
     used = (current.get("loyalty") or {}).get("points_used", 0)
     retake = current["status"] == "annulee" and used > 0
@@ -1814,20 +1897,34 @@ async def change_order_status(current: dict, body: StatusIn, admin: dict) -> dic
             await loyalty.move_order_points(db, current, "redeemed", used, by=by, cause="Commande réactivée")
         except loyalty.LoyaltyError as exc:
             if move:
-                await _restock(current, -move)
+                await _restock(current, -move, by, "Changement de statut refusé")
             raise HTTPException(status_code=409, detail=f"Impossible de réactiver avec la réduction fidélité : {exc.detail}")
+    if current["status"] == "annulee" and current.get("promo"):
+        try:
+            await promos.take(db, current["promo"], order_id, current["user_id"])
+        except promos.PromoError as exc:
+            if move:
+                await _restock(current, -move, by, "Changement de statut refusé")
+            if retake:
+                await loyalty.move_order_points(db, current, "redeemed", 0, by=by, cause="Réactivation annulée")
+            raise HTTPException(status_code=409, detail=f"Impossible de réactiver : {exc.detail}")
     entry = {"status": body.status, "at": now_iso(), "by": by}
     o = await db.orders.find_one_and_update(
         {"id": order_id, "status": current["status"]},
-        {"$set": {"status": body.status, "stock_taken": want}, "$push": {"history": entry},
+        {"$set": {"status": body.status, "stock_taken": want, **({"costs": await current_costs(current)} if move < 0 else {})}, "$push": {"history": entry},
          **({"$unset": {"client_action": ""}} if current.get("client_action") == "annulee" else {})},
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not o:  # changed concurrently: undo our stock move
         if move:
-            await _restock(current, -move)
+            await _restock(current, -move, by, "Commande modifiée entre-temps")
         if retake:
             await loyalty.move_order_points(db, current, "redeemed", 0, by=by, cause="Réactivation annulée")
+        now = await db.orders.find_one({"id": order_id}, {"_id": 0, "status": 1}) or {"status": "annulee"}
+        if current["status"] == "annulee" and now["status"] == "annulee":
+            await promos.give_back(db, current.get("promo"), order_id, current.get("user_id"))
         raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
+    if body.status == "annulee":
+        await promos.give_back(db, o.get("promo"), order_id, o.get("user_id"))
     await sync_loyalty(o, by=by, cause=f"Statut : {body.status}")
     await users_admin.log(db, admin, "order.status", order_client(o),
                           {"order_id": order_id, "number": o.get("number"), "from": current["status"], "to": body.status})
@@ -1841,7 +1938,7 @@ async def change_order_status(current: dict, body: StatusIn, admin: dict) -> dic
 
 
 @api_router.post("/admin/orders", status_code=201)
-async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(admin_only)):
+async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(orders_only)):
     """An order entered by the shop for a client who has no account (phone, WhatsApp, shop counter).
 
     It belongs to no user: no client space, no loyalty points, no review request. Prices, availability,
@@ -1852,20 +1949,20 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(admin_onl
     order = {
         "id": str(uuid.uuid4()), "number": await new_order_number(), "user_id": None,
         "email": body.email.strip().lower(), "items": items, "customer": customer, **order_totals(subtotal, None),
-        "loyalty": None, "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
+        "loyalty": None, "phone_key": risk.phone_key(customer["phone"]), "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
         "history": [{"status": "en_attente", "at": created, "by": by, "action": "creee_admin"}],
         "admin_note": body.admin_note.strip(), "notifications": [], "stock_taken": False,
         "source": "admin", "created_by": by, **consent_record(body.whatsapp_consent, customer["phone"], "admin", by),
     }
     if body.confirm:  # taken now, as a confirmation would (refused if the stock is short)
-        await _restock(order, -1)
-        order.update(status="confirmee", stock_taken=True)
+        await _restock(order, -1, by)
+        order.update(status="confirmee", stock_taken=True, costs=await current_costs(order))
         order["history"].append({"status": "confirmee", "at": created, "by": by})
     try:
         await db.orders.insert_one(dict(order))
     except Exception:
         if body.confirm:
-            await _restock(order, +1)
+            await _restock(order, +1, by, "Commande non enregistrée")
         raise
     await users_admin.log(db, admin, "order.create", order_client(order),
                           {"order_id": order["id"], "number": order["number"], "status": order["status"],
@@ -1874,11 +1971,11 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(admin_onl
         sent = await run_notifications(notify.notify_client, order, order["status"])
         await db.orders.update_one({"id": order["id"]}, {"$push": {"notifications": {"$each": sent}}})
         order["notifications"] = sent
-    return with_refs(order)
+    return with_refs((await risk.attach(db, [order]))[0])
 
 
 @api_router.patch("/admin/orders/{order_id}/note")
-async def set_order_note(order_id: str, body: AdminNoteIn, admin: dict = Depends(admin_only)):
+async def set_order_note(order_id: str, body: AdminNoteIn, admin: dict = Depends(orders_only)):
     o = await db.orders.find_one_and_update({"id": order_id}, {"$set": {"admin_note": body.note}},
                                             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not o:
@@ -1894,7 +1991,7 @@ def order_client(o: dict) -> dict:
 
 
 @api_router.patch("/admin/orders/{order_id}/delivery")
-async def set_order_delivery(order_id: str, body: DeliveryIn, admin: dict = Depends(admin_only)):
+async def set_order_delivery(order_id: str, body: DeliveryIn, admin: dict = Depends(orders_only)):
     """Delivery details the client sees in their order tracking (carrier, tracking number, date)."""
     d = {k: v.strip() if isinstance(v, str) else v for k, v in body.model_dump().items()}
     delivery = {**d, "updated_at": now_iso()} if any(d.values()) else None
@@ -1908,26 +2005,36 @@ async def set_order_delivery(order_id: str, body: DeliveryIn, admin: dict = Depe
 
 
 @api_router.post("/admin/orders/{order_id}/returns")
-async def set_order_returns(order_id: str, body: ReturnsIn, admin: dict = Depends(admin_only)):
-    """Items brought back after delivery: their loyalty points are taken back (and given again if corrected)."""
+async def set_order_returns(order_id: str, body: ReturnsIn, admin: dict = Depends(stock_only)):
+    """Items brought back after delivery: put back in stock unless damaged, and their loyalty points are taken back
+    (both undone if the return is corrected)."""
     current = await db.orders.find_one({"id": order_id}, {"_id": 0})
     if not current:
         raise HTTPException(status_code=404, detail="Commande introuvable")
     if current["status"] != "livree":
         raise HTTPException(status_code=409, detail="Un retour n'est possible que sur une commande livrée")
-    changes = {}
-    for line in body.items:
+    changes, moves = {}, {}
+    for line in {x.index: x for x in body.items}.values():
         if line.index >= len(current["items"]):
             raise HTTPException(status_code=400, detail="Ligne de commande inconnue")
         if line.qty > current["items"][line.index]["qty"]:
             raise HTTPException(status_code=400, detail=f"Quantité retournée trop élevée : {current['items'][line.index]['name']}")
-        changes[f"items.{line.index}.returned_qty"] = line.qty
+        item = current["items"][line.index]
+        new = stock.return_changes(item, line.qty, line.damaged)
+        changes.update({f"items.{line.index}.{k}": v for k, v in new.items()})
+        moves[item["product_id"]] = moves.get(item["product_id"], 0) + new["restocked_qty"] - (item.get("restocked_qty") or 0)
     by = admin.get("email") or "admin"
+    short = await stock.move_all(db, moves, "retour", by, order=current, note=body.note.strip())
+    if short:
+        name = next(i["name"] for i in current["items"] if i["product_id"] == short)
+        raise HTTPException(status_code=409, detail=f"Correction impossible : {name} a déjà été revendu, le stock est insuffisant")
     log = {"at": now_iso(), "by": by, "note": body.note.strip(), "items": [l.model_dump() for l in body.items]}
-    o = await db.orders.find_one_and_update({"id": order_id, "status": "livree"},
+    # `items` as they were read: two returns saved at the same time must not both move the stock
+    o = await db.orders.find_one_and_update({"id": order_id, "status": "livree", "items": current["items"]},
                                             {"$set": changes, "$push": {"returns": log}},
                                             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not o:
+        await stock.move_all(db, {pid: -n for pid, n in moves.items()}, "retour", by, order=current, note="Retour non enregistré")
         raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
     await loyalty.sync_order(db, o, by=by, cause="return")
     await users_admin.log(db, admin, "order.returns", order_client(o), {"order_id": order_id, "number": o.get("number"),
@@ -1937,7 +2044,7 @@ async def set_order_returns(order_id: str, body: ReturnsIn, admin: dict = Depend
 
 @api_v1.post("/whatsapp/orders/{order_id}/notify")
 @api_router.post("/admin/orders/{order_id}/notify")
-async def resend_order_notification(order_id: str, _: dict = Depends(admin_only)):
+async def resend_order_notification(order_id: str, _: dict = Depends(orders_only)):
     o = await db.orders.find_one({"id": order_id}, {"_id": 0})
     if not o:
         raise HTTPException(status_code=404, detail="Commande introuvable")
@@ -1948,6 +2055,272 @@ async def resend_order_notification(order_id: str, _: dict = Depends(admin_only)
     o = await db.orders.find_one_and_update({"id": order_id}, {"$push": {"notifications": {"$each": sent}}},
                                             projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     return with_refs(o)
+
+
+# ---------- Stock: moves, receptions, losses and inventory (rules in stock.py) ----------
+class StockReceiveIn(BaseModel):
+    product_id: str = Field(min_length=1, max_length=64)
+    qty: int = Field(ge=1, le=100000)
+    unit_cost: Optional[float] = Field(default=None, ge=0)  # empty = same purchase price as before
+    note: str = Field(default="", max_length=300)
+
+
+class StockAdjustIn(BaseModel):
+    product_id: str = Field(min_length=1, max_length=64)
+    delta: int = Field(ge=-100000, le=100000)
+    reason: Literal["perte", "correction"]
+    note: str = Field(min_length=3, max_length=300)
+
+
+class CountIn(BaseModel):
+    product_id: str = Field(min_length=1, max_length=64)
+    expected: int = Field(ge=0)  # the stock shown when it was counted
+    counted: int = Field(ge=0, le=100000)
+
+
+class InventoryIn(BaseModel):
+    items: List[CountIn] = Field(min_length=1, max_length=500)
+    note: str = Field(default="", max_length=300)
+
+
+@api_router.get("/admin/stock/moves")
+async def stock_moves(product_id: str = Query("", max_length=64), reason: str = "", q: str = Query("", max_length=80),
+                      page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(stock_only)):
+    return await stock.moves(db, product_id, reason, q, page)
+
+
+@api_router.post("/admin/stock/receive")
+async def stock_receive(body: StockReceiveIn, admin: dict = Depends(stock_only)):
+    if body.unit_cost is not None and not users_admin.has(admin, "finance.view"):
+        raise HTTPException(status_code=403, detail="Le prix d'achat est réservé aux administrateurs")
+    p = await stock.receive(db, body.product_id, body.qty, body.unit_cost, _by(admin), body.note.strip())
+    if not p:
+        raise HTTPException(status_code=404, detail="Produit introuvable")
+    await users_admin.log(db, admin, "stock.receive", details=product_details(p, qty=body.qty))
+    return staff_view({"id": p["id"], "name": p["name"], "stock": p["stock"], "purchase_price": p.get("purchase_price")}, admin)
+
+
+@api_router.post("/admin/stock/adjust")
+async def stock_adjust(body: StockAdjustIn, admin: dict = Depends(stock_only)):
+    if not body.delta or (body.reason == "perte" and body.delta > 0):
+        raise HTTPException(status_code=400, detail="Une perte se saisit avec une quantité négative" if body.delta else "Indique une quantité")
+    p = await stock.move(db, body.product_id, body.delta, body.reason, _by(admin), note=body.note.strip())
+    if not p:
+        if not await db.products.find_one({"id": body.product_id}, {"_id": 1}):
+            raise HTTPException(status_code=404, detail="Produit introuvable")
+        raise HTTPException(status_code=409, detail="Il n'y a pas autant d'unités en stock")
+    await users_admin.log(db, admin, "stock.adjust", details=product_details(p, qty=body.delta, reason=body.reason))
+    return {"id": p["id"], "name": p["name"], "stock": p["stock"]}
+
+
+@api_router.post("/admin/stock/inventory")
+async def stock_inventory(body: InventoryIn, admin: dict = Depends(stock_only)):
+    """Applies the counted quantities; a product whose stock changed since it was shown is refused and reported."""
+    lines = list({x.product_id: x.model_dump() for x in body.items}.values())
+    out = await stock.inventory(db, lines, _by(admin), body.note.strip())
+    await users_admin.log(db, admin, "stock.inventory", details={"label": f"{len(lines)} produit(s) compté(s), {len(out['applied'])} corrigé(s)"})
+    return out
+
+
+# ---------- Reordering (rules in reorder.py) ----------
+class CoverIn(BaseModel):
+    cover_days: int = Field(ge=1, le=365)
+
+
+@api_router.get("/admin/stock/reorder")
+async def stock_reorder(member: dict = Depends(stock_only)):
+    cover, finance_ok = await reorder.cover_days(db), users_admin.has(member, "finance.view")
+    rows = await reorder.suggestions(db, cover, DEFAULT_LOW_STOCK)
+    return {"cover_days": cover, "items": [r if finance_ok else {**staff_view(r, member), "supplier": ""} for r in rows]}
+
+
+@api_router.put("/admin/stock/reorder")
+async def set_cover_days(body: CoverIn, member: dict = Depends(stock_only)):
+    await reorder.save_cover_days(db, body.cover_days)
+    return await stock_reorder(member)
+
+
+@api_router.get("/admin/stock/reorder/export")
+async def export_reorder(member: dict = Depends(stock_only)):
+    cover = await reorder.cover_days(db)
+    rows = [r for r in await reorder.suggestions(db, cover, DEFAULT_LOW_STOCK) if r["suggested"]]
+    data = await run_in_threadpool(reorder.to_xlsx, rows, cover, users_admin.has(member, "finance.view"))
+    return Response(data, media_type=purchase_export.MEDIA_TYPES["xlsx"],
+                    headers={"Content-Disposition": f'attachment; filename="a-commander-{today_tn()}.xlsx"'})
+
+
+async def alert_low_stock() -> dict:
+    """Daily e-mail (cron) with the products that just went under their threshold. They are marked once it is sent."""
+    products = await reorder.newly_low(db, LOW_STOCK_EXPR)
+    if not products or not notify.email_enabled():
+        return {"products": len(products), "sent": 0}
+    sent = await run_notifications(notify.notify_low_stock, products)
+    if any(r.get("ok") for r in sent):
+        await reorder.mark_alerted(db, products, now_iso())
+    return {"products": len(products), "sent": sum(1 for r in sent if r.get("ok"))}
+
+
+# ---------- Finances: carrier payments (settlements.py), profit and expenses (finance.py) ----------
+class SettlementSettingsIn(BaseModel):
+    fee_delivered: float = Field(ge=0, le=1000)
+    fee_returned: float = Field(ge=0, le=1000)
+    alert_days: int = Field(ge=1, le=90)
+    start_date: Optional[str] = Field(default=None, pattern=DATE_RX)
+
+
+class SettlementIn(BaseModel):
+    date: str = Field(pattern=DATE_RX)
+    reference: str = Field(default="", max_length=120)
+    amount: float = Field(ge=-1000000, le=10000000)  # below 0: more return fees than parcels delivered
+    note: str = Field(default="", max_length=500)
+    shipment_ids: List[str] = Field(min_length=1, max_length=1000)
+
+
+class BarcodesIn(BaseModel):
+    text: str = Field(min_length=1, max_length=50000)
+
+
+class CollectedIn(BaseModel):
+    collected: bool
+
+
+class ExpenseIn(BaseModel):
+    date: str = Field(pattern=DATE_RX)
+    category: Literal["publicite", "emballage", "loyer", "salaires", "transport", "autre"]
+    amount: float = Field(gt=0, le=10000000)
+    note: str = Field(default="", max_length=300)
+
+
+def valid_day(value: str) -> str:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Date invalide")
+
+
+@api_router.get("/admin/finance/settlements")
+async def settlements_overview(_: dict = Depends(finance_only)):
+    return await settlements.overview(db, today_tn())
+
+
+@api_router.put("/admin/finance/settlements/settings")
+async def settlements_settings(body: SettlementSettingsIn, admin: dict = Depends(finance_only)):
+    if body.start_date:
+        valid_day(body.start_date)
+    await settlements.save_settings(db, body.model_dump())
+    await users_admin.log(db, admin, "settlement.settings", details={"label": f"{body.fee_delivered:g} / {body.fee_returned:g} DT"})
+    return await settlements.overview(db, today_tn())
+
+
+@api_router.post("/admin/finance/settlements/barcodes")
+async def settlement_barcodes(body: BarcodesIn, _: dict = Depends(finance_only)):
+    codes = settlements.split_barcodes(body.text)
+    if not codes:
+        raise HTTPException(status_code=400, detail="Aucun code-barres de 12 chiffres trouvé")
+    return await settlements.find_barcodes(db, codes[:1000])
+
+
+@api_router.post("/admin/finance/settlements", status_code=201)
+async def create_settlement(body: SettlementIn, admin: dict = Depends(finance_only)):
+    doc = await settlements.create(db, valid_day(body.date), body.reference.strip(), body.amount, body.note.strip(), body.shipment_ids, _by(admin))
+    await users_admin.log(db, admin, "settlement.create", details={"label": f"{doc['amount']:g} DT · {doc['count']} colis", "gap": doc["gap"]})
+    return doc
+
+
+@api_router.get("/admin/finance/settlements/{settlement_id}")
+async def get_settlement(settlement_id: str, _: dict = Depends(finance_only)):
+    doc = await db.settlements.find_one({"id": settlement_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Versement introuvable")
+    return doc
+
+
+@api_router.delete("/admin/finance/settlements/{settlement_id}")
+async def delete_settlement(settlement_id: str, admin: dict = Depends(finance_only)):
+    doc = await settlements.delete(db, settlement_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Versement introuvable")
+    await users_admin.log(db, admin, "settlement.delete", details={"label": f"{doc['amount']:g} DT · {doc['count']} colis"})
+    return {"ok": True}
+
+
+@api_router.post("/admin/finance/orders/{order_id}/collected")
+async def order_collected(order_id: str, body: CollectedIn, admin: dict = Depends(finance_only)):
+    """Cash of an order delivered without the carrier."""
+    value = {"at": now_iso(), "by": _by(admin)} if body.collected else None
+    o = await db.orders.find_one_and_update({"id": order_id, "status": "livree"}, {"$set": {"cash_collected": value}}, projection={"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Commande livrée introuvable")
+    await users_admin.log(db, admin, "order.collected", order_client(o), {"order_id": order_id, "number": o.get("number"), "collected": body.collected})
+    return {"ok": True}
+
+
+@api_router.get("/admin/finance/report")
+async def finance_report(start: str = Query(pattern=DATE_RX), end: str = Query(pattern=DATE_RX), _: dict = Depends(finance_only)):
+    a, b = datetime.fromisoformat(valid_day(start)), datetime.fromisoformat(valid_day(end))
+    if b < a or (b - a).days > finance.MAX_DAYS:
+        raise HTTPException(status_code=400, detail="Période invalide (deux ans au maximum)")
+    return await finance.report(db, start, end, today_tn())
+
+
+@api_router.post("/admin/finance/expenses", status_code=201)
+async def add_expense(body: ExpenseIn, admin: dict = Depends(finance_only)):
+    doc = await finance.add_expense(db, {**body.model_dump(), "date": valid_day(body.date), "note": body.note.strip()}, _by(admin))
+    await users_admin.log(db, admin, "expense.create", details={"label": f"{doc['amount']:g} DT · {doc['category']}"})
+    return doc
+
+
+@api_router.delete("/admin/finance/expenses/{expense_id}")
+async def delete_expense(expense_id: str, admin: dict = Depends(finance_only)):
+    doc = await finance.delete_expense(db, expense_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Dépense introuvable")
+    await users_admin.log(db, admin, "expense.delete", details={"label": f"{doc['amount']:g} DT · {doc['category']}"})
+    return {"ok": True}
+
+
+# ---------- Promo codes (rules in promos.py) ----------
+class PromoCodeIn(BaseModel):
+    code: str = Field(min_length=3, max_length=40)
+    type: Literal["amount", "percent"]
+    value: float = Field(gt=0, le=100000)
+    min_subtotal: float = Field(default=0, ge=0, le=100000)
+    max_discount: Optional[float] = Field(default=None, gt=0, le=100000)
+    start: Optional[str] = Field(default=None, pattern=DATE_RX)
+    end: Optional[str] = Field(default=None, pattern=DATE_RX)
+    max_uses: Optional[int] = Field(default=None, ge=1, le=100000)
+    per_client: Optional[int] = Field(default=1, ge=1, le=1000)
+    active: bool = True
+
+
+@api_router.get("/admin/promos")
+async def list_promos(_: dict = Depends(promos_only)):
+    return await promos.listing(db)
+
+
+@api_router.post("/admin/promos", status_code=201)
+async def create_promo(body: PromoCodeIn, admin: dict = Depends(promos_only)):
+    doc = await promos.save(db, body.model_dump(), _by(admin))
+    await users_admin.log(db, admin, "promo.create", details={"label": doc["code"]})
+    return doc
+
+
+@api_router.put("/admin/promos/{code_id}")
+async def update_promo(code_id: str, body: PromoCodeIn, admin: dict = Depends(promos_only)):
+    doc = await promos.save(db, body.model_dump(), _by(admin), code_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Code promo introuvable")
+    await users_admin.log(db, admin, "promo.update", details={"label": doc["code"]})
+    return doc
+
+
+@api_router.delete("/admin/promos/{code_id}")
+async def delete_promo(code_id: str, admin: dict = Depends(promos_only)):
+    doc = await promos.delete(db, code_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Code promo introuvable")
+    await users_admin.log(db, admin, "promo.delete", details={"label": doc["code"]})
+    return {"ok": True}
 
 
 # ---------- Order deletion (super admin) ----------
@@ -1971,7 +2344,7 @@ async def order_dependencies(order: dict) -> dict:
     return {
         "order_id": oid, "number": order.get("number", ""), "status": order["status"], "total": order.get("total", 0),
         "email": order.get("email", ""), "user_id": uid,
-        "stock_units": sum(i["qty"] for i in order["items"]) if _holds_stock(order) else 0,
+        "stock_units": sum(stock.held_units(order).values()) if _holds_stock(order) else 0,
         "loyalty_earned": points.get("earned", 0) or 0, "loyalty_redeemed": points.get("redeemed", 0) or 0,
         "loyalty_transactions": await db.loyalty_transactions.count_documents({"order_id": oid}),
         "reviews": await db.order_reviews.count_documents({"order_id": oid}),
@@ -2007,9 +2380,10 @@ async def delete_order(order_id: str, body: OrderDeleteIn, admin: dict = Depends
     if not order:
         raise HTTPException(status_code=404, detail="Commande déjà supprimée")
     by, uid, warnings = _by(admin), order.get("user_id"), []
+    await promos.give_back(db, order.get("promo"), order_id, uid)
     restocked = body.restock and _holds_stock(order)
     if restocked:
-        await _restock(order, +1)
+        await _restock(order, +1, by, "Commande supprimée")
     if uid:
         # The balance goes back to what it would be without this order (it may go below 0 if earned points were spent)
         for field in ("earned", "redeemed"):
@@ -2035,15 +2409,20 @@ async def delete_order(order_id: str, body: OrderDeleteIn, admin: dict = Depends
 
 
 @api_router.get("/admin/stats")
-async def admin_stats(_: dict = Depends(admin_only)):
-    orders = await db.orders.find({"status": {"$ne": "annulee"}}, {"_id": 0, "total": 1, "status": 1}).to_list(5000)
+async def admin_stats(member: dict = Depends(staff_only)):
     counts = await product_counts()
     reviews_pending = await db.order_reviews.count_documents({"status": "pending"})
-    return {"products": counts["active"] + counts["inactive"], **{f"products_{k}": v for k, v in counts.items()},
-            "reviews_pending": reviews_pending,
-            "orders": len(orders),
-            "pending": sum(1 for o in orders if o["status"] == "en_attente"),
-            "revenue": round(sum(o["total"] for o in orders), 3)}
+    out = {"products": counts["active"] + counts["inactive"], **{f"products_{k}": v for k, v in counts.items()},
+           "reviews_pending": reviews_pending,
+           "orders": await db.orders.count_documents({"status": {"$ne": "annulee"}}),
+           "pending": await db.orders.count_documents({"status": "en_attente"})}
+    if users_admin.has(member, "finance.view"):
+        # Same rule as the purchase orders: confirmed orders only, returns and discounts taken off, delivery excluded
+        revenue = 0.0
+        async for o in db.orders.find({"status": {"$in": list(purchases.SOLD_STATUSES)}}, purchases.ORDER_FIELDS):
+            revenue += sum(s["amount"] for lines in purchases.order_sales(o).values() for s in lines)
+        out["revenue"] = round(revenue, 3)
+    return out
 
 
 # ---------- Users (back-office) ----------
@@ -2213,7 +2592,7 @@ async def my_loyalty(member: dict = Depends(current_member)):
 
 
 @api_router.get("/admin/loyalty/settings")
-async def admin_loyalty_settings(_: dict = Depends(admin_only)):
+async def admin_loyalty_settings(_: dict = Depends(loyalty_view)):
     return await loyalty.load_settings(db)
 
 
@@ -2225,7 +2604,7 @@ async def update_loyalty_settings(body: LoyaltySettingsIn, admin: dict = Depends
 
 
 @api_router.get("/admin/loyalty/accounts")
-async def admin_loyalty_accounts(q: Optional[str] = None, _: dict = Depends(admin_only)):
+async def admin_loyalty_accounts(q: Optional[str] = None, _: dict = Depends(loyalty_view)):
     query: dict = {}
     if q and q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
@@ -2239,7 +2618,7 @@ async def admin_loyalty_accounts(q: Optional[str] = None, _: dict = Depends(admi
 
 
 @api_router.get("/admin/loyalty/accounts/{user_id}")
-async def admin_loyalty_account(user_id: str, _: dict = Depends(admin_only)):
+async def admin_loyalty_account(user_id: str, _: dict = Depends(loyalty_view)):
     acc = await loyalty.get_account(db, user_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Compte fidélité introuvable")
@@ -2247,7 +2626,7 @@ async def admin_loyalty_account(user_id: str, _: dict = Depends(admin_only)):
 
 
 @api_router.post("/admin/loyalty/accounts/{user_id}")
-async def create_loyalty_account(user_id: str, admin: dict = Depends(admin_only)):
+async def create_loyalty_account(user_id: str, admin: dict = Depends(loyalty_manage)):
     """Opens the loyalty account of a client who has none yet (from Admin > Utilisateurs), welcome bonus included."""
     user = await staff_target(user_id)
     if await loyalty.get_account(db, user_id):
@@ -2258,7 +2637,7 @@ async def create_loyalty_account(user_id: str, admin: dict = Depends(admin_only)
 
 
 @api_router.post("/admin/loyalty/accounts/{user_id}/adjust")
-async def adjust_loyalty(user_id: str, body: LoyaltyAdjustIn, admin: dict = Depends(admin_only)):
+async def adjust_loyalty(user_id: str, body: LoyaltyAdjustIn, admin: dict = Depends(loyalty_manage)):
     if user_id == admin["user_id"]:
         raise HTTPException(status_code=400, detail="Tu ne peux pas corriger tes propres points")
     before = await loyalty.get_account(db, user_id)
@@ -2379,7 +2758,7 @@ async def public_localities(gouvernorat: Optional[str] = Query(default=None, max
 
 
 @api_router.get(f"{FD}/config")
-async def carrier_config(_: dict = Depends(admin_only)):
+async def carrier_config(_: dict = Depends(shipping_only)):
     return fd.public_config(await fd.load_config(db))
 
 
@@ -2394,18 +2773,18 @@ async def update_carrier_config(body: CarrierConfigIn, admin: dict = Depends(req
 
 
 @api_router.post(f"{FD}/test")
-async def test_carrier(_: dict = Depends(admin_only)):
+async def test_carrier(_: dict = Depends(shipping_only)):
     return await fd.test_connection(db)
 
 
 @api_router.post(f"{FD}/localities/sync")
-async def sync_carrier_localities(_: dict = Depends(admin_only)):
+async def sync_carrier_localities(_: dict = Depends(shipping_only)):
     return await fd.sync_localities(db, await fd.make_client(db, require_enabled=False))
 
 
 @api_router.get(f"{FD}/localities")
 async def carrier_localities(gouvernorat: Optional[str] = None, q: Optional[str] = Query(default=None, max_length=80),
-                             inactive: bool = False, _: dict = Depends(admin_only)):
+                             inactive: bool = False, _: dict = Depends(shipping_only)):
     items = await fd.list_localities(db, gouvernorat, q, include_inactive=inactive, limit=5000)
     config = await fd.load_config(db)
     return {"items": items, "count": len(items), "synced_at": config.get("localities_synced_at")}
@@ -2425,7 +2804,7 @@ async def _to_ship(limit: int = 200) -> list:
 
 
 @api_router.get(f"{FD}/overview")
-async def carrier_overview(_: dict = Depends(admin_only)):
+async def carrier_overview(_: dict = Depends(shipping_only)):
     by_status = {d["_id"]: d["n"] async for d in db.shipments.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
     by_state = {str(d["_id"]): d["n"] async for d in db.shipments.aggregate(
         [{"$match": {"status": "sent"}}, {"$group": {"_id": "$state_code", "n": {"$sum": 1}}}])}
@@ -2441,7 +2820,7 @@ async def carrier_overview(_: dict = Depends(admin_only)):
 async def admin_shipments(status: Optional[str] = None, state: Optional[int] = None, q: Optional[str] = Query(default=None, max_length=80),
                           date_from: Optional[str] = None, date_to: Optional[str] = None, pickup: Optional[str] = None,
                           page: int = Query(default=1, ge=1, le=10000), limit: int = Query(default=50, ge=1, le=200),
-                          _: dict = Depends(admin_only)):
+                          _: dict = Depends(shipping_only)):
     """FD-05/06: shipments known to WMARKET, by send status, carrier state, period, barcode or order number."""
     query: dict = {}
     if status:
@@ -2463,7 +2842,7 @@ async def admin_shipments(status: Optional[str] = None, state: Optional[int] = N
 
 
 @api_router.get("/admin/shipments/{shipment_id}")
-async def admin_shipment(shipment_id: str, _: dict = Depends(admin_only)):
+async def admin_shipment(shipment_id: str, _: dict = Depends(shipping_only)):
     s = await db.shipments.find_one({"id": shipment_id}, {"_id": 0})
     if not s:
         raise HTTPException(status_code=404, detail="Expédition introuvable")
@@ -2472,23 +2851,23 @@ async def admin_shipment(shipment_id: str, _: dict = Depends(admin_only)):
 
 
 @api_router.get("/admin/orders/{order_id}/shipments")
-async def order_shipments(order_id: str, _: dict = Depends(admin_only)):
+async def order_shipments(order_id: str, _: dict = Depends(shipping_only)):
     """Every shipment of an order (the cancelled ones too), newest first."""
     return await db.shipments.find({"order_id": order_id}, {"_id": 0}).sort("created_at", -1).to_list(50)
 
 
 @api_router.post("/admin/orders/{order_id}/shipment/preview")
-async def preview_shipment(order_id: str, body: ShipmentOptionsIn, _: dict = Depends(admin_only)):
+async def preview_shipment(order_id: str, body: ShipmentOptionsIn, _: dict = Depends(shipping_only)):
     return await fd.preview(db, order_id, _options(body))
 
 
 @api_router.post("/admin/orders/{order_id}/shipment")
-async def create_shipment(order_id: str, body: ShipmentCreateIn, admin: dict = Depends(admin_only)):
+async def create_shipment(order_id: str, body: ShipmentCreateIn, admin: dict = Depends(shipping_only)):
     return await fd.create_shipment(db, await fd.make_client(db), order_id, _by(admin), _options(body), force=body.force)
 
 
 @api_router.patch("/admin/orders/{order_id}/locality")
-async def set_order_locality(order_id: str, body: OrderLocalityIn, _: dict = Depends(admin_only)):
+async def set_order_locality(order_id: str, body: OrderLocalityIn, _: dict = Depends(orders_only)):
     """FD-US-006: the back office picks a valid locality; the gouvernorat, délégation and ville follow it."""
     loc = await fd.get_locality(db, body.locality_id)
     if not loc or not loc.get("active", True):
@@ -2508,12 +2887,12 @@ async def set_order_locality(order_id: str, body: OrderLocalityIn, _: dict = Dep
 
 
 @api_router.post("/admin/shipments/bulk-create")
-async def bulk_create_shipments(body: BulkShipmentIn, admin: dict = Depends(admin_only)):
+async def bulk_create_shipments(body: BulkShipmentIn, admin: dict = Depends(shipping_only)):
     return await fd.bulk_create(db, await fd.make_client(db), body.order_ids, _by(admin), _options(body))
 
 
 @api_router.post("/admin/shipments/link")
-async def link_shipment(body: LinkBarcodeIn, admin: dict = Depends(admin_only)):
+async def link_shipment(body: LinkBarcodeIn, admin: dict = Depends(shipping_only)):
     """Attaches an existing First Delivery barcode to an order that was not synchronised."""
     if not body.order_id and not body.order_number:
         raise HTTPException(status_code=400, detail="Commande manquante")
@@ -2521,33 +2900,33 @@ async def link_shipment(body: LinkBarcodeIn, admin: dict = Depends(admin_only)):
 
 
 @api_router.post("/admin/shipments/sync")
-async def sync_shipments(_: dict = Depends(admin_only)):
+async def sync_shipments(_: dict = Depends(shipping_only)):
     return await fd.sync_statuses(db, await fd.make_client(db), budget_s=25)
 
 
 @api_router.post("/admin/shipments/retry-due")
-async def retry_shipments(_: dict = Depends(admin_only)):
+async def retry_shipments(_: dict = Depends(shipping_only)):
     return await fd.retry_due(db, await fd.make_client(db), limit=10, budget_s=25)
 
 
 @api_router.post("/admin/shipments/cancel")
-async def cancel_shipments(body: ShipmentIdsIn, admin: dict = Depends(admin_only)):
+async def cancel_shipments(body: ShipmentIdsIn, admin: dict = Depends(shipping_only)):
     return await fd.cancel_shipments(db, await fd.make_client(db), body.shipment_ids, _by(admin), body.reason)
 
 
 @api_router.post("/admin/shipments/{shipment_id}/refresh")
-async def refresh_shipment(shipment_id: str, _: dict = Depends(admin_only)):
+async def refresh_shipment(shipment_id: str, _: dict = Depends(shipping_only)):
     return await fd.refresh_one(db, await fd.make_client(db), shipment_id)
 
 
 @api_router.post(f"{FD}/search")
-async def search_carrier(body: CarrierSearchIn, _: dict = Depends(admin_only)):
+async def search_carrier(body: CarrierSearchIn, _: dict = Depends(shipping_only)):
     return await fd.search_remote(db, await fd.make_client(db), body.barcode, body.date_from, body.date_to, body.state,
                                   body.page, body.limit)
 
 
 @api_router.get("/admin/pickups")
-async def admin_pickups(page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(admin_only)):
+async def admin_pickups(page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(shipping_only)):
     total = await db.pickups.count_documents({})
     items = await db.pickups.find({}, {"_id": 0}).sort("created_at", -1).skip((page - 1) * 50).to_list(50)
     # The client of each parcel of the pickup, in the same order as its barcodes
@@ -2560,18 +2939,18 @@ async def admin_pickups(page: int = Query(default=1, ge=1, le=10000), _: dict = 
 
 
 @api_router.post("/admin/pickups")
-async def create_pickup(body: ShipmentIdsIn, admin: dict = Depends(admin_only)):
+async def create_pickup(body: ShipmentIdsIn, admin: dict = Depends(shipping_only)):
     return await fd.create_pickup(db, await fd.make_client(db), body.shipment_ids, _by(admin))
 
 
 @api_router.post("/admin/pickups/{pickup_id}/print")
-async def print_pickup(pickup_id: str, admin: dict = Depends(admin_only)):
+async def print_pickup(pickup_id: str, admin: dict = Depends(shipping_only)):
     return await fd.print_pickup(db, await fd.make_client(db), pickup_id, _by(admin))
 
 
 @api_router.get(f"{FD}/logs")
 async def carrier_logs(ok: Optional[bool] = None, operation: Optional[str] = Query(default=None, max_length=30),
-                       page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(admin_only)):
+                       page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(shipping_only)):
     """FD-US-030/031: every call to the carrier (request, answer, duration, error)."""
     query: dict = {}
     if ok is not None:
@@ -2593,7 +2972,13 @@ def check_cron(authorization: str) -> None:
 @api_router.get("/cron/first-delivery")
 async def cron_first_delivery(authorization: str = Header(default="")):
     check_cron(authorization)
-    return await fd.run_scheduled(db)
+    out = await fd.run_scheduled(db, budget_s=40)
+    try:  # never fails the carrier's synchronisation
+        out["low_stock"] = await alert_low_stock()
+    except Exception as exc:
+        logger.error("low stock e-mail failed: %s", exc)
+        out["low_stock"] = {"error": type(exc).__name__}
+    return out
 
 
 # ---------- WhatsApp conversations ----------
@@ -2717,7 +3102,7 @@ async def wa_contact(contact_id: str) -> dict:
 
 
 @api_router.get(f"{WA}/unread")
-async def whatsapp_unread(_: dict = Depends(admin_only)):
+async def whatsapp_unread(_: dict = Depends(messages_only)):
     """Conversations with a message nobody has opened yet (badge of the WhatsApp tab)."""
     await wa_retries()
     return {"unread": await db.wa_contacts.count_documents({"unread": {"$gt": 0}}), "enabled": whatsapp.enabled()}
@@ -2725,20 +3110,20 @@ async def whatsapp_unread(_: dict = Depends(admin_only)):
 
 @api_v1.get("/whatsapp/conversations")
 @api_router.get(f"{WA}/conversations")
-async def whatsapp_conversations(q: str = Query(default="", max_length=80), _: dict = Depends(admin_only)):
+async def whatsapp_conversations(q: str = Query(default="", max_length=80), _: dict = Depends(messages_only)):
     return {"items": await wa_inbox.conversations(db, q), "enabled": whatsapp.enabled()}
 
 
 @api_v1.get("/whatsapp/conversations/{contact_id}")
 @api_router.get(f"{WA}/conversations/{{contact_id}}")
-async def whatsapp_conversation(contact_id: str, _: dict = Depends(admin_only)):
+async def whatsapp_conversation(contact_id: str, _: dict = Depends(messages_only)):
     contact = await wa_contact(contact_id)
     return {"contact": contact, "messages": await wa_inbox.thread(db, contact["id"]), "open_until": wa_inbox.open_until(contact),
             "orders": await wa_inbox.client_orders(db, contact.get("phone", ""))}
 
 
 @api_router.post(f"{WA}/conversations/{{contact_id}}/read")
-async def read_whatsapp_conversation(contact_id: str, _: dict = Depends(admin_only)):
+async def read_whatsapp_conversation(contact_id: str, _: dict = Depends(messages_only)):
     contact = await wa_contact(contact_id)
     await db.wa_contacts.update_one({"id": contact["id"]}, {"$set": {"unread": 0}})
     last = await db.wa_messages.find_one({"contact_id": contact["id"], "direction": "in"}, sort=[("at", DESCENDING)])
@@ -2749,7 +3134,7 @@ async def read_whatsapp_conversation(contact_id: str, _: dict = Depends(admin_on
 
 @api_v1.post("/whatsapp/conversations/{contact_id}/messages", status_code=201)
 @api_router.post(f"{WA}/conversations/{{contact_id}}/messages", status_code=201)
-async def send_whatsapp_message(contact_id: str, body: WhatsappTextIn, admin: dict = Depends(admin_only)):
+async def send_whatsapp_message(contact_id: str, body: WhatsappTextIn, admin: dict = Depends(messages_only)):
     contact, text = await wa_contact(contact_id), body.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Message vide")
@@ -2763,7 +3148,7 @@ async def send_whatsapp_message(contact_id: str, body: WhatsappTextIn, admin: di
 
 
 @api_router.post(f"{WA}/conversations/{{contact_id}}/question", status_code=201)
-async def ask_whatsapp_question(contact_id: str, body: WhatsappQuestionIn, admin: dict = Depends(admin_only)):
+async def ask_whatsapp_question(contact_id: str, body: WhatsappQuestionIn, admin: dict = Depends(messages_only)):
     """After 24 hours: the approved template that invites the client to answer about one of their orders."""
     contact = await wa_contact(contact_id)
     order = next((o for o in await wa_inbox.client_orders(db, contact.get("phone", "")) if o["id"] == body.order_id), None)
@@ -2782,7 +3167,7 @@ async def ask_whatsapp_question(contact_id: str, body: WhatsappQuestionIn, admin
 
 
 @api_v1.post("/whatsapp/send", status_code=201)
-async def send_whatsapp(body: WhatsappSendIn, admin: dict = Depends(admin_only)):
+async def send_whatsapp(body: WhatsappSendIn, admin: dict = Depends(messages_only)):
     """A free message to a phone number, under the same 24-hour rule as an answer."""
     return await send_whatsapp_message(body.phone, body, admin)
 
@@ -2792,24 +3177,24 @@ async def whatsapp_history(direction: Literal["", "in", "out"] = "", status: Lit
                            q: str = Query(default="", max_length=80), order: str = Query(default="", max_length=20),
                            date_from: str = Query(default="", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
                            date_to: str = Query(default="", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
-                           page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(admin_only)):
+                           page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(messages_only)):
     return await wa_inbox.history(db, direction=direction, status=status, q=q, order=order, date_from=date_from, date_to=date_to, page=page)
 
 
 @api_v1.get("/whatsapp/stats")
-async def whatsapp_stats(days: int = Query(default=30, ge=1, le=365), _: dict = Depends(admin_only)):
+async def whatsapp_stats(days: int = Query(default=30, ge=1, le=365), _: dict = Depends(messages_only)):
     return await wa_inbox.stats(db, days)
 
 
 @api_v1.get("/whatsapp/templates")
-async def whatsapp_templates(_: dict = Depends(admin_only)):
+async def whatsapp_templates(_: dict = Depends(messages_only)):
     statuses, error = await run_in_threadpool(whatsapp.template_statuses)
     return {"error": error, "items": [{"name": n, "language": whatsapp.LANGUAGE, "category": whatsapp.CATEGORY, "text": t["text"],
                                        "status": statuses.get(n)} for n, t in whatsapp.TEMPLATES.items()]}
 
 
 @api_v1.get("/whatsapp/status")
-async def whatsapp_status(_: dict = Depends(admin_only)):
+async def whatsapp_status(_: dict = Depends(messages_only)):
     """State of the connection. `health` is what the shop should act on."""
     number, error = await run_in_threadpool(whatsapp.connection)
     if whatsapp.enabled():
@@ -2820,7 +3205,7 @@ async def whatsapp_status(_: dict = Depends(admin_only)):
 
 
 @api_v1.get("/whatsapp/health")
-async def whatsapp_health(_: dict = Depends(admin_only)):
+async def whatsapp_health(_: dict = Depends(messages_only)):
     """The same warnings, without asking Meta (read often by the back-office)."""
     return await wa_inbox.health(db)
 
@@ -2862,7 +3247,7 @@ async def cron_whatsapp(authorization: str = Header(default="")):
 
 
 @api_router.get(f"{WA}/media")
-async def whatsapp_media(id: str = Query(max_length=300), _: dict = Depends(admin_only)):
+async def whatsapp_media(id: str = Query(max_length=300), _: dict = Depends(messages_only)):
     """A photo, voice message or document received from a client, read from Meta."""
     m = await db.wa_messages.find_one({"id": id, "direction": "in"}, {"_id": 0, "media": 1})
     if not (m or {}).get("media"):
@@ -2953,7 +3338,7 @@ async def my_reviews(member: dict = Depends(current_member)):
 @api_v1.get("/admin/reviews")
 async def admin_reviews(status: Optional[str] = None, rating: Optional[int] = Query(default=None, ge=1, le=5),
                         page: int = Query(default=1, ge=1), limit: int = Query(default=20, ge=1, le=100),
-                        _: dict = Depends(admin_only)):
+                        _: dict = Depends(reviews_only)):
     """US-06.2: moderation queue (pending first by default), with counts per status."""
     if status and status not in reviews.STATUSES:
         raise HTTPException(status_code=400, detail="Statut invalide")
@@ -2967,7 +3352,7 @@ async def admin_reviews(status: Optional[str] = None, rating: Optional[int] = Qu
 
 
 @api_v1.patch("/admin/reviews/{review_id}/moderation")
-async def moderate_review(review_id: str, body: ModerationIn, admin: dict = Depends(admin_only)):
+async def moderate_review(review_id: str, body: ModerationIn, admin: dict = Depends(reviews_only)):
     """US-06.2: approve or reject; every decision is added to the review's moderation history."""
     return await reviews.moderate(db, review_id, body.decision, admin.get("email") or "admin", body.reason)
 
@@ -3099,6 +3484,12 @@ async def carrier_error(_, exc: fd.CarrierError):
     return JSONResponse(status_code=exc.status, content={"detail": exc.detail, "retryable": exc.retryable}, headers=headers)
 
 
+@app.exception_handler(settlements.SettlementError)
+@app.exception_handler(promos.PromoError)
+async def rule_error(_, exc):
+    return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
+
+
 @app.exception_handler(reviews.ReviewError)
 async def review_error(_, exc: reviews.ReviewError):
     return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
@@ -3134,6 +3525,8 @@ async def startup():
             logger.info("Added the gender field to %d products", migrated)
         if migrated := await migrate_product_catalog():
             logger.info("Added the catalogue fields to %d products", migrated)
+        if migrated := await risk.backfill(db):
+            logger.info("Added the phone key to %d orders", migrated)
     except Exception as exc:
         logger.error("Startup database tasks skipped (database unreachable?): %s", exc)
 

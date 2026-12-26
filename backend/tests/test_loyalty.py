@@ -70,6 +70,10 @@ class Cursor:
     async def to_list(self, n):
         return self.docs[:n]
 
+    async def __aiter__(self):
+        for d in self.docs:
+            yield d
+
 
 class Collection:
     def __init__(self, unique=()):
@@ -105,6 +109,10 @@ class Collection:
         self._check_unique(doc)
         self.docs.append(copy.deepcopy(doc))
 
+    async def insert_many(self, docs):
+        for doc in docs:
+            await self.insert_one(doc)
+
     async def update_one(self, flt, update, upsert=False):
         d = next((d for d in self.docs if _match(d, flt)), None)
         if d is None and upsert:
@@ -134,6 +142,8 @@ class FakeDB:
         self.orders = Collection()
         self.users = Collection()
         self.admin_audit = Collection()
+        self.stock_moves = Collection()
+        self.shipments = Collection()
 
 
 def run(coro):
@@ -198,7 +208,7 @@ def test_redemption_rules():
 
 def test_order_totals_free_delivery_decided_before_discount():
     t = server.order_totals(500, {"discount": 25})
-    assert t == {"subtotal": 500, "delivery_fee": 0, "loyalty_discount": 25, "total": 475}
+    assert t == {"subtotal": 500, "delivery_fee": 0, "loyalty_discount": 25, "promo_discount": 0, "total": 475}
     assert server.order_totals(100, None)["total"] == 108
 
 
@@ -338,7 +348,8 @@ def test_order_flow_through_the_api(monkeypatch):
     monkeypatch.setattr(server, "run_notifications", no_notifications)
     client_user = {"user_id": "u1", "email": "c@x.tn", "name": "Sami", "role": "member"}
     server.app.dependency_overrides[server.current_member] = lambda: client_user
-    server.app.dependency_overrides[server.admin_only] = lambda: {**client_user, "user_id": "a1", "email": "boss@x.tn", "role": "admin"}
+    for guard in (server.orders_only, server.stock_only, server.loyalty_view, server.loyalty_manage):
+        server.app.dependency_overrides[guard] = lambda: {**client_user, "user_id": "a1", "email": "boss@x.tn", "role": "admin"}
     try:
         api = TestClient(server.app)
         body = {"items": [{"product_id": "p1", "qty": 1}], "loyalty_tier": "t100",

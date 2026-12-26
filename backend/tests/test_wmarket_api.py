@@ -305,7 +305,7 @@ class TestUsers:
         assert d["roles"] == []  # only a super admin changes roles
         assert TOK["member"]["user_id"] in [u["user_id"] for u in d["users"]]
         r = requests.get(f"{API}/users", headers=hdr("superadmin"))
-        assert set(r.json()["roles"]) == {"superadmin", "admin", "member"}
+        assert set(r.json()["roles"]) == {"superadmin", "admin", "preparateur", "service_client", "member"}
 
     def test_role_change_and_last_superadmin(self):
         uid = TOK["member2"]["user_id"]

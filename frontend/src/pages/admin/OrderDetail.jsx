@@ -1,27 +1,30 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { X, Phone, MessageCircle, Package, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2 } from "lucide-react";
-import { useAuthedApi, tnd, pts, imgUrl, STATUS_LABELS, addressLine, apiError } from "@/lib/api";
+import { useAuthedApi, tnd, pts, imgUrl, STATUS_LABELS, addressLine, apiError, can } from "@/lib/api";
 import { FLOW, NEXT_STEP, NEXT_LABEL, itemRef, waLink, fmtDate, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
+import RiskBadge from "@/pages/admin/RiskBadge";
 import ShipmentPanel from "@/pages/admin/ShipmentPanel";
 
 const NO_DELIVERY = { carrier: "", tracking_number: "", tracking_url: "", expected_date: "", note: "" };
 
-// US-05.6: items brought back after delivery; their loyalty points are taken back
+// US-05.6: items brought back after delivery: put back in stock unless damaged, their loyalty points are taken back
 function Returns({ order: o, onUpdated }) {
   const api = useAuthedApi();
   const [qty, setQty] = useState(o.items.map((i) => i.returned_qty || 0));
+  const [damaged, setDamaged] = useState(o.items.map((i) => i.damaged_qty || 0));
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setQty(o.items.map((i) => i.returned_qty || 0)); }, [o]);
-  const changed = qty.some((q, k) => q !== (o.items[k].returned_qty || 0));
+  useEffect(() => { setQty(o.items.map((i) => i.returned_qty || 0)); setDamaged(o.items.map((i) => i.damaged_qty || 0)); }, [o]);
+  const changed = qty.some((q, k) => q !== (o.items[k].returned_qty || 0) || Math.min(q, damaged[k]) !== (o.items[k].damaged_qty || 0));
+  const put = (list, k, max, value) => list.map((x, j) => (j === k ? Math.max(0, Math.min(max, Number(value) || 0)) : x));
   const save = async (e) => {
     e.preventDefault();
     setBusy(true);
     try {
-      onUpdated(await api("post", `/admin/orders/${o.id}/returns`, { items: qty.map((q, index) => ({ index, qty: q })), note }));
+      onUpdated(await api("post", `/admin/orders/${o.id}/returns`, { items: qty.map((q, index) => ({ index, qty: q, damaged: Math.min(q, damaged[index]) })), note }));
       setNote("");
-      toast.success("Retour enregistré · points fidélité régularisés");
+      toast.success("Retour enregistré · stock et points fidélité mis à jour");
     } catch (err) { toast.error(apiError(err, "Échec de l'enregistrement du retour")); }
     finally { setBusy(false); }
   };
@@ -32,7 +35,10 @@ function Returns({ order: o, onUpdated }) {
           <span className="min-w-0">{i.name}{i.option && ` · ${i.option}`} <span className="meta">(× {i.qty})</span></span>
           <span className="flex items-center gap-2 meta">Retourné
             <input className="input" type="number" min={0} max={i.qty} value={qty[k]} style={{ width: 70, padding: "6px 8px" }}
-              onChange={(e) => setQty(qty.map((q, j) => (j === k ? Math.max(0, Math.min(i.qty, Number(e.target.value) || 0)) : q)))} data-testid={`admin-order-return-qty-${k}`} />
+              onChange={(e) => setQty(put(qty, k, i.qty, e.target.value))} data-testid={`admin-order-return-qty-${k}`} />
+            {qty[k] > 0 && <>dont abîmé
+              <input className="input" type="number" min={0} max={qty[k]} value={Math.min(qty[k], damaged[k])} style={{ width: 70, padding: "6px 8px" }}
+                onChange={(e) => setDamaged(put(damaged, k, qty[k], e.target.value))} data-testid={`admin-order-return-damaged-${k}`} /></>}
           </span>
         </div>
       ))}
@@ -119,7 +125,7 @@ function DeleteOrder({ order: o, onClose, onDeleted }) {
 
 const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast.success(`${what} copié`), () => toast.error("Copie impossible"));
 
-export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdated, changeStatus, canDelete = false, onDeleted, onChat }) {
+export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUpdated, changeStatus, canDelete = false, onDeleted, onChat }) {
   const [deleting, setDeleting] = useState(false);
   const api = useAuthedApi();
   const [notifyClient, setNotifyClient] = useState(notifyDefault);
@@ -226,7 +232,7 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
           <h4 className="od-title">Client</h4>
           <div className="od-box">
             <div><b>{c.full_name}</b></div>
-            <div className="mono mt-1">{c.phone}</div>
+            <div className="mono mt-1">{c.phone} <RiskBadge risk={o.risk} /></div>
             <div className="meta mt-1">{addressLine(c)}</div>
             {o.email && <div className="meta">{o.email}</div>}
             {o.whatsapp_consent && <div className="meta" data-testid="admin-order-consent">Suivi WhatsApp {o.whatsapp_consent.accepted ? "accepté" : "refusé"} le {fmtDate(o.whatsapp_consent.at)}{o.whatsapp_consent.source === "admin" ? ` · noté par ${o.whatsapp_consent.by}` : ""}</div>}
@@ -274,6 +280,7 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
             <div className="line"><span>Sous-total</span><span>{tnd(o.subtotal)}</span></div>
             <div className="line"><span>Livraison</span><span>{o.delivery_fee ? tnd(o.delivery_fee) : "Offerte"}</span></div>
             {o.loyalty_discount > 0 && <div className="line"><span>Réduction fidélité · {pts(o.loyalty?.points_used)}</span><span>−{tnd(o.loyalty_discount)}</span></div>}
+            {o.promo_discount > 0 && <div className="line"><span>Code promo · {o.promo?.code}</span><span>−{tnd(o.promo_discount)}</span></div>}
             <div className="line total"><span>À encaisser</span><b>{tnd(o.total)}</b></div>
           </div>
 
@@ -285,16 +292,16 @@ export default function OrderDetail({ order: o, notifyDefault, onClose, onUpdate
               : o.status === "livree" ? `${pts(o.loyalty_points)} crédités au client.`
               : `${pts(o.loyalty_points)} seront crédités à la livraison.`}
           </div>
-          {o.status === "livree" && (
+          {o.status === "livree" && can(me, "stock.manage") && (
             <>
-              <h4 className="od-title">Retour d'articles <span className="meta">(retire les points correspondants)</span></h4>
+              <h4 className="od-title">Retour d'articles <span className="meta">(remis en stock sauf les abîmés ; points retirés)</span></h4>
               <Returns order={o} onUpdated={onUpdated} />
             </>
           )}
 
           {/* Carrier: First Delivery shipment (its states are kept apart from the order status) */}
-          <h4 className="od-title">Expédition First Delivery</h4>
-          <ShipmentPanel order={o} onUpdated={onUpdated} />
+          {can(me, "shipping.manage") && <><h4 className="od-title">Expédition First Delivery</h4>
+          <ShipmentPanel order={o} onUpdated={onUpdated} /></>}
 
           {/* Delivery details: shown to the client in their order tracking */}
           <h4 className="od-title">Suivi de livraison <span className="meta">(visible par le client)</span></h4>

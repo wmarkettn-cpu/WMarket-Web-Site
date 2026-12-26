@@ -37,7 +37,7 @@ def test_unknown_role_is_a_client():
 
 
 def test_only_superadmin_assigns_roles():
-    assert ua.assignable_roles(SUPER) == ["superadmin", "admin", "member"]
+    assert ua.assignable_roles(SUPER) == ["superadmin", "admin", "preparateur", "service_client", "member"]
     assert ua.assignable_roles(ADMIN) == [] and ua.assignable_roles(CLIENT) == []
 
 
@@ -84,9 +84,9 @@ def test_user_filter():
     assert ua.user_filter(ENV) == ENV
     f = ua.user_filter(ENV, q="a.b", role="member", status="blocked")
     parts = f["$and"]
-    assert {"role": {"$nin": ["superadmin", "admin"]}} in parts and {"blocked": True} in parts
+    assert {"role": {"$nin": ["superadmin", "admin", "preparateur", "service_client"]}} in parts and {"blocked": True} in parts
     assert parts[-1]["$or"][0]["email"]["$regex"] == r"a\.b"  # escaped, no regex injection
-    assert {"role": {"$in": ["superadmin", "admin"]}} in ua.user_filter(ENV, role="staff")["$and"]
+    assert {"role": {"$in": ["superadmin", "admin", "preparateur", "service_client"]}} in ua.user_filter(ENV, role="staff")["$and"]
 
 
 def test_sort_rows():
@@ -272,7 +272,7 @@ def test_user_management_through_the_api(monkeypatch):
     try:
         api = TestClient(server.app)
         data = api.get("/api/users", params={"sort": "spent"}).json()
-        assert data["summary"]["by_role"] == {"superadmin": 2, "admin": 1, "member": 1} and data["total"] == 4
+        assert data["summary"]["by_role"] == {"superadmin": 2, "admin": 1, "preparateur": 0, "service_client": 0, "member": 1} and data["total"] == 4
         sami = data["users"][0]
         assert sami["user_id"] == "c1" and sami["orders"] == 3 and sami["spent"] == 120 and sami["cancelled"] == 1
         assert api.get("/api/users", params={"q": "sami", "role": "member"}).json()["total"] == 1

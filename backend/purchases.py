@@ -6,7 +6,7 @@
   creation, unique (index), never changed by its content and never reused, even after a deletion.
 - Sales are read from the orders, never stored: a unit counts as sold once its order is confirmed, shipped or
   delivered, minus the units returned. A pending order is shown but not counted; a cancelled one is ignored.
-- Turnover is what clients really pay for the articles: the loyalty discount is prorated, delivery excluded.
+- Turnover is what clients really pay for the articles: the loyalty or promo discount is prorated, delivery excluded.
 
 Purchase prices are internal: server.public_view() only lets a fixed list of fields out to the shop.
 """
@@ -16,11 +16,20 @@ from typing import Dict, Iterable, List, Optional
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+try:
+    from backend import stock as stock_rules
+except ModuleNotFoundError:
+    import stock as stock_rules
+
 STATUSES = ["brouillon", "commande", "recu", "cloture"]
 SOLD_STATUSES = ("confirmee", "en_preparation", "expediee", "livree")
 NO_ORDER = "none"  # pseudo id: the products that are in no purchase order
+ORDER_FIELDS = {"_id": 0, "id": 1, "number": 1, "created_at": 1, "status": 1, "customer.full_name": 1, "customer.phone": 1,
+                "loyalty_discount": 1, "promo_discount": 1, "items.product_id": 1, "items.option": 1, "items.price": 1, "items.qty": 1,
+                "items.returned_qty": 1}
 PRODUCT_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "brand": 1, "images": 1, "price": 1, "stock": 1, "status": 1,
-                  "is_deleted": 1, "created_at": 1, "purchase_order_id": 1, "purchase_price": 1, "purchase_qty": 1}
+                  "is_deleted": 1, "created_at": 1, "purchase_order_id": 1, "purchase_price": 1, "purchase_qty": 1,
+                  "purchase_paid": 1}
 
 
 def money(n) -> float:
@@ -45,7 +54,8 @@ def order_sales(order: dict) -> Dict[str, List[dict]]:
     """{product_id: [sale lines]} of one order."""
     items = order.get("items", [])
     gross = sum(i["price"] * i["qty"] for i in items)
-    paid = 1 - min(1, (order.get("loyalty_discount") or 0) / gross) if gross else 1
+    off = (order.get("loyalty_discount") or 0) + (order.get("promo_discount") or 0)
+    paid = 1 - min(1, off / gross) if gross else 1
     customer = order.get("customer") or {}
     out: Dict[str, List[dict]] = {}
     for i in items:
@@ -67,9 +77,7 @@ async def sales_by_product(db, product_ids: Iterable[str]) -> Dict[str, List[dic
         return out
     cursor = db.orders.find(
         {"items.product_id": {"$in": list(ids)}, "status": {"$ne": "annulee"}},
-        {"_id": 0, "id": 1, "number": 1, "created_at": 1, "status": 1, "customer.full_name": 1, "customer.phone": 1,
-         "loyalty_discount": 1, "items.product_id": 1, "items.option": 1, "items.price": 1, "items.qty": 1,
-         "items.returned_qty": 1}).sort("created_at", -1)
+        ORDER_FIELDS).sort("created_at", -1)
     async for order in cursor:
         for pid, lines in order_sales(order).items():
             if pid in ids:
@@ -83,16 +91,19 @@ def product_line(p: dict, sales: List[dict]) -> dict:
     sold = sum(s["sold"] for s in sales)
     qty = p.get("purchase_qty")
     qty = stock + sold if qty is None else qty
+    total = stock_rules.paid(p)  # units bought at several prices: what was really paid, and their average cost
+    total = (cost or 0) * qty if total is None else total
+    average = cost if cost is None or not qty else total / qty
     revenue = sum(s["amount"] for s in sales if s["sold"])
     state = "non_vendu" if sold <= 0 else "vendu" if sold >= qty else "partiel"
     return {
         "id": p["id"], "sku": p.get("sku", ""), "name": p.get("name", ""), "brand": p.get("brand", ""),
         "image": (p.get("images") or [""])[0], "price": p.get("price"), "stock": stock,
         "status": "archived" if p.get("is_deleted") else p.get("status") or "active",
-        "purchase_price": cost, "purchase_qty": qty, "purchase_total": money((cost or 0) * qty),
+        "purchase_price": cost, "purchase_qty": qty, "purchase_total": money(total),
         "sale_state": state, "sold_qty": sold, "pending_qty": sum(s["qty"] for s in sales if s["status"] == "en_attente"),
         "revenue": money(revenue), "delivered_revenue": money(sum(s["amount"] for s in sales if s["status"] == "livree")),
-        "profit": None if cost is None else money(revenue - cost * sold), "sales": sales,
+        "profit": None if cost is None else money(revenue - average * sold), "sales": sales,
     }
 
 

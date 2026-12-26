@@ -30,7 +30,10 @@ function OrderEditor({ order, onSaved, onClose }) {
   const setQty = (k, qty) => setItems(items.map((i, j) => (j === k ? { ...i, qty: Math.max(1, Math.min(50, qty)) } : i)));
   const subtotal = items.reduce((s, i) => s + i.price * i.qty, 0);
   const delivery = deliveryFor(subtotal);
-  const discount = order.loyalty_discount || 0;
+  const promo = order.promo; // same rule as the server (backend/promos.py)
+  const promoOff = !promo ? 0 : Math.round(Math.min(subtotal, promo.max_discount || Infinity, promo.type === "percent" ? (subtotal * promo.value) / 100 : promo.value) * 1000) / 1000;
+  const tooLow = promo && subtotal < (promo.min_subtotal || 0);
+  const discount = (order.loyalty_discount || 0) + (tooLow ? 0 : promoOff);
 
   const save = async (e) => {
     e.preventDefault();
@@ -67,7 +70,8 @@ function OrderEditor({ order, onSaved, onClose }) {
         </div>
       ))}
       <div className="line"><span>Livraison</span><span>{delivery === 0 ? "Gratuite" : tnd(delivery)}</span></div>
-      {discount > 0 && <div className="line"><span>Réduction fidélité</span><span className="y">−{tnd(discount)}</span></div>}
+      {tooLow && <div className="od-note">Le code {promo.code} est valable à partir de {tnd(promo.min_subtotal)} d'articles.</div>}
+      {discount > 0 && <div className="line"><span>{promo ? `Code promo ${promo.code}` : "Réduction fidélité"}</span><span className="y">−{tnd(discount)}</span></div>}
       <div className="line total"><span>Nouveau total</span><b>{tnd(subtotal + delivery - discount)}</b></div>
       <div className="grid sm:grid-cols-2 gap-x-4 mt-4">
         <div className="field"><label>Nom complet</label><input className="input" required minLength={2} value={form.full_name} onChange={set("full_name")} /></div>
@@ -184,6 +188,7 @@ function OrderCard({ order: o, onChange, review, onReviewed, askReview }) {
           ))}
           <div className="line"><span>Livraison</span><span>{tnd(o.delivery_fee)}</span></div>
           {o.loyalty_discount > 0 && <div className="line"><span>Réduction fidélité · {pts(o.loyalty?.points_used)}</span><span className="y">−{tnd(o.loyalty_discount)}</span></div>}
+          {o.promo_discount > 0 && <div className="line"><span>Code promo · {o.promo?.code}</span><span className="y">−{tnd(o.promo_discount)}</span></div>}
           <div className="line total"><span>Total · à payer à la livraison</span><b>{tnd(o.total)}</b></div>
           {o.status !== "annulee" && o.loyalty_points > 0 && (
             <div className="meta mt-1" data-testid={`account-order-points-${o.number}`}>

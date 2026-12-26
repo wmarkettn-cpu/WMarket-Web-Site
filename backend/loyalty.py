@@ -69,8 +69,8 @@ def order_points(order: dict) -> int:
         return 0
     kept = sum(i["price"] * max(0, i["qty"] - i.get("returned_qty", 0))
                for i in items if i.get("loyalty_eligible", True))
-    discount = min((order.get("loyalty") or {}).get("discount", 0) or 0, subtotal)
-    paid = kept * (1 - discount / subtotal)  # the points discount is spread over every product
+    discount = min(((order.get("loyalty") or {}).get("discount", 0) or 0) + (order.get("promo_discount") or 0), subtotal)
+    paid = kept * (1 - discount / subtotal)  # the points or promo discount is spread over every product
     return max(0, math.floor(paid * POINTS_PER_DT + 1e-6))
 
 
