@@ -1,17 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, Download, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Download } from "lucide-react";
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import AdminExpenses from "@/pages/admin/AdminExpenses";
 import AdminSettlements from "@/pages/admin/AdminSettlements";
-import { useAuthedApi, apiError, fmtDate, imgUrl, tnd, todayTn, EXPENSE_LABELS } from "@/lib/api";
+import PeriodPicker, { thisMonth, tick } from "@/pages/admin/PeriodPicker";
+import { useAuthedApi, apiError, fmtDate, imgUrl, tnd, EXPENSE_LABELS } from "@/lib/api";
 import { downloadCsv } from "@/pages/admin/orderUtils";
 
 const VIEWS = [["profit", "Bénéfices"], ["expenses", "Dépenses"], ["settlements", "Encaissements"]];
-const shift = (day, n) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86400e3).toISOString().slice(0, 10);
-const PERIODS = [["today", "Aujourd'hui", (t) => [t, t]], ["week", "7 jours", (t) => [shift(t, -6), t]], ["month", "Ce mois", (t) => [`${t.slice(0, 8)}01`, t]],
-  ["30", "30 jours", (t) => [shift(t, -29), t]], ["year", "Cette année", (t) => [`${t.slice(0, 5)}01-01`, t]]];
 const signed = (n) => (n < 0 ? `−${tnd(-n)}` : tnd(n));
-const tick = (d) => (d.length === 7 ? `${d.slice(5)}/${d.slice(2, 4)}` : `${d.slice(8)}/${d.slice(5, 7)}`);
 const axis = (n) => Number(n).toLocaleString("fr-TN");
 
 /** The change since the previous period, in DT: a percentage means nothing around zero. */
@@ -114,80 +112,25 @@ function Profit({ r }) {
   );
 }
 
-function Expenses({ r, reload }) {
-  const api = useAuthedApi();
-  const [f, setF] = useState({ date: todayTn(), category: "publicite", amount: "", note: "" });
-  const [busy, setBusy] = useState(false);
-  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
-  const add = async (e) => {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await api("post", "/admin/finance/expenses", { ...f, amount: Number(f.amount) });
-      toast.success(f.date < r.start || f.date > r.end ? "Dépense enregistrée (hors de la période affichée)" : "Dépense enregistrée");
-      setF({ ...f, amount: "", note: "" });
-      reload();
-    } catch (err) { toast.error(apiError(err)); } finally { setBusy(false); }
-  };
-  const remove = async (x) => {
-    if (!window.confirm(`Supprimer cette dépense de ${tnd(x.amount)} ?`)) return;
-    try { await api("delete", `/admin/finance/expenses/${x.id}`); toast.success("Dépense supprimée"); reload(); } catch (err) { toast.error(apiError(err)); }
-  };
-  return (
-    <>
-      <form className="panel mb-4" onSubmit={add} data-testid="expense-form">
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-x-4">
-          <div className="field"><label>Date</label><input className="input" type="date" required value={f.date} onChange={set("date")} /></div>
-          <div className="field"><label>Catégorie</label><select className="input" value={f.category} onChange={set("category")}>{Object.entries(EXPENSE_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
-          <div className="field"><label>Montant (DT)</label><input className="input" type="number" required min={0.001} step="0.001" value={f.amount} onChange={set("amount")} data-testid="expense-amount" /></div>
-          <div className="field"><label>Note</label><input className="input" maxLength={300} value={f.note} onChange={set("note")} /></div>
-        </div>
-        <p className="meta mb-3">N'ajoute ici ni l'achat des produits ni les frais du transporteur : ils sont déjà comptés.</p>
-        <button className="btn btn-primary btn-sm" disabled={busy} data-testid="expense-save"><Plus size={14} /> Ajouter la dépense</button>
-      </form>
-      <div className="od-box mb-4">
-        {Object.entries(r.expenses_by_category).map(([k, v]) => <div className="line" key={k}><span>{EXPENSE_LABELS[k] || k}</span><span>{tnd(v)}</span></div>)}
-        <div className="line total"><span>Total de la période</span><b data-testid="expense-total">{tnd(r.totals.expenses)}</b></div>
-      </div>
-      <div className="panel overflow-x-auto" style={{ padding: 0 }}>
-        <table className="table"><tbody>
-          {r.expenses.map((x) => <tr key={x.id}><td className="whitespace-nowrap">{fmtDate(x.date)}</td><td>{EXPENSE_LABELS[x.category] || x.category}<div className="meta">{x.note}</div></td><td className="mono text-right">{tnd(x.amount)}</td>
-            <td className="text-right"><button className="icon-btn sm" onClick={() => remove(x)} title="Supprimer cette dépense"><Trash2 size={14} /></button></td></tr>)}
-          {!r.expenses.length && <tr><td className="meta text-center" style={{ padding: 24 }}>Aucune dépense sur cette période.</td></tr>}
-        </tbody></table>
-      </div>
-    </>
-  );
-}
-
 /** Admin > Finances: profit, expenses and carrier payments (permission finance.view). */
 export default function AdminFinance() {
   const api = useAuthedApi();
   const [view, setView] = useState("profit");
-  const [range, setRange] = useState(() => PERIODS[2][2](todayTn()));
+  const [range, setRange] = useState(thisMonth);
   const [r, setR] = useState(null);
   const [start, end] = range;
-  const load = useCallback(() => {
-    if (!start || !end || end < start) return undefined;
+  useEffect(() => {
+    if (view !== "profit" || !start || !end || end < start) return undefined;
     let live = true;
     api("get", "/admin/finance/report", undefined, { params: { start, end } }).then((x) => live && setR(x)).catch((e) => live && toast.error(apiError(e)));
     return () => { live = false; };
-  }, [api, start, end]);
-  useEffect(() => load(), [load]);
-  const today = todayTn();
+  }, [api, view, start, end]);
   return (
     <div data-testid="admin-finance">
       <div className="pills mb-5">{VIEWS.map(([k, l]) => <button key={k} className={`pill ${view === k ? "active" : ""}`} onClick={() => setView(k)} data-testid={`finance-view-${k}`}>{l}</button>)}</div>
-      {view === "settlements" ? <AdminSettlements /> : (
-        <>
-          <div className="flex gap-2 flex-wrap items-center mb-4">
-            {PERIODS.map(([k, l, fn]) => { const x = fn(today); return <button key={k} className={`pill pill-sm ${x[0] === start && x[1] === end ? "active" : ""}`} onClick={() => setRange(x)} data-testid={`finance-period-${k}`}>{l}</button>; })}
-            <input type="date" className="input orders-select" value={start} max={end} onChange={(e) => setRange([e.target.value, end])} aria-label="Du" />
-            <input type="date" className="input orders-select" value={end} min={start} onChange={(e) => setRange([start, e.target.value])} aria-label="Au" />
-          </div>
-          {!r ? <div className="empty">Chargement…</div> : view === "profit" ? <Profit r={r} /> : <Expenses r={r} reload={load} />}
-        </>
-      )}
+      {view === "settlements" && <AdminSettlements />}
+      {view === "expenses" && <AdminExpenses range={range} setRange={setRange} />}
+      {view === "profit" && <><PeriodPicker range={range} setRange={setRange} />{r ? <Profit r={r} /> : <div className="empty">Chargement…</div>}</>}
     </div>
   );
 }

@@ -2,8 +2,9 @@
 
 - A product belongs to one purchase order at most. The link and the purchase figures live on the product:
   `purchase_order_id`, `purchase_price` (unit cost, DT) and `purchase_qty` (units bought).
-- Reference: BC-<date>-<n° of the day>, e.g. BC-20261225-01 (field `number`). One per purchase order: given at
-  creation, unique (index), never changed by its content and never reused, even after a deletion.
+- Reference (field `number`): BC-<date>-<n° of the day>, e.g. BC-20261225-01, unless the shop types its own. It can
+  be renamed, stays unique (index; letter case ignored) and an automatic number is never given twice, even after a
+  deletion. Products point to the id of the purchase order: renaming it breaks no link.
 - Sales are read from the orders, never stored: a unit counts as sold once its order is confirmed, shipped or
   delivered, minus the units returned. A pending order is shown but not counted; a cancelled one is ignored.
 - Turnover is what clients really pay for the articles: the loyalty or promo discount is prorated, delivery excluded.
@@ -47,6 +48,11 @@ async def next_number(db, day: str) -> str:
         except DuplicateKeyError:  # two first purchase orders of the day at the same moment
             if attempt == 2:
                 raise
+
+
+async def number_taken(db, number: str, except_id: Optional[str] = None) -> bool:
+    return bool(await db.purchase_orders.find_one(
+        {"number": {"$regex": f"^{re.escape(number)}$", "$options": "i"}, "id": {"$ne": except_id}}, {"_id": 1}))
 
 
 # ---------- Sales ----------
@@ -193,5 +199,6 @@ async def detach(db, order_id: str, now: str, product_ids: Optional[List[str]] =
     return res.modified_count
 
 
-def clean_supplier(name: str) -> str:
+def clean_line(name: Optional[str]) -> str:
+    """A supplier or a reference: one line, no double spaces."""
     return re.sub(r"\s+", " ", name or "").strip()

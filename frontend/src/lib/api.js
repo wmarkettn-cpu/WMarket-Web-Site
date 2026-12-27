@@ -69,6 +69,8 @@ export const STOCK_REASON_LABELS = {
 
 // Expenses of the shop (backend/finance.py)
 export const EXPENSE_LABELS = { publicite: "Publicité", emballage: "Emballage", loyer: "Loyer", salaires: "Salaires", transport: "Transport", autre: "Autre" };
+export const PAYMENT_LABELS = { especes: "Espèces", carte: "Carte bancaire", virement: "Virement", cheque: "Chèque", mobile: "Paiement mobile", autre: "Autre" };
+export const EXPENSE_STATUS_LABELS = { validee: "Validée", en_attente: "En attente", refusee: "Refusée" };
 
 // Supplier purchase orders (backend/purchases.py)
 export const PURCHASE_STATUS_LABELS = { brouillon: "Brouillon", commande: "Commandé", recu: "Reçu", cloture: "Clôturé" };
@@ -90,7 +92,7 @@ export const AUDIT_LABELS = {
   "purchase.products": "Produits d'un bon de commande", "purchase.delete": "Bon de commande supprimé", "file.upload": "Image envoyée", "order.create": "Commande saisie par l'admin", "order.status": "Statut commande", "order.note": "Note de commande",
   "order.delivery": "Infos de livraison", "order.returns": "Retour d'articles", "stock.receive": "Réception de stock", "stock.adjust": "Perte ou correction de stock", "stock.inventory": "Inventaire",
   "settlement.settings": "Frais du transporteur", "settlement.create": "Versement enregistré", "settlement.delete": "Versement supprimé", "order.collected": "Encaissement en main propre",
-  "expense.create": "Dépense ajoutée", "expense.delete": "Dépense supprimée", "category.create": "Catégorie créée", "category.update": "Catégorie modifiée", "category.delete": "Catégorie supprimée", "promo.create": "Code promo créé", "promo.update": "Code promo modifié", "promo.delete": "Code promo supprimé", "auth.mfa_denied": "Accès refusé (2FA manquante)",
+  "expense.create": "Dépense ajoutée", "expense.update": "Dépense modifiée", "expense.decision": "Dépense validée ou refusée", "expense.settings": "Circuit de validation des dépenses", "expense.delete": "Dépense supprimée", "category.create": "Catégorie créée", "category.update": "Catégorie modifiée", "category.delete": "Catégorie supprimée", "promo.create": "Code promo créé", "promo.update": "Code promo modifié", "promo.delete": "Code promo supprimé", "auth.mfa_denied": "Accès refusé (2FA manquante)",
   "whatsapp.command_denied": "Commande WhatsApp refusée (numéro non autorisé)", "whatsapp.delete": "Conversation WhatsApp supprimée",
 };
 // Today in Tunisia (UTC+1 all year), as YYYY-MM-DD: same rule as the backend for promotion periods

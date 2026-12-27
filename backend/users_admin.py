@@ -36,6 +36,7 @@ PERMISSION_LABELS = {
     "products.manage": "Créer, modifier, importer et supprimer des produits",
     "promos.manage": "Codes promo",
     "finance.view": "Prix d'achat, bons de commande, encaissements, dépenses et bénéfices",
+    "expenses.approve": "Dépenses : valider ou refuser, régler le circuit de validation",
     "users.view": "Voir les utilisateurs, leurs commandes et leur historique",
     "users.manage_members": "Suspendre / réactiver un client, note interne",
     "users.manage_staff": "Nommer ou retirer un admin / super admin, suspendre un admin",
@@ -62,7 +63,7 @@ AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.s
                  "purchase.create", "purchase.update", "purchase.products", "purchase.delete",
                  "order.create", "order.status", "order.note", "order.delivery", "order.returns", "auth.mfa_denied",
                  "stock.receive", "stock.adjust", "stock.inventory", "settlement.settings", "settlement.create", "settlement.delete",
-                 "order.collected", "expense.create", "expense.delete", "promo.create", "promo.update", "promo.delete",
+                 "order.collected", "expense.create", "expense.update", "expense.decision", "expense.settings", "expense.delete", "promo.create", "promo.update", "promo.delete",
                  "category.create", "category.update", "category.delete",
                  "whatsapp.command_denied", "whatsapp.delete")
 SEEN_EVERY = timedelta(minutes=10)

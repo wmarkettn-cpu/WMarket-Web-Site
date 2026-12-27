@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from typing import Dict, List, Optional, Tuple
 
 MAX_ROWS = 1000
+NO_IMAGE = "Aucune image : à ajouter ensuite"
 _MAX_XML_BYTES = 40 * 1024 * 1024  # guard against zip bombs
 
 _NS = {
@@ -188,6 +189,29 @@ def find_header(rows: List[List[str]]) -> Tuple[int, Dict[int, str]]:
     return best
 
 
+def columns_of(rows: List[List[str]]) -> Tuple[int, List[dict]]:
+    """(header row, [{index, title, sample, field}]). A file whose titles are unknown still gets its columns, to be mapped by
+    hand: its header is then the first well-filled row."""
+    h, found = find_header(rows)
+    if len(found) < 2:
+        filled = [sum(1 for c in row if c) for row in rows[:10]]
+        h = next(r for r, n in enumerate(filled) if n and n >= 0.6 * max(filled))
+        found = {i: f for i, c in enumerate(rows[h]) if (f := _HEADER_LOOKUP.get(norm(c)))}
+        found = {i: f for i, f in found.items() if f not in [v for k, v in found.items() if k < i]}
+    body = rows[h + 1:h + 31]
+    width = max((len(r) for r in [rows[h], *body]), default=0)
+    cols = [{"index": i, "title": rows[h][i] if i < len(rows[h]) else "",
+             "sample": next((r[i] for r in body if i < len(r) and r[i]), "")[:80], "field": found.get(i, "")} for i in range(width)]
+    return h, [c for c in cols if c["title"] or c["sample"]]
+
+
+def missing_fields(fields, existing: bool = False) -> List[str]:
+    """Needed fields that no column feeds. `existing`: rows may only change known products, found by their reference."""
+    if existing and "sku" in fields:
+        return []
+    return [f for f in ("name", "price") if f not in fields]
+
+
 def parse_number(s: str) -> Optional[float]:
     s = re.sub(r"[^0-9,.\-]", "", str(s or ""))
     if not s or not re.search(r"\d", s):
@@ -262,23 +286,30 @@ def parse_status(s) -> Optional[str]:
     return None
 
 
-def rows_to_products(rows: List[List[str]], categories: List[dict], default_category: Optional[str]):
-    """Returns (columns found, [{line, product, errors, warnings}])."""
-    h, mapping = find_header(rows)
-    if "name" not in mapping.values() or "price" not in mapping.values():
+def rows_to_products(rows: List[List[str]], categories: List[dict], default_category: Optional[str],
+                     mapping: Optional[Dict[int, str]] = None, existing: bool = False):
+    """Returns (columns found, [{line, product, errors, warnings, filled, blank}]). `mapping`: {column index: field}, else the
+    columns are recognized by their title. `filled`: fields with a value in the row; `blank`: errors due to an empty cell."""
+    h, columns = columns_of(rows)
+    if mapping is None:
+        mapping = {c["index"]: c["field"] for c in columns if c["field"]}
+    if missing_fields(mapping.values(), existing):
         raise ValueError("Colonnes « Nom » et « Prix » introuvables dans la première ligne du fichier")
     out = []
     for r in range(h + 1, len(rows)):
         raw = {field: (rows[r][i] if i < len(rows[r]) else "") for i, field in mapping.items()}
         if not any(raw.values()):
             continue
-        errors, warnings = [], []
+        errors, warnings, blank = [], [], []
         name = raw.get("name", "").strip()
         if not name:
             errors.append("Nom manquant")
+            blank.append("Nom manquant")
         price = parse_number(raw.get("price", ""))
         if not price or price <= 0:
             errors.append("Prix invalide")
+            if not raw.get("price"):
+                blank.append("Prix invalide")
         old_price = parse_number(raw.get("old_price", ""))
         if old_price is not None and price and old_price <= price:
             old_price = None
@@ -323,9 +354,11 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
                 category = default_category
             else:
                 errors.append(f"Catégorie inconnue « {cat_text} »" if cat_text else "Catégorie manquante")
+                if not cat_text:
+                    blank.append("Catégorie manquante")
         images = parse_images(raw.get("images", ""))
         if not images:
-            warnings.append("Aucune image : à ajouter ensuite")
+            warnings.append(NO_IMAGE)
         cond = norm(raw.get("condition", ""))
         product = {
             "sku": raw.get("sku", "").strip()[:64],
@@ -351,7 +384,8 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
             "status": status or "active",
             "loyalty_eligible": loyalty_text not in _FALSE,  # earns points unless "non"
         }
-        out.append({"line": r + 1, "product": product, "errors": errors, "warnings": warnings})
+        out.append({"line": r + 1, "product": product, "errors": errors, "warnings": warnings,
+                    "filled": [f for f, v in raw.items() if v], "blank": blank})
         if len(out) >= MAX_ROWS:
             break
     return sorted(set(mapping.values()), key=list(HEADERS).index), out

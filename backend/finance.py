@@ -2,24 +2,23 @@
 
 A sale counts on the day its order was marked delivered (Tunisian day): what is only confirmed is shown apart.
   profit = articles delivered (returns and discounts taken off) + delivery charged to clients
-           − purchase cost of these articles (and of the ones returned damaged) − carrier fees − expenses
+           − purchase cost of these articles (and of the ones returned damaged) − carrier fees − expenses (the approved ones: expenses.py)
 - The unit cost is the one frozen when the order was confirmed (orders.costs), else today's purchase price.
 - Articles whose cost is unknown are counted in the sales and listed as `missing`: the profit is then too high, and says so.
 - Carrier fees come from settlements.py: a delivered order pays its parcel, a returned parcel counts on the day it came back.
 """
-import uuid
 from datetime import date, timedelta
 from typing import Dict, List, Optional
 
 try:
-    from backend import purchases, settlements
-    from backend.settlements import day, delivered_at, money, now_iso
+    from backend import expenses, purchases, settlements
+    from backend.settlements import day, delivered_at, money
 except ModuleNotFoundError:
+    import expenses
     import purchases
     import settlements
-    from settlements import day, delivered_at, money, now_iso
+    from settlements import day, delivered_at, money
 
-EXPENSE_CATEGORIES = ("publicite", "emballage", "loyer", "salaires", "transport", "autre")
 IN_PROGRESS = ("confirmee", "en_preparation", "expediee")
 DORMANT_DAYS = 60
 MAX_DAYS = 800
@@ -82,7 +81,8 @@ async def period(db, start: str, end: str, products: Dict[str, dict]) -> dict:
     orders = await delivered_orders(db, start, end)
     prices = {pid: p.get("purchase_price") for pid, p in products.items()}
     fees = await carrier_fees(db, orders, start, end)
-    expenses = await db.expenses.find({"date": {"$gte": start, "$lte": end}}, {"_id": 0}).sort([("date", -1), ("created_at", -1)]).to_list(None)
+    spent = await db.expenses.find({"date": {"$gte": start, "$lte": end}, **expenses.COUNTED},
+                                   {"_id": 0, "history": 0, "attachments": 0}).sort([("date", -1), ("created_at", -1)]).to_list(None)
     days: Dict[str, dict] = {}
 
     def at(d: str) -> dict:
@@ -110,16 +110,16 @@ async def period(db, start: str, end: str, products: Dict[str, dict]) -> dict:
             t["missing_units"] += li["missing"]
     for d, fee in fees.items():
         at(d)["profit"] -= fee
-    for e in expenses:
+    for e in spent:
         at(e["date"])["profit"] -= e["amount"]
-    t["fees"], t["expenses"] = sum(fees.values()), sum(e["amount"] for e in expenses)
+    t["fees"], t["expenses"] = sum(fees.values()), sum(e["amount"] for e in spent)
     t["revenue"] = t["articles"] + t["delivery"]
     t["gross"] = t["articles"] - t["cost"]
     t["profit"] = t["revenue"] - t["cost"] - t["fees"] - t["expenses"]
     rows = [{**r, "revenue": money(r["revenue"]), "cost": money(r["cost"]), "margin": None if r["missing"] else money(r["revenue"] - r["cost"])}
             for r in by_product.values() if r["qty"] or r["cost"]]
     return {"totals": {k: money(v) if isinstance(v, float) else v for k, v in t.items()}, "days": days,
-            "products": sorted(rows, key=lambda r: -r["revenue"]), "expenses": expenses}
+            "products": sorted(rows, key=lambda r: -r["revenue"]), "expenses": spent}
 
 
 async def in_progress(db, start: str, end: str) -> dict:
@@ -170,14 +170,3 @@ async def report(db, start: str, end: str, today: str) -> dict:
             "products": now["products"], "categories": sorted(categories.values(), key=lambda c: -c["revenue"]),
             "expenses": now["expenses"], "expenses_by_category": spent,
             "dormant": sleeping[:100], "dormant_count": len(sleeping), "dormant_value": money(sum(r["value"] or 0 for r in sleeping))}
-
-
-# ---------- Expenses ----------
-async def add_expense(db, fields: dict, by: str) -> dict:
-    doc = {"id": str(uuid.uuid4()), **fields, "amount": money(fields["amount"]), "created_by": by, "created_at": now_iso()}
-    await db.expenses.insert_one(dict(doc))
-    return doc
-
-
-async def delete_expense(db, expense_id: str) -> Optional[dict]:
-    return await db.expenses.find_one_and_delete({"id": expense_id}, projection={"_id": 0})

@@ -10,15 +10,16 @@ from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Literal, Optional
+from urllib.parse import quote
 
 import gridfs
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, APIRouter, Query, Depends, Header, HTTPException, UploadFile, File, Request, Response
+from fastapi import FastAPI, APIRouter, Query, Depends, Header, HTTPException, UploadFile, File, Form, Request, Response
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 from pydantic import BaseModel, Field
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import BulkWriteError, DuplicateKeyError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
@@ -35,7 +36,8 @@ try:
     from backend import product_import, notify, loyalty, reviews, notifications
     from backend import first_delivery as fd
     from backend import categories as shop_categories
-    from backend import settlements, finance, reorder, risk, promos
+    from backend import settlements, finance, expenses, catalogue_stats, reorder, risk, promos
+    from backend import import_products as product_imports
     from backend import stock, users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_commands, wa_inbox, product_vision
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
@@ -49,6 +51,9 @@ except ModuleNotFoundError:
     import categories as shop_categories
     import settlements
     import finance
+    import expenses
+    import catalogue_stats
+    import import_products as product_imports
     import reorder
     import risk
     import promos
@@ -211,6 +216,12 @@ INDEXES: dict[str, list[IndexModel]] = {
     "expenses": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("date", DESCENDING)], name="date_desc"),
+    ],
+    # Product import: saved column mappings and reports (import_products.py)
+    "import_mappings": [IndexModel([("name", ASCENDING)], name="name", unique=True)],
+    "import_reports": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("at", DESCENDING)], name="at_desc"),
     ],
     "categories": [IndexModel([("slug", ASCENDING)], name="slug", unique=True)],
     "promo_codes": [
@@ -446,6 +457,7 @@ shipping_only = require_permission("shipping.manage")
 stock_only = require_permission("stock.manage")
 products_only = require_permission("products.manage")
 finance_only = require_permission("finance.view")
+expense_approver = require_permission("expenses.approve")
 messages_only = require_permission("messages.manage")
 reviews_only = require_permission("reviews.manage")
 loyalty_view = require_permission("loyalty.view")
@@ -485,6 +497,7 @@ class ProductIn(BaseModel):
 
 
 class PurchaseOrderIn(BaseModel):
+    number: Optional[str] = Field(default=None, max_length=60)  # reference; empty = automatic, or unchanged on update
     supplier: str = Field(default="", max_length=120)
     supplier_phone: str = Field(default="", max_length=40)
     status: str = Field(default="brouillon", pattern="^(brouillon|commande|recu|cloture)$")
@@ -1516,27 +1529,77 @@ def product_details(p: dict, **extra) -> dict:
     return {"product_id": p.get("id"), "label": " · ".join(filter(None, [p.get("sku"), p.get("name")])), **extra}
 
 
-async def _check_import_skus(rows: list) -> None:
-    """Flags rows whose reference is repeated in the file or already used in the catalogue."""
-    seen: dict = {}
-    for r in rows:
-        sku = (r["product"].get("sku") or "").strip()
-        if not sku:
-            continue
-        if sku.lower() in seen:
-            r["errors"].append(f"Référence « {sku} » en double (ligne {seen[sku.lower()]})")
-        elif await db.products.find_one({"sku": {"$regex": f"^{re.escape(sku)}$", "$options": "i"}}, {"_id": 1}):
-            r["errors"].append(f"Référence « {sku} » déjà utilisée")
-        seen.setdefault(sku.lower(), r["line"])
+class MappedColumnIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    field: str = Field(max_length=40)
+
+
+class ImportMappingIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    columns: List[MappedColumnIn] = Field(min_length=1, max_length=200)
+
+
+@api_router.get("/admin/products/import/mappings")
+async def import_mappings(_: dict = Depends(products_only)):
+    return await product_imports.mappings(db)
+
+
+@api_router.post("/admin/products/import/mappings")
+async def save_import_mapping(body: ImportMappingIn, admin: dict = Depends(products_only)):
+    name, columns = purchases.clean_line(body.name), [c.model_dump() for c in body.columns if c.field]
+    if not name or not columns:
+        raise HTTPException(status_code=400, detail="Donne un nom et au moins une colonne")
+    if any(c["field"] not in product_import.HEADERS for c in columns):
+        raise HTTPException(status_code=400, detail="Champ inconnu dans la correspondance des colonnes")
+    return await product_imports.save_mapping(db, name, columns, _by(admin))
+
+
+@api_router.delete("/admin/products/import/mappings/{mapping_id}")
+async def delete_import_mapping(mapping_id: str, _: dict = Depends(products_only)):
+    if not (await db.import_mappings.delete_one({"id": mapping_id})).deleted_count:
+        raise HTTPException(status_code=404, detail="Correspondance introuvable")
+    return {"ok": True}
+
+
+@api_router.get("/admin/products/import/reports")
+async def import_reports(_: dict = Depends(products_only)):
+    return await product_imports.reports(db)
+
+
+@api_router.get("/admin/products/import/reports/{report_id}")
+async def import_report(report_id: str, _: dict = Depends(products_only)):
+    doc = await db.import_reports.find_one({"id": report_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Rapport introuvable")
+    return doc
+
+
+async def _import_update(row: dict, slugs: set) -> dict:
+    """The stored fields once this row's filled cells replace those of the product. Raises 400 / ValueError when they do not fit."""
+    p = await db.products.find_one({"id": row["product_id"], **NOT_ARCHIVED}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Produit introuvable ou archivé")
+    p, new = with_defaults(p), product_imports.changes(row)
+    if "promo_price" in new or "old_price" in new:  # the dates of the former promotion do not apply to the new one
+        p.update(promo_price=None, promo_start=None, promo_end=None)
+    known = {k: v for k, v in p.items() if k in ProductIn.model_fields}
+    fields = product_fields(ProductIn(**{**known, **new}), slugs)
+    keep = set(new) - {"old_price"} | ({"price", "promo_price", "promo_start", "promo_end"} if {"promo_price", "old_price"} & set(new) else set())
+    return {k: fields[k] for k in keep}
 
 
 @api_router.post("/admin/products/import", dependencies=SENSITIVE)
 async def import_products(file: UploadFile = File(...), dry_run: bool = True, sheet: Optional[str] = None,
                           default_category: Optional[str] = None,
                           purchase_order: str = Query("new", max_length=64), supplier: str = Query("", max_length=120),
-                          admin: dict = Depends(products_only)):
-    """Excel/CSV product list. dry_run=true only returns the preview; false creates the valid rows.
-    `purchase_order`: « new » (default) files them in a new purchase order, « none » in none, else in that one."""
+                          duplicates: Literal["skip", "update", "stock"] = "skip",
+                          number: str = Form("", max_length=60), note: str = Form("", max_length=2000),
+                          mapping: str = Form("", max_length=20000), admin: dict = Depends(products_only)):
+    """Excel/CSV product list. dry_run=true only returns the preview; false saves the valid rows and their report.
+    `mapping`: {column index: field} as JSON, else the columns are recognized by their title. A file whose needed columns are
+    not known yet gives a preview without rows (`missing`). `duplicates`: see import_products.py.
+    `purchase_order`: « new » (default) files the created products in a new purchase order, « none » in none, else in that one.
+    `number` (reference, automatic if empty), `supplier` and `note` only describe a new purchase order."""
     data = await file.read(10 * 1024 * 1024 + 1)
     if len(data) > 10 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Fichier trop lourd (max 10 Mo)")
@@ -1546,6 +1609,7 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
         raise HTTPException(status_code=400, detail="Catégorie invalide")
     if purchase_order not in ("new", purchases.NO_ORDER):
         await check_purchase_order(purchase_order)
+    existing = duplicates != "skip"
     try:
         sheets = await run_in_threadpool(product_import.read_file, file.filename, data)
         sheets = [(n, rows) for n, rows in sheets if any(any(c for c in r) for r in rows)]
@@ -1554,40 +1618,92 @@ async def import_products(file: UploadFile = File(...), dry_run: bool = True, sh
         chosen = next((s for s in sheets if s[0] == sheet), None)
         if not chosen:  # first sheet that has the needed columns
             chosen = next((s for s in sheets if {"name", "price"} <= set(product_import.find_header(s[1])[1].values())), sheets[0])
-        columns, rows = product_import.rows_to_products(chosen[1], shop_cats, default_category)
-        await _check_import_skus(rows)
+        headers = product_import.columns_of(chosen[1])[1]
+        chosen_map = product_imports.parse_mapping(mapping)
+        if chosen_map is not None:
+            headers = [{**h, "field": chosen_map.get(h["index"], "")} for h in headers]
+        chosen_map = {h["index"]: h["field"] for h in headers if h["field"]}
+        missing = product_import.missing_fields(chosen_map.values(), existing)
+        if missing and dry_run:
+            return {"sheets": [name for name, _rows in sheets], "sheet": chosen[0], "headers": headers, "missing": missing,
+                    "columns": list(chosen_map.values()), "rows": [], "created": 0, "purchase_order": None, "report": None}
+        columns, rows = product_import.rows_to_products(chosen[1], shop_cats, default_category, chosen_map, existing)
+        await product_imports.classify(db, rows, duplicates)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Product import failed to read {file.filename}: {e}")
         raise HTTPException(status_code=400, detail="Impossible de lire ce fichier")
-    created, po = 0, None
+    for r in rows:  # last checks, shown in the preview too
+        try:
+            if r["action"] == "create":
+                r["doc"] = new_product_doc(product_fields(ProductIn(**r["product"]), slugs))
+            elif r["action"] == "update":
+                r["doc"] = await _import_update(r, slugs)
+        except (HTTPException, ValueError) as e:
+            r["action"] = "error"
+            r["errors"].append(e.detail if isinstance(e, HTTPException) else "Valeur trop longue ou invalide")
+    po, report = None, None
     if not dry_run:
-        docs = [new_product_doc(product_fields(ProductIn(**r["product"]), slugs)) for r in rows if not r["errors"]]
-        if docs:
-            if purchase_order != purchases.NO_ORDER:
-                po_id = purchase_order
-                if purchase_order == "new":
-                    po_id = (await new_purchase_order(admin, supplier=supplier, status="recu", source="import",
-                                                      note=f"Import {file.filename or ''}".strip()[:200]))["id"]
-                for d in docs:
-                    d.update(purchase_order_id=po_id, purchase_qty=d["stock"])
-            try:
-                await db.products.insert_many(docs)
-            except Exception:
-                # No empty purchase order left behind; kept if some of the products did get in
-                if purchase_order == "new" and not await db.products.find_one({"purchase_order_id": po_id}, {"_id": 1}):
-                    await db.purchase_orders.delete_one({"id": po_id})
-                raise
-            await stock.record(db, [stock.line(d, d["stock"], "creation", _by(admin), note=f"Import {file.filename or ''}"[:200]) for d in docs])
-            if purchase_order != purchases.NO_ORDER:
-                po = (await purchases.references(db, [po_id]))[0]
+        po = await _save_import(rows, admin, file.filename or "", purchase_order,
+                                {"number": number, "supplier": supplier, "note": note.strip() or f"Import {file.filename or ''}".strip()[:200]})
+        report = await product_imports.save_report(db, rows, (file.filename or "")[:200], chosen[0], duplicates, _by(admin), po)
+        n = report["counts"]
+        done = [f"{n[k]} {label}" for k, label in (("created", "créé(s)"), ("updated", "mis à jour"), ("restocked", "réapprovisionné(s)")) if n[k]]
+        if done:
             await users_admin.log(db, admin, "product.import", details={
-                "label": " · ".join(filter(None, [f"{len(docs)} produit(s)", file.filename, po and po["reference"]]))[:200],
-                "count": len(docs)})
-        created = len(docs)
-    return {"sheets": [name for name, _rows in sheets], "sheet": chosen[0], "columns": columns, "rows": rows, "created": created,
-            "purchase_order": po}
+                "label": " · ".join(filter(None, [", ".join(done), file.filename, po and po["reference"]]))[:200],
+                "count": n["created"] + n["updated"] + n["restocked"], "report_id": report["id"]})
+    hidden = ("doc", "filled", "blank")
+    return {"sheets": [name for name, _rows in sheets], "sheet": chosen[0], "headers": headers, "missing": [], "columns": columns,
+            "rows": [{k: v for k, v in r.items() if k not in hidden} for r in rows],
+            "created": report["counts"]["created"] if report else 0, "purchase_order": po, "report": report}
+
+
+async def _save_import(rows: list, admin: dict, filename: str, purchase_order: str, new_order: dict) -> Optional[dict]:
+    """Writes the rows, marks the ones that could not be saved, and returns the purchase order of the created products."""
+    new, by, po_id = [r for r in rows if r["action"] == "create"], _by(admin), None
+    if new:
+        if purchase_order != purchases.NO_ORDER:
+            po_id = purchase_order
+            if purchase_order == "new":
+                po_id = (await new_purchase_order(admin, status="recu", source="import", **new_order))["id"]
+            for r in new:
+                r["doc"].update(purchase_order_id=po_id, purchase_qty=r["doc"]["stock"])
+        try:
+            await db.products.insert_many([r["doc"] for r in new], ordered=False)
+        except BulkWriteError as e:  # the other rows are saved: only these are reported
+            for err in e.details.get("writeErrors", []):
+                r = new[err["index"]]
+                r["action"] = "error"
+                r["errors"].append("Référence déjà utilisée" if err.get("code") == 11000 else "Enregistrement refusé par la base")
+        except Exception:
+            # No empty purchase order left behind; kept if some of the products did get in
+            if purchase_order == "new" and po_id and not await db.products.find_one({"purchase_order_id": po_id}, {"_id": 1}):
+                await db.purchase_orders.delete_one({"id": po_id})
+            raise
+        saved = [r["doc"] for r in new if r["action"] == "create"]
+        await stock.record(db, [stock.line(d, d["stock"], "creation", by, note=f"Import {filename}"[:200]) for d in saved])
+        if not saved and purchase_order == "new" and po_id:
+            await db.purchase_orders.delete_one({"id": po_id})
+            po_id = None
+    for r in rows:
+        try:
+            if r["action"] == "update":
+                res = await db.products.update_one({"id": r["product_id"], **NOT_ARCHIVED},
+                                                   {"$set": {**r["doc"], "updated_at": now_iso()}, "$unset": {"old_price": ""}})
+                ok = res.matched_count
+            elif r["action"] == "stock":
+                ok = await product_imports.add_stock(db, r, by, filename)
+            else:
+                continue
+            if not ok:
+                raise ValueError("product gone")
+        except Exception as e:  # one line must not stop the others: the report says which ones failed
+            logger.error("Import of %s, line %s: %s", filename, r["line"], e)
+            r["action"] = "error"
+            r["errors"].append("Produit introuvable ou modifié entre-temps : rien n'a été changé")
+    return (await purchases.references(db, [po_id]))[0] if po_id else None
 
 
 @api_router.put("/admin/products/{product_id}")
@@ -1680,13 +1796,26 @@ async def delete_product(product_id: str, admin: dict = Depends(products_only)):
 
 
 # ---------- Supplier purchase orders (bons de commande): rules in purchases.py ----------
+def number_conflict(number: str) -> HTTPException:
+    return HTTPException(status_code=409, detail=f"La référence « {number} » est déjà utilisée par un autre bon")
+
+
 async def new_purchase_order(admin: dict, supplier: str = "", supplier_phone: str = "", status: str = "brouillon",
-                             note: str = "", source: str = "admin") -> dict:
+                             note: str = "", source: str = "admin", number: Optional[str] = None) -> dict:
     day, now = today_tn(), now_iso()
-    doc = {"id": str(uuid.uuid4()), "number": await purchases.next_number(db, day), "date": day,
-           "supplier": purchases.clean_supplier(supplier), "supplier_phone": supplier_phone.strip(), "status": status,
+    typed = purchases.clean_line(number)
+    if typed and await purchases.number_taken(db, typed):
+        raise number_conflict(typed)
+    ref = typed or await purchases.next_number(db, day)
+    while not typed and await purchases.number_taken(db, ref):  # someone typed this automatic number: take the next
+        ref = await purchases.next_number(db, day)
+    doc = {"id": str(uuid.uuid4()), "number": ref, "date": day,
+           "supplier": purchases.clean_line(supplier), "supplier_phone": supplier_phone.strip(), "status": status,
            "note": note.strip(), "source": source, "created_by": _by(admin), "created_at": now, "updated_at": now}
-    await db.purchase_orders.insert_one(dict(doc))
+    try:
+        await db.purchase_orders.insert_one(dict(doc))
+    except DuplicateKeyError:  # same reference typed twice at the same moment
+        raise number_conflict(ref)
     return doc
 
 
@@ -1727,8 +1856,11 @@ async def export_purchase_order(order_id: str, kind: Literal["pdf", "xlsx"] = Qu
         raise HTTPException(status_code=404, detail="Bon de commande introuvable")
     po = await purchase_order_or_404(order_id)
     data = await run_in_threadpool(purchase_export.build, po, kind)
+    # The reference is free text: plain ASCII name, plus the exact one for the browsers that read filename*
+    plain = re.sub(r"[^A-Za-z0-9._-]+", "-", po["reference"]).strip("-.") or "bon-de-commande"
+    exact = quote(f'{po["reference"]}.{kind}', safe="")
     return Response(data, media_type=purchase_export.MEDIA_TYPES[kind], headers={
-        "Content-Disposition": f'attachment; filename="{po["reference"]}.{kind}"', "Cache-Control": "no-store"})
+        "Content-Disposition": f"attachment; filename=\"{plain}.{kind}\"; filename*=UTF-8''{exact}", "Cache-Control": "no-store"})
 
 
 @api_router.post("/admin/purchase-orders", status_code=201)
@@ -1743,13 +1875,23 @@ async def create_purchase_order(body: PurchaseOrderCreateIn, admin: dict = Depen
 
 @api_router.put("/admin/purchase-orders/{order_id}")
 async def update_purchase_order(order_id: str, body: PurchaseOrderIn, admin: dict = Depends(finance_only)):
-    fields = {**body.model_dump(), "supplier": purchases.clean_supplier(body.supplier),
-              "supplier_phone": body.supplier_phone.strip(), "note": body.note.strip(), "updated_at": now_iso()}
-    res = await db.purchase_orders.update_one({"id": order_id}, {"$set": fields})
-    if not res.matched_count:
+    before = await db.purchase_orders.find_one({"id": order_id}, {"_id": 0, "number": 1})
+    if not before:
         raise HTTPException(status_code=404, detail="Bon de commande introuvable")
+    number = purchases.clean_line(body.number) or before["number"]
+    renamed = number != before["number"]
+    if renamed and await purchases.number_taken(db, number, order_id):
+        raise number_conflict(number)
+    fields = {**body.model_dump(exclude={"number"}), "supplier": purchases.clean_line(body.supplier),
+              "supplier_phone": body.supplier_phone.strip(), "note": body.note.strip(), "updated_at": now_iso()}
+    if renamed:
+        fields["number"] = number
+    try:
+        await db.purchase_orders.update_one({"id": order_id}, {"$set": fields})
+    except DuplicateKeyError:
+        raise number_conflict(number)
     po = await purchase_order_or_404(order_id)
-    await log_purchase(admin, "purchase.update", po, status=po["status"])
+    await log_purchase(admin, "purchase.update", po, status=po["status"], **({"old_reference": before["number"]} if renamed else {}))
     return po
 
 
@@ -2258,7 +2400,19 @@ class ExpenseIn(BaseModel):
     date: str = Field(pattern=DATE_RX)
     category: Literal["publicite", "emballage", "loyer", "salaires", "transport", "autre"]
     amount: float = Field(gt=0, le=10000000)
+    payment_method: Literal["", "especes", "carte", "virement", "cheque", "mobile", "autre"] = ""
+    payee: str = Field(default="", max_length=120)
+    note: str = Field(default="", max_length=1000)
+
+
+class ExpenseDecisionIn(BaseModel):
+    status: Literal["validee", "refusee"]
     note: str = Field(default="", max_length=300)
+
+
+class ExpenseSettingsIn(BaseModel):
+    approval: bool
+    approval_from: float = Field(default=0, ge=0, le=10000000)
 
 
 def valid_day(value: str) -> str:
@@ -2325,30 +2479,153 @@ async def order_collected(order_id: str, body: CollectedIn, admin: dict = Depend
     return {"ok": True}
 
 
-@api_router.get("/admin/finance/report")
-async def finance_report(start: str = Query(pattern=DATE_RX), end: str = Query(pattern=DATE_RX), _: dict = Depends(finance_only)):
+def _report_period(start: str, end: str) -> None:
     a, b = datetime.fromisoformat(valid_day(start)), datetime.fromisoformat(valid_day(end))
     if b < a or (b - a).days > finance.MAX_DAYS:
         raise HTTPException(status_code=400, detail="Période invalide (deux ans au maximum)")
+
+
+@api_router.get("/admin/catalogue/stats")
+async def catalogue_statistics(start: str = Query(pattern=DATE_RX), end: str = Query(pattern=DATE_RX), _: dict = Depends(finance_only)):
+    _report_period(start, end)
+    names = {c["slug"]: c["name"] for c in await shop_categories.load(db)}
+    out = await catalogue_stats.report(db, start, end, DEFAULT_LOW_STOCK)
+    for part in (out["stock"], out["sales"]):
+        part["categories"] = [{**c, "name": names.get(c["category"], c["category"])} for c in part["categories"]]
+    return out
+
+
+@api_router.get("/admin/finance/report")
+async def finance_report(start: str = Query(pattern=DATE_RX), end: str = Query(pattern=DATE_RX), _: dict = Depends(finance_only)):
+    _report_period(start, end)
     names = {c["slug"]: c["name"] for c in await shop_categories.load(db)}
     out = await finance.report(db, start, end, today_tn())
     return {**out, "categories": [{**c, "name": names.get(c["category"], c["category"])} for c in out["categories"]]}
 
 
+# ---------- Expenses (rules in expenses.py) ----------
+def expense_filters(start: str = Query("", pattern=r"^(\d{4}-\d{2}-\d{2})?$"), end: str = Query("", pattern=r"^(\d{4}-\d{2}-\d{2})?$"),
+                    category: str = Query("", max_length=40), user: str = Query("", max_length=200), payment: str = Query("", max_length=40),
+                    status: Literal["", "validee", "en_attente", "refusee"] = "", q: str = Query("", max_length=80)) -> dict:
+    return {"start": start and valid_day(start), "end": end and valid_day(end), "category": category, "user": user, "payment": payment,
+            "status": status, "q": q}
+
+
+def expense_fields(body: ExpenseIn) -> dict:
+    return {**body.model_dump(), "date": valid_day(body.date), "payee": purchases.clean_line(body.payee), "note": body.note.strip()}
+
+
+async def expense_or_404(expense_id: str) -> dict:
+    e = await expenses.get(db, expense_id)
+    if not e:
+        raise HTTPException(status_code=404, detail="Dépense introuvable")
+    return e
+
+
+async def log_expense(admin: dict, action: str, e: dict, **extra) -> None:
+    label = " · ".join(filter(None, [f"{e['amount']:g} DT", e["category"], e["payee"]]))
+    await users_admin.log(db, admin, action, details={"expense_id": e["id"], "label": label, **extra})
+
+
+def can_approve(member: dict) -> bool:
+    return users_admin.has(member, "expenses.approve")
+
+
+CHANGED_MEANWHILE = "Cette dépense a été modifiée entre-temps : recharge la page"
+
+
+@api_router.get("/admin/finance/expenses")
+async def list_expenses(filters: dict = Depends(expense_filters), admin: dict = Depends(finance_only)):
+    return {**await expenses.overview(db, **filters), "can_approve": can_approve(admin)}
+
+
+@api_router.get("/admin/finance/expenses/export")
+async def export_expenses(filters: dict = Depends(expense_filters), _: dict = Depends(finance_only)):
+    data = await run_in_threadpool(expenses.to_xlsx, await expenses.find(db, **filters))
+    return Response(data, media_type=purchase_export.MEDIA_TYPES["xlsx"], headers={
+        "Content-Disposition": f'attachment; filename="depenses-{today_tn()}.xlsx"', "Cache-Control": "no-store"})
+
+
+@api_router.put("/admin/finance/expenses/settings")
+async def set_expense_settings(body: ExpenseSettingsIn, admin: dict = Depends(expense_approver)):
+    cfg = await expenses.save_settings(db, body.model_dump())
+    await users_admin.log(db, admin, "expense.settings", details={
+        "label": f"Validation à partir de {cfg['approval_from']:g} DT" if cfg["approval"] else "Sans validation"})
+    return cfg
+
+
 @api_router.post("/admin/finance/expenses", status_code=201)
 async def add_expense(body: ExpenseIn, admin: dict = Depends(finance_only)):
-    doc = await finance.add_expense(db, {**body.model_dump(), "date": valid_day(body.date), "note": body.note.strip()}, _by(admin))
-    await users_admin.log(db, admin, "expense.create", details={"label": f"{doc['amount']:g} DT · {doc['category']}"})
-    return doc
+    e = await expenses.add(db, expense_fields(body), _by(admin), can_approve(admin))
+    await log_expense(admin, "expense.create", e)
+    return e
+
+
+@api_router.put("/admin/finance/expenses/{expense_id}")
+async def update_expense(expense_id: str, body: ExpenseIn, admin: dict = Depends(finance_only)):
+    e = await expenses.update(db, await expense_or_404(expense_id), expense_fields(body), _by(admin), can_approve(admin))
+    if not e:
+        raise HTTPException(status_code=409, detail=CHANGED_MEANWHILE)
+    await log_expense(admin, "expense.update", e)
+    return e
+
+
+@api_router.post("/admin/finance/expenses/{expense_id}/decision")
+async def decide_expense(expense_id: str, body: ExpenseDecisionIn, admin: dict = Depends(expense_approver)):
+    before = await expense_or_404(expense_id)
+    if before["status"] != "en_attente":
+        raise HTTPException(status_code=409, detail="Cette dépense n'attend plus de validation")
+    e = await expenses.decide(db, before, body.status, _by(admin), body.note.strip())
+    if not e:
+        raise HTTPException(status_code=409, detail=CHANGED_MEANWHILE)
+    await log_expense(admin, "expense.decision", e, status=body.status)
+    return e
 
 
 @api_router.delete("/admin/finance/expenses/{expense_id}")
 async def delete_expense(expense_id: str, admin: dict = Depends(finance_only)):
-    doc = await finance.delete_expense(db, expense_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail="Dépense introuvable")
-    await users_admin.log(db, admin, "expense.delete", details={"label": f"{doc['amount']:g} DT · {doc['category']}"})
+    e = await expense_or_404(expense_id)
+    if e["status"] == "validee" and not can_approve(admin) and (await expenses.load_settings(db))["approval"]:
+        raise HTTPException(status_code=403, detail="Une dépense validée ne peut être supprimée que par un super admin")
+    e = await expenses.delete(db, expense_id) or e
+    await log_expense(admin, "expense.delete", e, date=e["date"], note=e["note"], created_by=e["created_by"])
     return {"ok": True}
+
+
+@api_router.post("/admin/finance/expenses/{expense_id}/files", dependencies=SENSITIVE)
+async def add_expense_file(expense_id: str, file: UploadFile = File(...), admin: dict = Depends(finance_only)):
+    await expense_or_404(expense_id)
+    data = await file.read(expenses.MAX_FILE_BYTES + 1)
+    if len(data) > expenses.MAX_FILE_BYTES:
+        raise HTTPException(status_code=400, detail="Fichier trop lourd (max 4 Mo)")
+    ctype = "application/pdf" if data[:5] == b"%PDF-" else sniff_image(data)
+    if not ctype:
+        raise HTTPException(status_code=400, detail="Justificatif en PDF ou en image uniquement (JPEG, PNG, WebP, GIF ou AVIF)")
+    e = await expenses.attach(db, expense_id, file.filename or "", ctype, data, _by(admin))
+    if not e:
+        raise HTTPException(status_code=409, detail=f"{expenses.MAX_FILES} justificatifs au maximum par dépense")
+    return e
+
+
+@api_router.get("/admin/finance/expenses/{expense_id}/files/{file_id}")
+async def read_expense_file(expense_id: str, file_id: str, _: dict = Depends(finance_only)):
+    found = await expenses.read_attachment(db, expense_id, file_id)
+    if not found:
+        raise HTTPException(status_code=404, detail="Justificatif introuvable")
+    return Response(found[1], media_type=found[0]["type"], headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(found[0]['name'], safe='')}"})
+
+
+@api_router.delete("/admin/finance/expenses/{expense_id}/files/{file_id}")
+async def delete_expense_file(expense_id: str, file_id: str, admin: dict = Depends(finance_only)):
+    before = await expense_or_404(expense_id)
+    if before["status"] == "validee" and not can_approve(admin) and (await expenses.load_settings(db))["approval"]:
+        raise HTTPException(status_code=403, detail="Les justificatifs d'une dépense validée ne peuvent être retirés que par un super admin")
+    e = await expenses.detach(db, expense_id, file_id, _by(admin))
+    if not e:
+        raise HTTPException(status_code=404, detail="Justificatif introuvable")
+    return e
 
 
 # ---------- Promo codes (rules in promos.py) ----------

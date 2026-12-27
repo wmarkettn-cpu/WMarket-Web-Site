@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ArrowLeft, FileSpreadsheet, FileText, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, STATUS_LABELS, PURCHASE_STATUS_LABELS, SALE_STATE_LABELS } from "@/lib/api";
+import ImportProducts from "@/pages/admin/ImportProducts";
 
 const URL = "/admin/purchase-orders";
 const NO_ORDER = "none"; // the products that are in no purchase order
@@ -23,6 +24,7 @@ const Totals = ({ t }) => (
 function OrderForm({ order, suppliers, onClose, onSaved }) {
   const api = useAuthedApi();
   const [f, setF] = useState({
+    number: order?.reference || "",
     supplier: order?.supplier || "", supplier_phone: order?.supplier_phone || "", status: order?.status || "brouillon", note: order?.note || "",
   });
   const [busy, setBusy] = useState(false);
@@ -46,8 +48,10 @@ function OrderForm({ order, suppliers, onClose, onSaved }) {
           <button type="button" onClick={onClose} title="Fermer"><X size={20} /></button>
         </div>
         <div style={{ padding: 22 }}>
-          {!order && <div className="form-hint" style={{ marginTop: 0 }}>Une référence unique et définitive est créée automatiquement : BC, date du jour et numéro du bon.</div>}
           <div className="grid sm:grid-cols-2 gap-x-4">
+            <div className="field"><label>Référence du bon</label>
+              <input className="input" maxLength={60} required={!!order} placeholder="Automatique si vide (BC-date-numéro)" value={f.number} onChange={set("number")} data-testid="purchase-form-number" />
+            </div>
             <div className="field"><label>Fournisseur</label>
               <input className="input" list="purchase-suppliers" maxLength={120} value={f.supplier} onChange={set("supplier")} data-testid="purchase-form-supplier" />
               <datalist id="purchase-suppliers">{suppliers.map((s) => <option key={s} value={s} />)}</datalist>
@@ -59,7 +63,7 @@ function OrderForm({ order, suppliers, onClose, onSaved }) {
               </select>
             </div>
           </div>
-          <div className="field"><label>Note</label><textarea className="input" rows={3} maxLength={2000} value={f.note} onChange={set("note")} /></div>
+          <div className="field"><label>Note interne (absente du PDF et de l'Excel envoyés au fournisseur)</label><textarea className="input" rows={3} maxLength={2000} value={f.note} onChange={set("note")} data-testid="purchase-form-note" /></div>
           <button className="btn btn-primary w-full" disabled={busy} data-testid="purchase-form-submit">{busy ? "Patiente…" : "Enregistrer"}</button>
         </div>
       </form>
@@ -205,9 +209,11 @@ function Detail({ id, suppliers, onBack }) {
       <div className="flex justify-between items-start mb-5 flex-wrap gap-3">
         <div>
           <button className="btn btn-ghost btn-sm mb-3" onClick={onBack} data-testid="purchase-back"><ArrowLeft size={14} /> Tous les bons</button>
-          <div className="mono" style={{ fontSize: 20 }} data-testid="purchase-reference">{po.reference} {real && <span className={`status po-${po.status}`}>{PURCHASE_STATUS_LABELS[po.status]}</span>}</div>
+          <div className="mono" style={{ fontSize: 20 }} data-testid="purchase-reference">{po.reference} {real && <span className={`status po-${po.status}`}>{PURCHASE_STATUS_LABELS[po.status]}</span>}
+            {real && <button className="icon-btn sm" style={{ marginLeft: 8 }} onClick={() => setModal("edit")} title="Renommer le bon" data-testid="purchase-rename"><Pencil size={13} /></button>}</div>
           {real && <div className="meta mt-1">{[fmtDate(po.date), po.supplier || "Fournisseur non précisé", po.supplier_phone].filter(Boolean).join(" · ")}</div>}
-          {po.note && <div className="meta mt-1" style={{ whiteSpace: "pre-line" }}>{po.note}</div>}
+          {po.note && <div className="meta mt-1" style={{ whiteSpace: "pre-line" }} data-testid="purchase-note">Note : {po.note}</div>}
+          {real && !po.note && <button className="meta underline mt-1" onClick={() => setModal("edit")} data-testid="purchase-add-note">Ajouter une note</button>}
         </div>
         {real && (
           <div className="flex gap-2 flex-wrap">
@@ -261,12 +267,15 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
   const [supplier, setSupplier] = useState("");
   const [status, setStatus] = useState("");
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [cats, setCats] = useState([]);
   const back = useCallback(() => setOpenId(null), [setOpenId]);
 
   const load = useCallback(async () => {
     try { setData(await api("get", URL)); } catch (e) { toast.error(apiError(e)); }
   }, [api]);
   useEffect(() => { if (!openId) load(); }, [load, openId]);
+  useEffect(() => { api("get", "/categories").then(setCats).catch((e) => toast.error(apiError(e))); }, [api]);
 
   if (openId) return <Detail key={openId} id={openId} suppliers={data?.suppliers || []} onBack={back} />;
   if (!data) return <div className="meta">Chargement…</div>;
@@ -289,6 +298,7 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
         </select>
         <button className="icon-btn" onClick={load} title="Actualiser"><RefreshCw size={15} /></button>
         <button className="btn btn-primary btn-sm" onClick={() => setCreating(true)} data-testid="purchase-new"><Plus size={14} /> Nouveau bon</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => setImporting(true)} title="Créer un nouveau bon avec les produits d'un fichier Excel" data-testid="purchase-import"><FileSpreadsheet size={14} /> Importer Excel</button>
       </div>
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
@@ -296,7 +306,8 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
           <tbody>
             {shown.map((o) => (
               <tr key={o.id} data-testid={`purchase-row-${o.id}`}>
-                <td className="whitespace-nowrap"><button className="mono y underline" onClick={() => setOpenId(o.id)}>{o.reference}</button><div className="meta">{fmtDate(o.date)}{o.source === "import" && " · import Excel"}</div></td>
+                <td className="whitespace-nowrap"><button className="mono y underline" onClick={() => setOpenId(o.id)}>{o.reference}</button><div className="meta">{fmtDate(o.date)}{o.source === "import" && " · import Excel"}</div>
+                  {o.note && <div className="meta" style={{ maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis" }} title={o.note}>{o.note}</div>}</td>
                 <td>{o.supplier || <span className="meta">Non précisé</span>}{o.supplier_phone && <div className="meta">{o.supplier_phone}</div>}</td>
                 <td><span className={`status po-${o.status}`}>{PURCHASE_STATUS_LABELS[o.status]}</span></td>
                 <td className="mono">{o.totals.articles}<div className="meta">{o.totals.units} pièce(s)</div></td>
@@ -306,7 +317,7 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
                 <td className="mono whitespace-nowrap">{tnd(o.totals.profit)}</td>
               </tr>
             ))}
-            {!shown.length && <tr><td colSpan={8} className="meta text-center" style={{ padding: 24 }}>{data.items.length ? "Aucun bon ne correspond aux filtres" : "Aucun bon de commande : crées-en un, ou importe un fichier Excel depuis « Produits »."}</td></tr>}
+            {!shown.length && <tr><td colSpan={8} className="meta text-center" style={{ padding: 24 }}>{data.items.length ? "Aucun bon ne correspond aux filtres" : "Aucun bon de commande : crées-en un, ou importe un fichier Excel."}</td></tr>}
           </tbody>
         </table>
       </div>
@@ -314,6 +325,7 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
         <button className="btn btn-ghost btn-sm mt-4" onClick={() => setOpenId(NO_ORDER)} data-testid="purchase-unassigned">{data.unassigned} produit(s) sans bon de commande : voir leurs ventes</button>
       )}
       {creating && <OrderForm suppliers={data.suppliers} onClose={() => setCreating(false)} onSaved={(po) => { setCreating(false); setOpenId(po.id); }} />}
+      {importing && <ImportProducts newOrderOnly cats={cats} onClose={() => setImporting(false)} onSaved={(res) => { setImporting(false); if (res.purchase_order) setOpenId(res.purchase_order.id); else load(); }} />}
     </div>
   );
 }

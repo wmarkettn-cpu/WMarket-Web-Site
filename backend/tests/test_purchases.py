@@ -224,6 +224,36 @@ def test_import_creates_its_purchase_order(api):
     assert len(ok(api.get(PO))["items"]) == 1  # nothing imported: no empty purchase order
 
 
+def test_reference_can_be_typed_and_renamed(api):
+    day = server.today_tn().replace("-", "")
+    a = ok(api.post(PO, json={"number": "  Facture   n°12/é ", "note": "Payer le 5", "product_ids": [product(api)["id"]]}), 201)
+    assert a["reference"] == "Facture n°12/é" and a["note"] == "Payer le 5"
+    r = api.get(f"{PO}/{a['id']}/export", params={"format": "xlsx"})
+    assert r.status_code == 200 and 'filename="Facture-n-12.xlsx"' in r.headers["content-disposition"]
+    b = ok(api.post(PO, json={}), 201)
+    assert b["reference"] == f"BC-{day}-01"
+    assert api.post(PO, json={"number": "FACTURE n°12/É"}).status_code == 409
+    assert api.put(f"{PO}/{b['id']}", json={"number": "facture n°12/é"}).status_code == 409
+    renamed = ok(api.put(f"{PO}/{a['id']}", json={"number": f"BC-{day}-02", "note": "x"}))
+    assert renamed["reference"] == f"BC-{day}-02" and len(renamed["products"]) == 1
+    assert ok(api.put(f"{PO}/{a['id']}", json={"number": " "}))["reference"] == f"BC-{day}-02"  # empty: unchanged
+    assert ok(api.get("/api/admin/products"))["items"][0]["purchase_order_ref"] == f"BC-{day}-02"
+    assert ok(api.post(PO, json={}), 201)["reference"] == f"BC-{day}-03"  # skips the typed one
+    assert api.put(f"{PO}/nope", json={"number": "Z"}).status_code == 404
+
+
+def test_import_with_typed_reference_and_note(api):
+    def send(**data):
+        return api.post("/api/admin/products/import", params={"dry_run": False}, data=data,
+                        files={"file": ("p.csv", b"Nom;Prix;Categorie\nA;100;mode\n")})
+    po = ok(send(number="LOT-7", note="Arrivage"))["purchase_order"]
+    assert po["reference"] == "LOT-7" and ok(api.get(f"{PO}/{po['id']}"))["note"] == "Arrivage"
+    assert send(number="lot-7").status_code == 409
+    assert ok(api.get("/api/admin/products"))["total"] == 1  # refused: nothing imported
+    auto = ok(send())["purchase_order"]
+    assert auto["reference"].startswith("BC-") and ok(api.get(f"{PO}/{auto['id']}"))["note"] == "Import p.csv"
+
+
 def test_numbers_are_unique_when_created_together(api):
     with ThreadPoolExecutor(8) as pool:
         numbers = list(pool.map(lambda _: ok(api.post(PO, json={}), 201)["number"], range(24)))

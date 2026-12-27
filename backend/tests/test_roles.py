@@ -58,7 +58,7 @@ def test_every_route_is_closed_to_clients_and_open_to_the_super_admin(ask):
 def test_admin_keeps_everything_but_the_super_admin_routes(ask):
     closed = {f"{m} {p}" for m, p in back_office()} - allowed(ask, "admin")
     known = ("settings", "config", "/ai/", "/notifications/", "audit", "delete-preview", "DELETE /api/admin/orders", "DELETE /api/v1/whatsapp",
-             "whatsapp/sync", "whatsapp/connect", "POST /api/v1/whatsapp/templates")
+             "whatsapp/sync", "whatsapp/connect", "POST /api/v1/whatsapp/templates", "expenses/{expense_id}/decision")
     assert [r for r in closed if not any(w in r for w in known)] == []
 
 
