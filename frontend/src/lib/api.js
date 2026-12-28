@@ -58,6 +58,15 @@ export const LOYALTY_TX_LABELS = {
   reversal: "Points retirés (annulation)", return: "Points retirés (retour)", adjust: "Correction administrative",
 };
 
+// Pre-orders (backend/preorders.py): kept apart from the orders
+export const PREORDER_KIND_LABELS = { stock: "Article épuisé", web: "Devis sur lien" };
+export const PREORDER_STATUS_LABELS = {
+  en_attente: "À traiter", en_cours: "En cours", offre: "Offre envoyée", acceptee: "Offre acceptée", refusee: "Offre refusée",
+  convertie: "Commande créée", terminee: "Terminée", annulee: "Annulée",
+};
+// Same colours as the order statuses
+export const PREORDER_TONES = { en_attente: "en_attente", en_cours: "confirmee", offre: "expediee", acceptee: "livree", refusee: "annulee", convertie: "livree", terminee: "livree", annulee: "annulee" };
+
 // Order reviews (EPIC 06): every review is moderated before it is published
 export const REVIEW_STATUS_LABELS = { pending: "En attente", approved: "Publié", rejected: "Rejeté" };
 
@@ -93,6 +102,7 @@ export const AUDIT_LABELS = {
   "order.delivery": "Infos de livraison", "order.returns": "Retour d'articles", "stock.receive": "Réception de stock", "stock.adjust": "Perte ou correction de stock", "stock.inventory": "Inventaire",
   "settlement.settings": "Frais du transporteur", "settlement.create": "Versement enregistré", "settlement.delete": "Versement supprimé", "order.collected": "Encaissement en main propre",
   "expense.create": "Dépense ajoutée", "expense.update": "Dépense modifiée", "expense.decision": "Dépense validée ou refusée", "expense.settings": "Circuit de validation des dépenses", "expense.delete": "Dépense supprimée", "category.create": "Catégorie créée", "category.update": "Catégorie modifiée", "category.delete": "Catégorie supprimée", "promo.create": "Code promo créé", "promo.update": "Code promo modifié", "promo.delete": "Code promo supprimé", "auth.mfa_denied": "Accès refusé (2FA manquante)",
+  "preorder.status": "Statut de précommande", "preorder.note": "Note de précommande", "preorder.offer": "Offre envoyée (devis)",
   "whatsapp.command_denied": "Commande WhatsApp refusée (numéro non autorisé)", "whatsapp.delete": "Conversation WhatsApp supprimée",
 };
 // Today in Tunisia (UTC+1 all year), as YYYY-MM-DD: same rule as the backend for promotion periods

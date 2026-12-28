@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { toast } from "sonner";
-import { Plus, Minus, ShoppingCart, Truck, Banknote, ShieldCheck, ChevronLeft } from "lucide-react";
+import { Plus, Minus, ShoppingCart, Truck, Banknote, ShieldCheck, ChevronLeft, Clock } from "lucide-react";
 import { API, imgUrl, tnd, fmtDate, deliveryFor, GENDER_LABELS } from "@/lib/api";
 import { useCart } from "@/context/CartContext";
 import { trackViewItem } from "@/lib/analytics";
 import { Stamp } from "@/components/shop/ProductCard";
 import { groupKey, sizesOf } from "@/lib/variants";
 import WishlistButton from "@/components/shop/WishlistButton";
+import PreorderDialog from "@/components/preorder/PreorderDialog";
 
 export default function ProductPage() {
   const { id } = useParams();
@@ -20,6 +21,8 @@ export default function ProductPage() {
   const [img, setImg] = useState(0);
   const [option, setOption] = useState("");
   const [qty, setQty] = useState(1);
+  const [preorder, setPreorder] = useState(params.get("precommande") === "1"); // link of a sold-out card
+  const closePreorder = useCallback(() => setPreorder(false), []);
   const { add, setOpen } = useCart();
 
   useEffect(() => {
@@ -89,18 +92,18 @@ export default function ProductPage() {
               <div className="size-row mb-5">
                 {sizes.map((s) => (
                   <button key={s.size} className={`size-pill ${s.size === option && s.product.id === id ? "active" : ""} ${s.available ? "" : "sold-out"}`}
-                    onClick={() => pickSize(s)} disabled={!s.available} title={s.available ? undefined : "Taille épuisée"}
+                    onClick={() => pickSize(s)} title={s.available ? undefined : "Taille épuisée : à précommander"}
                     aria-label={s.available ? s.size : `${s.size} (épuisée)`} data-testid={`product-option-${s.size}`}>{s.size}</button>
                 ))}
               </div>
             </>
           )}
           <div className="flex items-center gap-4 mb-6">
-            <div className="qty">
+            {!out && <div className="qty">
               <button onClick={() => setQty(Math.max(1, qty - 1))} data-testid="product-qty-minus"><Minus size={13} /></button>
               <span data-testid="product-qty">{qty}</span>
               <button onClick={() => setQty(Math.min(p.stock, qty + 1))} data-testid="product-qty-plus"><Plus size={13} /></button>
-            </div>
+            </div>}
             <span className="meta" data-testid="product-stock">{unavailable ? "Indisponible" : out ? "Épuisé" : `${p.stock} en stock`}</span>
           </div>
           <div className="panel mb-5" style={{ padding: 16 }}>
@@ -108,10 +111,14 @@ export default function ProductPage() {
             <div className="line"><span>Livraison</span><span>{delivery === 0 ? "Gratuite" : tnd(delivery)}</span></div>
             <div className="line total"><span>Total</span><b>{tnd(sub + delivery)}</b></div>
           </div>
-          <button className="btn btn-primary w-full" disabled={out} data-testid="product-add-to-cart"
-            onClick={() => { add(p, option, qty); toast.success("Ajouté au panier"); setOpen(true); }}>
-            <ShoppingCart size={15} /> {unavailable ? "Indisponible" : out ? "Épuisé" : "Ajouter au panier"}
-          </button>
+          {out && !unavailable ? (
+            <button className="btn btn-primary w-full" onClick={() => setPreorder(true)} data-testid="product-preorder"><Clock size={15} /> Précommander</button>
+          ) : (
+            <button className="btn btn-primary w-full" disabled={out} data-testid="product-add-to-cart"
+              onClick={() => { add(p, option, qty); toast.success("Ajouté au panier"); setOpen(true); }}>
+              <ShoppingCart size={15} /> {unavailable ? "Indisponible" : "Ajouter au panier"}
+            </button>
+          )}
           <WishlistButton product={p} withLabel className="btn btn-ghost w-full mt-3" />
           <div className="grid gap-3 mt-6 meta">
             <div className="flex gap-2 items-center"><Truck size={14} className="y" /> Livraison 24–72h dans les 24 gouvernorats</div>
@@ -120,6 +127,7 @@ export default function ProductPage() {
           </div>
         </div>
       </div>
+      {preorder && out && !unavailable && <PreorderDialog product={p} option={option} onClose={closePreorder} />}
     </div>
   );
 }

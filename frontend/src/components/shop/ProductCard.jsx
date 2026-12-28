@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Plus, Images } from "lucide-react";
+import { Plus, Images, Clock } from "lucide-react";
 import { toast } from "sonner";
 import { useCart } from "@/context/CartContext";
 import { imgUrl, tnd } from "@/lib/api";
@@ -48,13 +48,19 @@ export default function ProductCard({ product: base, variants, size: wanted = ""
         <div className="size-row">
           {sizes.map(({ size: o, available }) => (
             <button key={o} className={`size-pill ${o === option ? "active" : ""} ${available ? "" : "sold-out"}`}
-              onClick={() => setOption(o)} disabled={!available} title={available ? undefined : "Taille épuisée"}
+              onClick={() => setOption(o)} title={available ? undefined : "Taille épuisée : à précommander"}
               aria-label={available ? o : `${o} (épuisée)`} data-testid={`product-card-option-${base.id}-${o}`}>{o}</button>
           ))}
         </div>
-        <button className="add-btn" onClick={onAdd} disabled={out} data-testid={`product-card-add-${base.id}`}>
-          <Plus size={14} /> {out ? "Épuisé" : <>Ajouter<span className="hide-sm"> au panier</span></>}
-        </button>
+        {out ? (
+          <Link className="add-btn" to={`/produit/${product.id}?${option ? `taille=${encodeURIComponent(option)}&` : ""}precommande=1`} data-testid={`product-card-preorder-${base.id}`}>
+            <Clock size={14} /> Précommander
+          </Link>
+        ) : (
+          <button className="add-btn" onClick={onAdd} data-testid={`product-card-add-${base.id}`}>
+            <Plus size={14} /> Ajouter<span className="hide-sm"> au panier</span>
+          </button>
+        )}
       </div>
     </div>
   );

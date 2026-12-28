@@ -63,8 +63,8 @@ def test_admin_keeps_everything_but_the_super_admin_routes(ask):
 
 
 @pytest.mark.parametrize("role, prefixes", [
-    ("preparateur", ("/api/admin/orders", "/api/admin/ship", "/api/admin/pickups", "/api/admin/carriers", "/api/admin/stock")),
-    ("service_client", ("/api/admin/orders", "/api/admin/whatsapp", "/api/v1/whatsapp", "/api/v1/admin/reviews", "/api/admin/loyalty")),
+    ("preparateur", ("/api/admin/orders", "/api/admin/preorders", "/api/admin/ship", "/api/admin/pickups", "/api/admin/carriers", "/api/admin/stock")),
+    ("service_client", ("/api/admin/orders", "/api/admin/preorders", "/api/admin/whatsapp", "/api/v1/whatsapp", "/api/v1/admin/reviews", "/api/admin/loyalty")),
 ])
 def test_employees_only_open_their_own_routes(ask, role, prefixes):
     common = {"POST /api/v1/whatsapp/orders/{order_id}/notify", "GET /api/admin/stats", "GET /api/admin/products", "GET /api/admin/products/{product_id}"}

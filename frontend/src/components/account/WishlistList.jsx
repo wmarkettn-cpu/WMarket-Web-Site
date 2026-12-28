@@ -40,6 +40,7 @@ export default function WishlistList() {
                 <button className="btn btn-primary btn-sm" onClick={() => { add(p, sizes[0] || ""); toast.success("Ajouté au panier"); setOpen(true); }}
                   data-testid={`wishlist-add-cart-${w.product_id}`}><ShoppingCart size={13} /> Panier</button>
               ))}
+              {w.available && !w.in_stock && <Link to={`/produit/${w.product_id}?precommande=1`} className="btn btn-primary btn-sm" data-testid={`wishlist-preorder-${w.product_id}`}>Précommander</Link>}
               <button className="btn btn-ghost btn-sm" onClick={() => toggle({ id: w.product_id })} data-testid={`wishlist-remove-${w.product_id}`}><Trash2 size={13} /> Retirer</button>
             </div>
           </div>

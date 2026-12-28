@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useUser } from "@clerk/react";
 import { toast } from "sonner";
-import { Pencil, X, Minus, Plus, Trash2, Check, Truck, ExternalLink, ChevronDown, ChevronUp, Package, MapPin, Heart, Award } from "lucide-react";
+import { Pencil, X, Minus, Plus, Trash2, Check, Truck, ExternalLink, ChevronDown, ChevronUp, Package, MapPin, Heart, Award, Clock } from "lucide-react";
 import { useAuthedApi, tnd, imgUrl, deliveryFor, STATUS_LABELS, GOUVERNORATS, ORDER_FLOW, addressLine, fmtDate, fmtDateTime, pts } from "@/lib/api";
 import { useWishlist } from "@/context/WishlistContext";
 import { useMe } from "@/hooks/useMe";
@@ -10,6 +10,7 @@ import AddressBook from "@/components/account/AddressBook";
 import WishlistList from "@/components/account/WishlistList";
 import LoyaltyPanel from "@/components/account/LoyaltyPanel";
 import LocalityPicker from "@/components/shop/LocalityPicker";
+import PreorderList from "@/components/account/PreorderList";
 import OrderReview from "@/components/account/OrderReview";
 
 const errMsg = (err, fallback) => {
@@ -97,7 +98,7 @@ function OrderEditor({ order, onSaved, onClose }) {
   );
 }
 
-const ACTION_LABELS = { modifiee: "Commande modifiée par toi", annulee: "Commande annulée par toi" };
+const ACTION_LABELS = { modifiee: "Commande modifiée par toi", annulee: "Commande annulée par toi", creee_admin: "Commande créée par WMARKET" };
 
 // Order tracking: progress, status history and delivery details once the shop has entered them
 function OrderTracking({ order: o }) {
@@ -251,6 +252,7 @@ function Orders() {
 
 const TABS = [
   ["commandes", "Mes commandes", Package],
+  ["precommandes", "Mes précommandes", Clock],
   ["adresses", "Mes adresses", MapPin],
   ["favoris", "Mes favoris", Heart],
   ["fidelite", "Ma fidélité", Award],
@@ -282,6 +284,7 @@ export default function Account() {
         ))}
       </div>
       {tab === "commandes" && <Orders />}
+      {tab === "precommandes" && <PreorderList />}
       {tab === "adresses" && <AddressBook />}
       {tab === "favoris" && <WishlistList />}
       {tab === "fidelite" && <LoyaltyPanel />}

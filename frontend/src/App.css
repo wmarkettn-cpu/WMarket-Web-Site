@@ -117,7 +117,8 @@
 .size-pill { font-family: var(--mono); font-size: 12.5px; color: var(--gris); border: 1px solid var(--ligne); border-radius: 3px; padding: 4px 9px; background: transparent; cursor: pointer; transition: border-color .2s, color .2s, background-color .2s; }
 .size-pill:hover { border-color: var(--jaune); }
 .size-pill.active { background: var(--jaune); color: var(--sur-accent); border-color: var(--jaune); }
-.size-pill.sold-out, .size-pill.sold-out:hover { text-decoration: line-through; text-decoration-thickness: 1.5px; opacity: .4; border-style: dashed; border-color: var(--ligne); cursor: not-allowed; }
+.size-pill.sold-out, .size-pill.sold-out:hover { text-decoration: line-through; text-decoration-thickness: 1.5px; opacity: .4; border-style: dashed; border-color: var(--ligne); }
+.size-pill.sold-out.active { opacity: .8; }
 .card-body .add-btn { margin-top: auto; }
 
 /* Steps */
@@ -639,4 +640,39 @@ svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
     .wa-inbox.is-open .wa-pane { display: flex; }
     .wa-back { display: inline-flex; }
     .wa-form textarea { font-size: 16px; }
+}
+
+/* Back-office menu: a column that can be reduced to its icons; on a phone, a button that unfolds the list */
+.admin-wrap { max-width: 1440px; }
+.admin-layout { display: flex; align-items: flex-start; gap: 28px; }
+.admin-content { flex: 1; min-width: 0; }
+.admin-nav { flex: none; width: 224px; position: sticky; top: 88px; max-height: calc(100vh - 104px); overflow-y: auto; background: var(--noir-2); border: 1px solid var(--ligne); border-radius: 6px; padding: 8px; }
+.admin-nav.collapsed { width: 62px; }
+.admin-nav-list { display: flex; flex-direction: column; gap: 2px; }
+.admin-nav-item, .admin-nav-current { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 42px; padding: 0 13px; border: 0; border-radius: 4px; background: transparent; color: var(--texte-2); font-size: 14px; text-align: left; cursor: pointer; transition: background-color .2s, color .2s; }
+.admin-nav-item svg, .admin-nav-current svg { flex: none; }
+.admin-nav-item:hover { background: var(--noir-3); color: var(--blanc); }
+.admin-nav-item.active { background: var(--jaune); color: var(--sur-accent); font-weight: 600; }
+.admin-nav-item:focus-visible, .admin-nav-current:focus-visible { outline: 2px solid var(--jaune); outline-offset: -2px; }
+.admin-nav-item.active:focus-visible { outline-color: var(--sur-accent); }
+.admin-nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-nav-count { flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--jaune); color: var(--sur-accent); font: 700 11px var(--mono); }
+.admin-nav-item.active .admin-nav-count { background: var(--sur-accent); color: var(--jaune); }
+.admin-nav-toggle { color: var(--gris); margin-bottom: 8px; }
+.admin-nav-current { display: none; }
+[data-style="raffine"] .admin-nav, [data-style="moderne"] .admin-nav { border-radius: 12px; }
+[data-style="raffine"] .admin-nav-item, [data-style="moderne"] .admin-nav-item { border-radius: 8px; }
+@media (min-width: 861px) {
+    .admin-nav.collapsed .admin-nav-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+    .admin-nav.collapsed .admin-nav-count { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; }
+}
+@media (max-width: 860px) {
+    .admin-layout { display: block; }
+    .admin-nav, .admin-nav.collapsed { width: auto; position: static; max-height: none; padding: 4px; margin-bottom: 20px; }
+    .admin-nav-toggle { display: none; }
+    .admin-nav-current { display: flex; color: var(--blanc); font-weight: 600; }
+    .admin-nav-current .chevron { transition: transform .2s; }
+    .admin-nav.open .chevron { transform: rotate(180deg); }
+    .admin-nav-list { display: none; }
+    .admin-nav.open .admin-nav-list { display: flex; border-top: 1px solid var(--ligne); margin-top: 4px; padding-top: 4px; }
 }

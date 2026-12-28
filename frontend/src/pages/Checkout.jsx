@@ -14,7 +14,8 @@ export default function Checkout() {
   const { items, subtotal, clear } = useCart();
   const { user } = useUser();
   const api = useAuthedApi();
-  const blank = { full_name: user?.fullName || "", phone: "", city: "Tunis", delegation: "", locality: "", postal_code: "", address: "", locality_id: null };
+  const [profilePhone, setProfilePhone] = useState("");
+  const blank = { full_name: user?.fullName || "", phone: profilePhone, city: "Tunis", delegation: "", locality: "", postal_code: "", address: "", locality_id: null };
   const [form, setForm] = useState({ ...blank, note: "" });
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(null);
@@ -40,6 +41,8 @@ export default function Checkout() {
       setAddresses(list);
       if (list[0]) pick(list[0]); else setSaveAddress(true);
     }).catch(() => {});
+    // No saved address: the phone number of the profile, unless one is already there
+    api("get", "/me").then((me) => { if (me.phone) { setProfilePhone(me.phone); setForm((f) => (f.phone ? f : { ...f, phone: me.phone })); } }).catch(() => {});
     api("get", "/loyalty/me").then(setLoyalty).catch(() => {});
   }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
   const delivery = deliveryFor(subtotal);

@@ -151,7 +151,7 @@ function UserDrawer({ userId, onClose, onChanged }) {
         <div className="drawer-head">
           <div className="min-w-0">
             <h3 className="truncate">{u?.name || u?.email || "…"}</h3>
-            <div className="meta truncate">{u?.email}</div>
+            <div className="meta truncate">{u?.email}{u?.phone && <> · <a href={`tel:${u.phone}`} data-testid="admin-user-phone">{u.phone}</a></>}</div>
             {u && <div className="flex gap-2 mt-2"><RoleBadge role={u.role} />{u.blocked && <span className="status user-blocked">Suspendu</span>}{u.can.self && <span className="status">Vous</span>}</div>}
           </div>
           <button className="icon-btn" onClick={onClose} title="Fermer"><X size={16} /></button>
@@ -326,8 +326,8 @@ function RolesMatrix({ roles, permissions, labels }) {
 }
 
 function toCsv(users) {
-  const head = ["Email", "Nom", "Rôle", "Statut", "Inscrit le", "Dernière activité", "Commandes", "Annulées", "Dépensé (DT)", "Dernière commande", "Points fidélité"];
-  const rows = users.map((u) => [u.email, u.name, ROLE_LABELS[u.role], u.blocked ? "Suspendu" : "Actif", u.created_at || "", u.last_seen_at || "",
+  const head = ["Email", "Nom", "Téléphone", "Rôle", "Statut", "Inscrit le", "Dernière activité", "Commandes", "Annulées", "Dépensé (DT)", "Dernière commande", "Points fidélité"];
+  const rows = users.map((u) => [u.email, u.name, u.phone, ROLE_LABELS[u.role], u.blocked ? "Suspendu" : "Actif", u.created_at || "", u.last_seen_at || "",
     u.orders, u.cancelled, u.spent, u.last_order_at || "", u.loyalty_balance ?? ""]);
   return [head, ...rows].map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\n");
 }
@@ -380,7 +380,7 @@ export default function AdminUsers({ me }) {
       {view === "list" && (
         <div className="panel" style={{ padding: 0 }}>
           <div className="orders-toolbar" style={{ padding: "16px 20px 0" }}>
-            <div className="search orders-search"><Search size={15} /><input placeholder="E-mail, nom ou identifiant" value={f.q} onChange={set("q")} data-testid="admin-users-search" /></div>
+            <div className="search orders-search"><Search size={15} /><input placeholder="E-mail, nom, téléphone ou identifiant" value={f.q} onChange={set("q")} data-testid="admin-users-search" /></div>
             <select className="input orders-select" value={f.status} onChange={set("status")} aria-label="Statut" data-testid="admin-users-status">
               <option value="">Statut : tous</option><option value="active">Actifs</option><option value="blocked">Suspendus</option>
             </select>
@@ -401,7 +401,7 @@ export default function AdminUsers({ me }) {
                   <tr key={u.user_id} className={`user-row ${u.blocked ? "blocked" : ""}`} onClick={() => setOpen(u.user_id)} data-testid={`admin-user-row-${u.user_id}`}>
                     <td>
                       <div className="flex items-center gap-2">{u.email || u.user_id}{u.has_note && <StickyNote size={12} className="y" title="Note interne" />}</div>
-                      <div className="meta">{u.name || "—"}</div>
+                      <div className="meta">{u.name || "—"}{u.phone && ` · ${u.phone}`}</div>
                     </td>
                     <td><div className="flex gap-1 flex-wrap"><RoleBadge role={u.role} />{u.blocked && <span className="status user-blocked">Suspendu</span>}{u.can.self && <ShieldCheck size={14} className="y" title="Vous" />}</div></td>
                     <td className="meta">{fmtDate(u.created_at) || "—"}</td>

@@ -26,7 +26,7 @@ RANK = {r: len(ROLES) - i for i, r in enumerate(ROLES)}
 # What each permission allows, in the words of the back-office (shown in Admin > Utilisateurs)
 PERMISSION_LABELS = {
     "admin.access": "Ouvrir l'administration et consulter la liste des produits",
-    "orders.manage": "Commandes : saisie, statut, note, adresse, suivi",
+    "orders.manage": "Commandes et précommandes : saisie, statut, note, adresse, suivi, offres",
     "shipping.manage": "Livraisons : expéditions et enlèvements First Delivery",
     "stock.manage": "Stock : retours, réceptions, inventaire, pertes, réapprovisionnement",
     "messages.manage": "Conversations WhatsApp",
@@ -65,6 +65,7 @@ AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.s
                  "stock.receive", "stock.adjust", "stock.inventory", "settlement.settings", "settlement.create", "settlement.delete",
                  "order.collected", "expense.create", "expense.update", "expense.decision", "expense.settings", "expense.delete", "promo.create", "promo.update", "promo.delete",
                  "category.create", "category.update", "category.delete",
+                 "preorder.status", "preorder.note", "preorder.offer",
                  "whatsapp.command_denied", "whatsapp.delete")
 SEEN_EVERY = timedelta(minutes=10)
 SORTS = ("new", "old", "name", "orders", "spent", "active")
@@ -155,7 +156,7 @@ def user_filter(env_filter: dict, q: Optional[str] = None, role: Optional[str] =
         parts.append({"blocked": {"$ne": True}})
     if q and q.strip():
         rx = {"$regex": re.escape(q.strip()[:80]), "$options": "i"}
-        parts.append({"$or": [{"email": rx}, {"name": rx}, {"user_id": rx}]})
+        parts.append({"$or": [{"email": rx}, {"name": rx}, {"phone": rx}, {"user_id": rx}]})
     return parts[0] if len(parts) == 1 else {"$and": parts}
 
 
@@ -184,7 +185,7 @@ async def balances(db, user_ids: list) -> dict:
 def row(u: dict, stats: Optional[dict] = None, balance: Optional[int] = None) -> dict:
     s = stats or {}
     return {
-        "user_id": u["user_id"], "email": u.get("email", ""), "name": u.get("name", ""),
+        "user_id": u["user_id"], "email": u.get("email", ""), "name": u.get("name", ""), "phone": u.get("phone", ""),
         "role": effective_role(u.get("role")), "blocked": bool(u.get("blocked")),
         "blocked_reason": u.get("blocked_reason", ""), "blocked_at": u.get("blocked_at"),
         "created_at": u.get("created_at"), "last_seen_at": u.get("last_seen_at"),

@@ -3,8 +3,10 @@ import { Show, useAuth, useClerk } from "@clerk/react";
 import { Navigate, useSearchParams } from "react-router-dom";
 import { useAuthedApi, tnd, can, ROLE_LABELS } from "@/lib/api";
 import { useMe } from "@/hooks/useMe";
+import AdminNav from "@/pages/admin/AdminNav";
 import AdminCatalogue from "@/pages/admin/AdminCatalogue";
 import AdminOrders from "@/pages/admin/AdminOrders";
+import AdminPreorders from "@/pages/admin/AdminPreorders";
 import AdminWhatsapp from "@/pages/admin/AdminWhatsapp";
 import AdminUsers from "@/pages/admin/AdminUsers";
 import SiteSettings from "@/pages/admin/SiteSettings";
@@ -16,6 +18,7 @@ import AdminShipping from "@/pages/admin/AdminShipping";
 
 // [key, label, permission needed]: each role only sees its own tabs (the server checks every request too)
 const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits", "stock.manage"], ["orders", "Commandes", "orders.manage"],
+  ["preorders", "Précommandes", "orders.manage"],
   ["messages", "WhatsApp", "messages.manage"], ["shipping", "Livraisons", "shipping.manage"], ["finance", "Finances", "finance.view"],
   ["promos", "Codes promo", "promos.manage"], ["loyalty", "Fidélité", "loyalty.view"],
   ["reviews", "Avis", "reviews.manage"], ["users", "Utilisateurs", "users.view"], ["settings", "Paramètres du site", "settings.manage"]];
@@ -61,6 +64,7 @@ const Panel = () => {
   const [tab, setTab] = useState(TABS.some(([k]) => k === params.get("tab")) ? params.get("tab") : "dashboard");
   const [chat, setChat] = useState("");
   const [unread, setUnread] = useState(0);
+  const [preorders, setPreorders] = useState(0); // pre-orders waiting for the shop
   const openTab = (k) => { setChat(""); setTab(k); };
   const openChat = useCallback((phone) => { setChat(phone); setTab("messages"); }, []);
   const staff = !!me && can(me, "admin.access") && !(me.mfa_required && !me.mfa_enabled);
@@ -72,6 +76,14 @@ const Panel = () => {
     const timer = setInterval(check, 30000);
     return () => clearInterval(timer);
   }, [api, me, staff, tab]);
+  // The Précommandes tab refreshes the count itself
+  useEffect(() => {
+    if (!staff || !can(me, "orders.manage") || tab === "preorders") return undefined;
+    const check = () => { if (!document.hidden) api("get", "/admin/preorders/todo").then((r) => setPreorders(r.todo)).catch(() => {}); };
+    check();
+    const timer = setInterval(check, 60000);
+    return () => clearInterval(timer);
+  }, [api, me, staff, tab]);
   if (!isLoaded || !me) return <div className="wrap empty">Chargement…</div>;
   if (!can(me, "admin.access")) return <div className="wrap empty" data-testid="admin-forbidden">Accès réservé à l'administrateur.</div>;
   if (me.mfa_required && !me.mfa_enabled) return <MfaRequired />;
@@ -79,26 +91,28 @@ const Panel = () => {
   const shown = tabs.some(([k]) => k === tab) ? tab : "dashboard"; // a link to a tab this role does not have
   const chatLink = can(me, "messages.manage") ? openChat : undefined;
   return (
-    <div className="wrap" style={{ paddingTop: 48 }} data-testid="admin-page">
+    <div className="wrap admin-wrap" style={{ paddingTop: 48 }} data-testid="admin-page">
       <span className="eyebrow">Administration</span>
       <h1 className="section-title">Gérer WMARKET</h1>
       {/* <div className="meta mb-4" style={{ marginTop: -20 }} data-testid="admin-role">Connecté en tant que <span className={`status role-${me.role}`}>{ROLE_LABELS[me.role]}</span> {me.email}</div> */}
-      <div className="tabs">
-        {tabs.map(([k, l]) => (
-          <button key={k} className={`pill ${shown === k ? "active" : ""}`} onClick={() => openTab(k)} data-testid={`admin-tab-${k}`}>{l}{k === "messages" && unread > 0 && <span className="pill-count" data-testid="admin-messages-unread">{unread}</span>}</button>
-        ))}
+      <div className="admin-layout">
+        <AdminNav tabs={tabs} active={shown} onSelect={openTab}
+          counts={{ messages: { n: unread, testId: "admin-messages-unread" }, preorders: { n: preorders, testId: "admin-preorders-todo" } }} />
+        <div className="admin-content">
+          {shown === "dashboard" && <><Stats /><div className="mt-8"><AdminOrders compact me={me} onChat={chatLink} /></div></>}
+          {shown === "products" && <AdminCatalogue me={me} />}
+          {shown === "orders" && <AdminOrders me={me} onChat={chatLink} />}
+          {shown === "preorders" && <AdminPreorders onTodo={setPreorders} />}
+          {shown === "messages" && <AdminWhatsapp key={chat} me={me} initial={chat} onUnread={setUnread} />}
+          {shown === "shipping" && <AdminShipping me={me} />}
+          {shown === "finance" && <AdminFinance />}
+          {shown === "promos" && <AdminPromos />}
+          {shown === "loyalty" && <AdminLoyalty me={me} />}
+          {shown === "reviews" && <AdminReviews />}
+          {shown === "users" && <AdminUsers me={me} />}
+          {shown === "settings" && <SiteSettings />}
+        </div>
       </div>
-      {shown === "dashboard" && <><Stats /><div className="mt-8"><AdminOrders compact me={me} onChat={chatLink} /></div></>}
-      {shown === "products" && <AdminCatalogue me={me} />}
-      {shown === "orders" && <AdminOrders me={me} onChat={chatLink} />}
-      {shown === "messages" && <AdminWhatsapp key={chat} me={me} initial={chat} onUnread={setUnread} />}
-      {shown === "shipping" && <AdminShipping me={me} />}
-      {shown === "finance" && <AdminFinance />}
-      {shown === "promos" && <AdminPromos />}
-      {shown === "loyalty" && <AdminLoyalty me={me} />}
-      {shown === "reviews" && <AdminReviews />}
-      {shown === "users" && <AdminUsers me={me} />}
-      {shown === "settings" && <SiteSettings />}
     </div>
   );
 };
