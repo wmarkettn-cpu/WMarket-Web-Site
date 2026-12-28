@@ -16,7 +16,7 @@ except ModuleNotFoundError:
     from mongo_api import ADMIN, CLIENT, CLIENT2, PREP, api, ok  # noqa: F401
 
 URL = "/api/admin/credits"
-SETTINGS = {"requests_open": True, "default_limit": None, "auto_reminders": True, "remind_before": 3, "remind_every": 7}
+SETTINGS = {"open_areas": ["Kelibia"], "default_limit": None, "auto_reminders": True, "remind_before": 3, "remind_every": 7}
 
 
 def d(n=0):
@@ -43,6 +43,14 @@ def accept(api, c, code=200, **body):
 
 def pay(api, c, amount, code=201, **body):
     return do(api, c, "payments", code, **{"amount": amount, "date": d(), "method": "especes", **body})
+
+
+def allow(api, who, phone, **kw):
+    """Puts an account on the list of the clients who may ask."""
+    async def account():
+        await server.db.users.update_one({"user_id": who["user_id"]}, {"$set": {**who, "name": "Hela", "env": "preview"}}, upsert=True)
+    api.run(account)
+    return ok(api.as_(ADMIN).post(f"{URL}/clients", json={"name": "Hela", "phone": phone, "user_id": who["user_id"], "allowed": True, **kw}), 201)
 
 
 def order_of(api, c):
@@ -180,9 +188,8 @@ def test_client_requests_and_only_sees_their_own(api):
     ok(api.put(f"{URL}/clients/{ghost['client_id']}", json={"name": "Hela", "phone": "22333444", "note": "secret"}))
     o = ok(api.as_(CLIENT).post("/api/orders", json=body))
     ask = f"/api/orders/{o['id']}/credit"
-    assert api.post(ask, json={}).status_code == 403  # closed by default
-    api.set("settings", {}, {"requests_open": True})
-    ok(api.as_(ADMIN).put(f"{URL}/settings", json=SETTINGS))
+    assert api.post(ask, json={}).status_code == 403  # not on the list
+    allow(api, CLIENT, "22333444")
     assert api.as_(CLIENT2).post(ask, json={}).status_code == 404
     mine = ok(api.as_(CLIENT).post(ask, json={"message": "En 2 fois"}), 201)
     assert mine["status"] == "demande" and api.post(ask, json={}).status_code == 409
@@ -289,6 +296,66 @@ def test_order_messages_ask_for_what_is_paid_at_the_door():
     o = {**notify.sample_order(), "credit": {"id": "c", "number": "CR-00001", "amount": 100}}
     page = notify._wrap("T", "", o)
     assert "CR-00001" in page and "27 DT" in page.split("payer à la livraison")[1]
+
+
+def test_only_the_clients_on_the_list_can_ask_at_checkout(api):
+    p = api.product(stock=10)
+    body = {"items": [{"product_id": p["id"], "qty": 1}], "customer": {"full_name": "Hela", "phone": "22333444", "city": "Tunis", "address": "5 rue X"}}
+    asking = {**body, "credit_request": " En 3 fois "}
+    # Not on the list: refused before the order is placed; an ordinary order still goes through
+    assert api.as_(CLIENT).post("/api/orders", json=asking).status_code == 403
+    assert ok(api.get("/api/orders/me")) == [] and ok(api.get("/api/credits/me"))["open"] is False
+    assert "credit_request" not in ok(api.post("/api/orders", json=body))
+    f = allow(api, CLIENT, "22333444")
+    url = f"{URL}/clients/{f['id']}"
+    assert [c["id"] for c in ok(api.get(f"{URL}/clients", params={"allowed": True}))] == [f["id"]]
+    assert ok(api.as_(CLIENT).get("/api/credits/me"))["open"] and not ok(api.as_(CLIENT2).get("/api/credits/me"))["open"]
+    assert api.post("/api/orders", json=asking).status_code == 403  # someone else
+    o = ok(api.as_(CLIENT).post("/api/orders", json=asking))
+    c = ok(api.get("/api/credits/me"))["items"][0]
+    assert (c["number"], c["order_id"], c["status"]) == (o["credit_request"], o["id"], "demande")
+    assert ok(api.get("/api/orders/me"))[0]["total"] == o["total"] and "credit" not in ok(api.get("/api/orders/me"))[0]  # still paid at delivery
+    api.as_(ADMIN)
+    full = ok(api.get(f"{URL}/{c['id']}"))
+    assert full["client_id"] == f["id"] and full["message"] == "En 3 fois"
+    assert accept(api, full, amount=o["total"])["order"]["cash_due"] == 0
+    # Off the list: no new request, the credit under way stays
+    ok(api.put(f"{url}/allowed", json={"allowed": False}))
+    seen = ok(api.as_(CLIENT).get("/api/credits/me"))
+    assert seen["open"] is False and seen["items"][0]["status"] == "active"
+    assert api.post("/api/orders", json=asking).status_code == 403
+    # A blocked client or a file without account cannot be on it
+    api.as_(ADMIN)
+    base = {"name": "Hela", "phone": "22333444", "user_id": CLIENT["user_id"]}
+    assert ok(api.put(url, json={**base, "blocked": True, "allowed": True}))["allowed"] is False
+    assert api.put(f"{url}/allowed", json={"allowed": True}).status_code == 409
+    alone = ok(api.post(f"{URL}/clients", json={"name": "Sami", "phone": "55666777", "allowed": True}), 201)
+    assert alone["allowed"] is False and api.put(f"{URL}/clients/{alone['id']}/allowed", json={"allowed": True}).status_code == 400
+    assert ok(api.get(f"{URL}/clients", params={"allowed": True})) == []
+
+
+def test_clients_delivered_in_kelibia_can_ask_by_default(api):
+    p = api.product(stock=20)
+
+    def buy(code=200, **where):
+        return ok(api.post("/api/orders", json={"items": [{"product_id": p["id"], "qty": 1}], "credit_request": "", "customer": {
+            "full_name": "Hela", "phone": "22333444", "city": "Nabeul", "address": "5 rue X", **where}}), code)
+    api.as_(CLIENT)
+    assert {k: ok(api.get("/api/credits/me"))[k] for k in ("open", "areas")} == {"open": False, "areas": ["Kelibia"]}
+    assert buy(delegation="Kélibia")["credit_request"] and buy(locality="KELIBIA-Est")["credit_request"]
+    buy(403), buy(403, delegation="Hammamet", address="Route de Kélibia"), buy(403, delegation="Kelibiana")
+    # The shop changes the towns, or blocks one client
+    ok(api.as_(ADMIN).put(f"{URL}/settings", json={**SETTINGS, "open_areas": ["Menzel Temime"]}))
+    api.as_(CLIENT)
+    buy(403, delegation="Kelibia"), buy(delegation="Menzel  temime")
+    api.as_(ADMIN)
+    f = next(c for c in ok(api.get(f"{URL}/clients")) if c["user_id"] == CLIENT["user_id"])
+    allow(api, CLIENT2, "55666777")  # their account exists too
+    api.set("credit_clients", {"id": f["id"]}, {"blocked": True})
+    api.as_(CLIENT)
+    buy(403, delegation="Menzel Temime")
+    assert ok(api.get("/api/credits/me"))["areas"] == []
+    assert api.as_(ADMIN).put(f"{URL}/settings", json={**SETTINGS, "open_areas": [""]}).status_code == 422
 
 
 def test_order_made_from_a_preorder_can_be_sold_on_credit(api):

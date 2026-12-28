@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useUser } from "@clerk/react";
 import { toast } from "sonner";
-import { CheckCircle2, Banknote, Award, Tag } from "lucide-react";
+import { CheckCircle2, Banknote, Award, Tag, CreditCard } from "lucide-react";
 import { useCart } from "@/context/CartContext";
-import { useAuthedApi, tnd, pts, apiError, deliveryFor, GOUVERNORATS, imgUrl, addressLine, addressToCustomer } from "@/lib/api";
+import { useAuthedApi, tnd, pts, apiError, deliveryFor, GOUVERNORATS, imgUrl, addressLine, addressToCustomer, inAreas } from "@/lib/api";
 import LocalityPicker from "@/components/shop/LocalityPicker";
 import { trackBeginCheckout, trackPurchase } from "@/lib/analytics";
 
@@ -28,6 +28,9 @@ export default function Checkout() {
   const [code, setCode] = useState("");
   const [promo, setPromo] = useState(null); // { code, discount, subtotal } checked by the server for this basket
   const [checking, setChecking] = useState(false);
+  const [credit, setCredit] = useState({ open: false, areas: [] }); // who may ask for a credit: the clients on the shop's list, and the towns it opened
+  const [onCredit, setOnCredit] = useState(false);
+  const [creditNote, setCreditNote] = useState("");
   // Typing in a field means the order no longer uses the saved address as is
   const set = (k) => (e) => { setForm({ ...form, [k]: e.target.value, ...(k === "city" ? { locality_id: null } : {}) }); if (k !== "note") setPicked(""); };
   const pickLocality = (l) => { setForm({ ...form, locality_id: l ? l.locality_id : null, ...(l ? { delegation: l.delegation, locality: l.locality } : {}) }); setPicked(""); };
@@ -44,6 +47,7 @@ export default function Checkout() {
     // No saved address: the phone number of the profile, unless one is already there
     api("get", "/me").then((me) => { if (me.phone) { setProfilePhone(me.phone); setForm((f) => (f.phone ? f : { ...f, phone: me.phone })); } }).catch(() => {});
     api("get", "/loyalty/me").then(setLoyalty).catch(() => {});
+    api("get", "/credits/me").then((r) => setCredit({ open: r.open, areas: r.areas })).catch(() => {});
   }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
   const delivery = deliveryFor(subtotal);
   // A tier is usable once the minimum is reached, with enough points, and when its value does not exceed the articles
@@ -52,6 +56,8 @@ export default function Checkout() {
   const promoOk = promo && promo.subtotal === Math.round(subtotal * 1000) / 1000 ? promo : null; // the basket changed: check again
   const discount = tier ? tier.value : promoOk ? promoOk.discount : 0;
   const total = subtotal + delivery - discount;
+  const creditOpen = credit.open || inAreas(form, credit.areas);
+  const asking = creditOpen && onCredit;
 
   const lines = () => items.map((i) => ({ product_id: i.id, qty: i.qty, option: i.option }));
   const applyCode = async () => {
@@ -69,7 +75,8 @@ export default function Checkout() {
     setLoading(true);
     try {
       const order = await api("post", "/orders", {
-        items: lines(), customer: form, promo_code: promoOk && !tier ? promoOk.code : null, loyalty_tier: tier ? tier.id : null, whatsapp_consent: whatsapp });
+        items: lines(), customer: form, promo_code: promoOk && !tier ? promoOk.code : null, loyalty_tier: tier ? tier.id : null, whatsapp_consent: whatsapp,
+        ...(asking ? { credit_request: creditNote } : {}) });
       if (!picked && saveAddress && form.delegation && form.locality && /^\d{4}$/.test(form.postal_code)) {
         const { note, city, ...rest } = form;
         api("post", "/addresses", { ...rest, gouvernorat: city }).catch(() => toast.error("Commande envoyée, mais l'adresse n'a pas pu être enregistrée"));
@@ -78,6 +85,7 @@ export default function Checkout() {
       clear();
       setDone(order);
     } catch (err) {
+      if (err.response?.status === 403 && asking) { setCredit({ open: false, areas: [] }); setOnCredit(false); } // taken off the list in the meantime
       toast.error(err.response?.data?.detail?.toString() || "Erreur lors de la commande");
     } finally { setLoading(false); }
   };
@@ -89,6 +97,8 @@ export default function Checkout() {
         <span className="eyebrow">Commande reçue</span>
         <h1 className="section-title" style={{ marginTop: 12 }}>Merci {done.customer.full_name.split(" ")[0]} !</h1>
         <p className="text-[color:var(--texte-2)]">Ta commande <b className="y mono" data-testid="order-success-number">{done.number}</b> d'un total de <b>{tnd(done.total)}</b> est en attente de confirmation. Nous t'appelons au {done.customer.phone}.</p>
+        {done.credit_request && <p className="od-note mt-4" data-testid="order-success-credit">Ta demande de crédit <b>{done.credit_request}</b> est envoyée. WMARKET l'étudie et te répond ; sans accord, la commande se paie à la livraison.</p>}
+        {done.credit_request === null && <p className="od-note mt-4">La commande est bien passée, mais la demande de crédit n'a pas pu être envoyée : refais-la depuis « Mes commandes ».</p>}
         {done.loyalty_points > 0 && <p className="meta mt-3"><Award size={13} className="inline y" /> {pts(done.loyalty_points)} fidélité à gagner à la livraison.</p>}
         <div className="flex gap-3 justify-center mt-8 flex-wrap">
           <Link to="/compte" className="btn btn-primary" data-testid="order-success-orders-link">Mes commandes</Link>
@@ -102,7 +112,7 @@ export default function Checkout() {
 
   return (
     <div className="wrap" style={{ paddingTop: 56 }} data-testid="checkout-page">
-      <span className="eyebrow">Paiement à la livraison</span>
+      <span className="eyebrow">{creditOpen ? "Paiement à la livraison ou à crédit" : "Paiement à la livraison"}</span>
       <h1 className="section-title">Finaliser la commande</h1>
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-8">
         <form className="panel" onSubmit={submit} data-testid="checkout-form">
@@ -174,7 +184,24 @@ export default function Checkout() {
             {promoOk && <div className="meta y" data-testid="checkout-promo-ok">Code {promoOk.code} appliqué : −{tnd(promoOk.discount)}</div>}
             {loyalty?.tiers.length > 0 && <div className="meta">Non cumulable avec une réduction fidélité.</div>}
           </div>
-          <div className="flex items-center gap-2 meta mb-5"><Banknote size={15} className="y" /> Tu paies en espèces au livreur à la réception.</div>
+          {creditOpen && (
+            <div className="field" data-testid="checkout-payment">
+              <label>Paiement</label>
+              <div className="grid sm:grid-cols-2 gap-2">
+                <button type="button" aria-pressed={!onCredit} className={`address-pick ${!onCredit ? "active" : ""}`} onClick={() => setOnCredit(false)} data-testid="checkout-pay-cash">
+                  <b><Banknote size={14} className="inline y" /> À la livraison</b><div className="meta">En espèces au livreur</div>
+                </button>
+                <button type="button" aria-pressed={onCredit} className={`address-pick ${onCredit ? "active" : ""}`} onClick={() => setOnCredit(true)} data-testid="checkout-pay-credit">
+                  <b><CreditCard size={14} className="inline y" /> Demander un crédit</b><div className="meta">Sous réserve d'accord de WMARKET</div>
+                </button>
+              </div>
+              {onCredit && <div className="mt-3">
+                <label htmlFor="checkout-credit-note">Comment souhaites-tu payer ? (facultatif)</label>
+                <textarea id="checkout-credit-note" className="input" rows={2} maxLength={500} placeholder="Ex. : en 3 fois, le 5 de chaque mois" value={creditNote} onChange={(e) => setCreditNote(e.target.value)} data-testid="checkout-credit-note" />
+              </div>}
+            </div>
+          )}
+          <div className="flex items-center gap-2 meta mb-5"><Banknote size={15} className="y" /> {asking ? "WMARKET étudie ta demande après la commande. Sans accord, tu paies en espèces au livreur." : "Tu paies en espèces au livreur à la réception."}</div>
           <button className="btn btn-primary w-full" disabled={loading} data-testid="checkout-submit-button">{loading ? "Envoi…" : `Confirmer · ${tnd(total)}`}</button>
         </form>
         <div className="panel h-fit" data-testid="checkout-summary">

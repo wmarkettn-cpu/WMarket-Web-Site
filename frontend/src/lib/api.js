@@ -11,6 +11,10 @@ export const tnd = (n) => `${Number(n || 0).toLocaleString("fr-TN", { maximumFra
 /** What is paid at delivery: the total, less the part paid later (same rule as backend/settlements.py). */
 export const cashDue = (o) => Math.round((Number(o.total || 0) - Number(o.credit?.amount || 0)) * 1000) / 1000;
 
+const words = (s) => ` ${(String(s || "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(" ")} `;
+/** Is this address in one of these towns? Same rule as in_areas (backend/credits.py): the street does not count. */
+export const inAreas = (c, areas = []) => areas.some((a) => words(a).trim() && [c.locality, c.delegation, c.city].some((w) => words(w).includes(words(a))));
+
 export const STATUS_LABELS = {
   en_attente: "En attente",
   confirmee: "Confirmée",

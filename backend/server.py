@@ -9,7 +9,7 @@ import uuid
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 from urllib.parse import quote
 
 import gridfs
@@ -604,6 +604,7 @@ class OrderIn(BaseModel):
     loyalty_tier: Optional[str] = Field(default=None, max_length=40)  # points converted into a discount
     promo_code: Optional[str] = Field(default=None, max_length=40)  # not with a loyalty discount
     whatsapp_consent: Optional[bool] = None  # the checkout box; None = not asked (order edited later)
+    credit_request: Optional[str] = Field(default=None, max_length=500)  # asks to pay later, with this message; None = pays at delivery
 
 
 class AdminOrderIn(BaseModel):
@@ -1206,6 +1207,8 @@ async def check_promo(body: PromoCheckIn, member: dict = Depends(current_member)
 
 @api_router.post("/orders")
 async def create_order(body: OrderIn, member: dict = Depends(current_member)):
+    if body.credit_request is not None and not await credits.may_ask(db, member["user_id"], body.customer.model_dump()):
+        raise HTTPException(status_code=403, detail=credits.NOT_ALLOWED)
     items, subtotal = await priced_items(body.items)
     customer = await checked_customer(body.customer)
     await loyalty.ensure_account(db, member["user_id"], member.get("email", ""), body.customer.full_name)
@@ -1241,7 +1244,16 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
     sent = await run_notifications(notify.notify_new_order, order)
     if sent:
         await db.orders.update_one({"id": order["id"]}, {"$push": {"notifications": {"$each": sent}}})
-    return client_view(order)
+    if body.credit_request is None:
+        return client_view(order)
+    # The order is placed whatever happens here; `credit_request`: the number of the request, None if it could not be made
+    try:
+        asked = await credits.request(db, order["id"], "client", body.credit_request.strip(), member["user_id"])
+        await run_notifications(notify.notify_credit_request, asked)
+    except Exception as exc:
+        logger.error("credit request failed for order %s: %s", order["number"], exc)
+        asked = {"number": None}
+    return {**client_view(order), "credit_request": asked["number"]}
 
 
 @api_router.get("/orders/me")
@@ -2904,10 +2916,15 @@ class CreditClientIn(BaseModel):
     user_id: Optional[str] = Field(default=None, max_length=100)  # the account, if the client has one
     limit: Optional[float] = Field(default=None, ge=0, le=1000000)  # None = the default limit
     blocked: bool = False
+    allowed: bool = False  # may ask for a credit themselves: needs an account
+
+
+class CreditAllowedIn(BaseModel):
+    allowed: bool
 
 
 class CreditSettingsIn(BaseModel):
-    requests_open: bool  # clients may ask for a credit from their account
+    open_areas: List[Annotated[str, Field(min_length=2, max_length=60)]] = Field(max_length=20)  # orders delivered there: any client may ask
     default_limit: Optional[float] = Field(default=None, ge=0, le=1000000)  # None = no limit
     auto_reminders: bool
     remind_before: int = Field(ge=0, le=30)
@@ -2981,7 +2998,7 @@ def credit_plan(body: CreditPlanIn) -> dict:
 async def credit_client_fields(body: CreditClientIn) -> dict:
     if body.user_id and not await db.users.find_one({"user_id": body.user_id}, {"_id": 1}):
         raise HTTPException(status_code=400, detail="Compte client introuvable")
-    return body.model_dump()
+    return {**body.model_dump(), "allowed": body.allowed and bool(body.user_id) and not body.blocked}
 
 
 async def log_credit(admin: dict, action: str, c: dict, **extra) -> None:
@@ -3042,7 +3059,7 @@ async def export_credits(status: Literal["", "demande", "active", "soldee", "ref
 async def set_credit_settings(body: CreditSettingsIn, admin: dict = Depends(credits_only)):
     cfg = await credits.save_settings(db, body.model_dump())
     await users_admin.log(db, admin, "credit.settings", details={
-        "label": f"Demandes {'ouvertes' if cfg['requests_open'] else 'fermées'}, plafond {'aucun' if cfg['default_limit'] is None else credits.dt(cfg['default_limit'])}"})
+        "label": f"Villes autorisées : {', '.join(cfg['open_areas']) or 'aucune'} · plafond {'aucun' if cfg['default_limit'] is None else credits.dt(cfg['default_limit'])}"})
     return cfg
 
 
@@ -3061,8 +3078,8 @@ async def credit_accounts(q: str = Query(min_length=2, max_length=80), _: dict =
 
 
 @api_router.get(f"{CREDITS}/clients")
-async def credit_clients(q: str = Query("", max_length=80), _: dict = Depends(credits_only)):
-    return await credits.clients(db, q, today_tn())
+async def credit_clients(q: str = Query("", max_length=80), allowed: bool = False, _: dict = Depends(credits_only)):
+    return await credits.clients(db, q, today_tn(), allowed)
 
 
 @api_router.post(f"{CREDITS}/clients", status_code=201)
@@ -3083,7 +3100,16 @@ async def update_credit_client(client_id: str, body: CreditClientIn, admin: dict
     before = await credits.get_client(db, client_id)
     c = await credits.save_client(db, await credit_client_fields(body), _by(admin), client_id)
     await users_admin.log(db, admin, "credit.client", {"user_id": c["user_id"], "email": c["email"]},
-                          {"label": c["name"], "changes": {k: [before.get(k), c[k]] for k in ("limit", "blocked") if before.get(k) != c[k]}})
+                          {"label": c["name"], "changes": {k: [before.get(k), c[k]] for k in ("limit", "blocked", "allowed") if before.get(k) != c.get(k)}})
+    return c
+
+
+@api_router.put(f"{CREDITS}/clients/{{client_id}}/allowed")
+async def allow_credit_client(client_id: str, body: CreditAllowedIn, admin: dict = Depends(credits_only)):
+    """Adds the client to the list of those who may ask for a credit, or takes them off it."""
+    c = await credits.allow(db, client_id, body.allowed, _by(admin))
+    await users_admin.log(db, admin, "credit.client", {"user_id": c["user_id"], "email": c["email"]},
+                          {"label": c["name"], "changes": {"allowed": [not body.allowed, body.allowed]}})
     return c
 
 
@@ -3222,9 +3248,9 @@ async def delete_credit_file(credit_id: str, file_id: str, admin: dict = Depends
 
 @api_router.get("/credits/me")
 async def my_credits(member: dict = Depends(current_member)):
-    """`open`: whether the client may ask for a credit from their orders."""
+    """`open` and `areas`: which orders the client may ask to pay later (credits.access)."""
     found = await db.credits.find({"user_id": member["user_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
-    return {"open": (await credits.load_settings(db))["requests_open"], "items": [credits.client_view(c, today_tn()) for c in found]}
+    return {**await credits.access(db, member["user_id"]), "items": [credits.client_view(c, today_tn()) for c in found]}
 
 
 @api_router.post("/orders/{order_id}/credit", status_code=201)

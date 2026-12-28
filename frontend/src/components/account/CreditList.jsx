@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { CreditCard } from "lucide-react";
 import { useAuthedApi, apiError, fmtDate, tnd, CREDIT_ROW_LABELS, CREDIT_ROW_TONES, CREDIT_STATUS_LABELS, CREDIT_TONES, PAYMENT_LABELS } from "@/lib/api";
 
-/** Asks to pay an order later. Shown on the orders that are not shipped yet, when the shop accepts requests. */
+/** Asks to pay an order later. Shown on the orders that are not shipped yet, to the clients the shop allows. */
 export function AskCredit({ order, onAsked }) {
   const api = useAuthedApi();
   const [open, setOpen] = useState(false);

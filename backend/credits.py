@@ -1,7 +1,9 @@
 """Client credit: an existing order paid later, by instalments or freely (collections credit_clients, credits).
 
 - A client file (`credit_clients`) belongs to an account (`user_id`) or to nobody (phone, shop counter). It holds the
-  credit limit; None = the default one of the settings; no default = no limit.
+  credit limit; None = the default one of the settings; no default = no limit. `allowed`: the shop lets this client ask
+  for a credit themselves (at checkout or from their orders). So can any client whose order is delivered in one of the
+  `open_areas` of the settings, unless they are blocked. The team can always enter a request.
 - A credit always comes from an order, one at a time per order (`active_order_id`). It starts as a request (« demande »);
   once accepted, `orders.credit` holds the part of the order that is not collected at delivery (settlements.cash_due).
 - balance = amount − waived − paid, kept on the document. Payments are never deleted: a mistake is cancelled, with its reason.
@@ -12,6 +14,7 @@
 - The sale counts in the profits on the day of the delivery, as any other: a payment of a credit is not a sale.
 """
 import re
+import unicodedata
 import uuid
 from datetime import date, timedelta
 from typing import Dict, List, Optional
@@ -37,7 +40,8 @@ LIVE_PARCEL = ("sending", "sent", "unknown")
 NOT_COLLECTING = [*RETURNED, 6]  # returned, or deleted at the carrier
 MAX_INSTALLMENTS, MAX_FILES, MAX_FILE_BYTES = 36, 20, 4 * 1024 * 1024  # Vercel refuses request bodies over 4.5 MB
 SETTINGS_ID = "credits"
-DEFAULTS = {"requests_open": False, "default_limit": None, "auto_reminders": True, "remind_before": 3, "remind_every": 7}
+DEFAULTS = {"open_areas": ["Kelibia"], "default_limit": None, "auto_reminders": True, "remind_before": 3, "remind_every": 7}
+NOT_ALLOWED = "Le paiement à crédit n'est pas ouvert sur ton compte : contacte la boutique"
 CHANGED = "Ce crédit a été modifié entre-temps : recharge la page"
 
 
@@ -152,11 +156,45 @@ async def save_client(db, values: dict, by: str, client_id: Optional[str] = None
             await db.credits.update_many({"client_id": client_id}, {"$set": {"client_name": c["name"], "client_phone": c["phone"]}})
             return c
         doc = {"id": str(uuid.uuid4()), "user_id": None, "name": "", "phone": "", "email": "", "address": "", "note": "", "limit": None,
-               "blocked": False, **values, "created_at": now_iso(), "created_by": by}
+               "blocked": False, "allowed": False, **values, "created_at": now_iso(), "created_by": by}
         await db.credit_clients.insert_one(dict(doc))
         return doc
     except DuplicateKeyError:
         raise CreditError(409, "Ce compte a déjà une fiche client")
+
+
+def _words(text) -> str:
+    plain = "".join(ch for ch in unicodedata.normalize("NFKD", str(text or "")) if not unicodedata.combining(ch))
+    return f" {' '.join(re.findall(r'[^\W_]+', plain.lower()))} "
+
+
+def in_areas(customer: Optional[dict], areas: List[str]) -> bool:
+    """Is this address in one of the areas? Same rule as inAreas (frontend/src/lib/api.js): the street does not count,
+    « Route de Kélibia » is not in Kélibia."""
+    where = [_words((customer or {}).get(k)) for k in ("locality", "delegation", "city")]
+    return any(_words(a).strip() and _words(a) in w for a in areas for w in where)
+
+
+async def access(db, user_id: str) -> dict:
+    """`open`: the shop put this account on the list. `areas`: where their orders may be paid on credit without that."""
+    f = await db.credit_clients.find_one({"user_id": user_id}, {"_id": 0, "allowed": 1, "blocked": 1}) or {}
+    if f.get("blocked"):
+        return {"open": False, "areas": []}
+    return {"open": bool(f.get("allowed")), "areas": (await load_settings(db))["open_areas"]}
+
+
+async def may_ask(db, user_id: str, customer: Optional[dict]) -> bool:
+    a = await access(db, user_id)
+    return a["open"] or in_areas(customer, a["areas"])
+
+
+async def allow(db, client_id: str, allowed: bool, by: str) -> dict:
+    c = await get_client(db, client_id)
+    if allowed and not c.get("user_id"):
+        raise CreditError(400, "Cette fiche n'a pas de compte sur le site : rattache d'abord un compte")
+    if allowed and c.get("blocked"):
+        raise CreditError(409, "Le crédit est bloqué pour ce client (voir sa fiche)")
+    return await save_client(db, {**{k: c[k] for k in ("name", "phone", "email")}, "allowed": allowed}, by, client_id)
 
 
 async def delete_client(db, client_id: str) -> dict:
@@ -217,11 +255,13 @@ async def standing(db, client: dict) -> dict:
             "same_phone": await same_phone(db, client)}
 
 
-async def clients(db, q: str, today: str) -> List[dict]:
+async def clients(db, q: str, today: str, allowed: bool = False) -> List[dict]:
     flt = {}
     if q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
         flt = {"$or": [{"name": rx}, {"phone": rx}, {"email": rx}, *([{"phone_key": k}] if (k := phone_key(q)) else [])]}
+    if allowed:
+        flt["allowed"] = True
     found = await db.credit_clients.find(flt, {"_id": 0}).sort("created_at", -1).to_list(500)
     cfg, by_client = await load_settings(db), {}
     async for c in db.credits.find({"client_id": {"$in": [x["id"] for x in found]}, "status": {"$in": list(LIVE)}}, {"_id": 0, "history": 0}):
@@ -322,8 +362,8 @@ async def request(db, order_id: str, by: str, message: str = "", user_id: Option
     if order.get("cash_collected"):
         raise CreditError(409, "Cette commande est déjà encaissée")
     if user_id:
-        if not (await load_settings(db))["requests_open"]:
-            raise CreditError(403, "Les demandes de crédit ne sont pas ouvertes")
+        if not await may_ask(db, user_id, order.get("customer")):
+            raise CreditError(403, NOT_ALLOWED)
         if order["status"] not in REQUESTABLE:
             raise CreditError(409, "Cette commande est déjà expédiée : contacte la boutique")
     client = await client_for(db, order, by, staff=not user_id)

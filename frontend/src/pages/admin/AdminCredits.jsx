@@ -6,7 +6,7 @@ import { useAuthedApi, apiError, fmtDate, tnd, todayTn, CREDIT_STATUS_LABELS, CR
 import CreditDetail, { CREDITS_URL as URL, saveBlob } from "@/pages/admin/CreditDetail";
 import { tick } from "@/pages/admin/PeriodPicker";
 
-const NO_CLIENT = { name: "", phone: "", email: "", address: "", note: "", user_id: null, limit: null, blocked: false };
+const NO_CLIENT = { name: "", phone: "", email: "", address: "", note: "", user_id: null, limit: null, blocked: false, allowed: false };
 const AGES = { "1-30": "1 à 30 jours", "31-60": "31 à 60 jours", "61-90": "61 à 90 jours", "90+": "Plus de 90 jours" };
 
 const Modal = ({ title, onClose, children, testid }) => (
@@ -127,16 +127,16 @@ function ClientForm({ client, onClose, onSaved }) {
     setBusy(true);
     try {
       const body = { ...f, limit: f.limit === "" ? null : Number(f.limit) };
-      const c = await (client ? api("put", `${URL}/clients/${client.id}`, body) : api("post", `${URL}/clients`, body));
+      const c = await (client?.id ? api("put", `${URL}/clients/${client.id}`, body) : api("post", `${URL}/clients`, body));
       toast.success("Fiche enregistrée");
       onSaved(c.id);
     } catch (err) { toast.error(apiError(err)); setBusy(false); }
   };
   return (
-    <Modal title={client ? "Modifier la fiche" : "Nouvelle fiche client"} onClose={onClose} testid="credit-client-form">
+    <Modal title={client?.id ? "Modifier la fiche" : "Nouvelle fiche client"} onClose={onClose} testid="credit-client-form">
       <form onSubmit={save}>
         <div className="od-box mb-4">
-          {f.user_id ? <div className="flex justify-between items-center gap-2"><span>Compte du site rattaché</span><button type="button" className="btn btn-ghost btn-sm" onClick={() => setF({ ...f, user_id: null })}>Détacher</button></div> : <>
+          {f.user_id ? <div className="flex justify-between items-center gap-2"><span>Compte du site rattaché</span><button type="button" className="btn btn-ghost btn-sm" onClick={() => setF({ ...f, user_id: null, allowed: false })}>Détacher</button></div> : <>
             <label className="meta" htmlFor="client-account">Rattacher un compte du site (facultatif)</label>
             <input id="client-account" className="input" placeholder="Nom ou e-mail du compte…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="credit-client-account" />
             {accounts.map((a) => <div key={a.user_id} className="line items-center"><span>{a.name || "Sans nom"} <span className="meta">{a.email}</span></span><button type="button" className="btn btn-ghost btn-sm" onClick={() => pick(a)}>Choisir</button></div>)}</>}
@@ -149,7 +149,8 @@ function ClientForm({ client, onClose, onSaved }) {
         </div>
         <div className="field"><label htmlFor="client-address">Adresse</label><input id="client-address" className="input" maxLength={300} value={f.address} onChange={set("address")} /></div>
         <div className="field"><label htmlFor="client-note">Note interne</label><textarea id="client-note" className="input" rows={2} maxLength={2000} value={f.note} onChange={set("note")} /></div>
-        <label className="check mb-4"><input type="checkbox" checked={f.blocked} onChange={(e) => setF({ ...f, blocked: e.target.checked })} /> Ne plus accorder de crédit à ce client</label>
+        <label className="check mb-2"><input type="checkbox" checked={f.allowed} disabled={!f.user_id || f.blocked} onChange={(e) => setF({ ...f, allowed: e.target.checked })} data-testid="credit-client-allowed" /> Ce client peut demander un crédit en ligne {!f.user_id && <span className="meta">(rattache d'abord son compte)</span>}</label>
+        <label className="check mb-4"><input type="checkbox" checked={f.blocked} onChange={(e) => setF({ ...f, blocked: e.target.checked, allowed: f.allowed && !e.target.checked })} /> Ne plus accorder de crédit à ce client</label>
         <button className="btn btn-primary w-full" disabled={busy} data-testid="credit-client-save">Enregistrer</button>
       </form>
     </Modal>
@@ -169,7 +170,7 @@ function ClientFile({ id, onClose, onOpen, onEdit, onGone }) {
   return (
     <Modal title={c.name} onClose={onClose} testid="credit-client-file">
       <div className="od-box mb-4">
-        <span className="tag-note admin">{c.user_id ? "Avec compte" : "Sans compte"}</span> {c.blocked && <span className="status risk-high">Crédit bloqué</span>}
+        <span className="tag-note admin">{c.user_id ? "Avec compte" : "Sans compte"}</span> {c.allowed && <span className="tag-note">Peut demander un crédit</span>} {c.blocked && <span className="status risk-high">Crédit bloqué</span>}
         <div className="mono mt-2">{c.phone}</div>
         <div className="meta">{[c.email, c.address].filter(Boolean).join(" · ")}</div>
         {c.note && <div className="od-note mt-2" style={{ whiteSpace: "pre-line" }}>{c.note}</div>}
@@ -210,7 +211,7 @@ function Clients({ version, onClient, onNew }) {
             {(list || []).map((c) => (
               <tr key={c.id} className="user-row" onClick={() => onClient(c.id)}>
                 <td><button className="text-left"><b>{c.name}</b></button> {c.blocked && <span className="status risk-high">Bloqué</span>}<div className="meta mono">{c.phone}</div></td>
-                <td className="meta">{c.user_id ? "Avec compte" : "Sans compte"}</td><td className="mono text-right">{tnd(c.balance)}</td>
+                <td className="meta">{c.user_id ? "Avec compte" : "Sans compte"}{c.allowed && <div className="y">Peut demander</div>}</td><td className="mono text-right">{tnd(c.balance)}</td>
                 <td className="mono text-right">{c.late_amount > 0 ? <span className="status risk-high">{tnd(c.late_amount)}</span> : "—"}</td>
                 <td className="mono text-right">{c.effective_limit === null ? "Aucun" : tnd(c.effective_limit)}</td>
               </tr>
@@ -223,22 +224,87 @@ function Clients({ version, onClient, onNew }) {
   );
 }
 
+/** The clients who may ask for a credit, at checkout or from their orders, on top of those of the open towns. */
+function Allowed({ version, areas, onClient, onForm, onChanged }) {
+  const api = useAuthedApi();
+  const [list, setList] = useState(null);
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState(null); // { files, accounts } matching the search
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api("get", `${URL}/clients`, undefined, { params: { allowed: true } }).then(setList).catch((e) => toast.error(apiError(e))); }, [api, version]);
+  useEffect(() => {
+    if (q.trim().length < 2) { setFound(null); return undefined; }
+    let on = true;
+    const t = setTimeout(() => Promise.all([api("get", `${URL}/clients`, undefined, { params: { q } }), api("get", `${URL}/accounts`, undefined, { params: { q } })])
+      .then(([files, accounts]) => on && setFound({ files: files.slice(0, 10), accounts })).catch((e) => on && toast.error(apiError(e))), 250);
+    return () => { on = false; clearTimeout(t); };
+  }, [api, q, version]);
+  const run = async (call, message) => {
+    setBusy(true);
+    try { await call(); toast.success(message); setQ(""); onChanged(); } catch (e) { toast.error(apiError(e)); } finally { setBusy(false); }
+  };
+  const set = (c, allowed) => run(() => api("put", `${URL}/clients/${c.id}/allowed`, { allowed }), allowed ? `${c.name} peut demander un crédit` : `${c.name} est retiré de la liste`);
+  // An account without a file: created at once when its name and phone are known, otherwise the form asks for them
+  const add = (a) => {
+    const client = { ...NO_CLIENT, name: a.name || "", phone: a.phone || "", email: a.email || "", user_id: a.user_id, allowed: true };
+    if (client.name.trim().length < 2 || !/^[0-9+\s]{8,20}$/.test(client.phone)) return onForm(client);
+    return run(() => api("post", `${URL}/clients`, client), `${client.name} peut demander un crédit`);
+  };
+  const remove = (c) => window.confirm(`Retirer ${c.name} de la liste ? Ses crédits en cours ne changent pas.${areas.length ? ` Ses commandes livrées à ${areas.join(", ")} restent autorisées.` : ""}`) && set(c, false);
+  const none = found && !found.files.length && !found.accounts.length;
+  return (
+    <div data-testid="credit-allowed">
+      {areas.length > 0 && <div className="od-note mb-3" data-testid="credit-allowed-areas">Autorisés d'office : les clients livrés à <b>{areas.join(", ")}</b>. Pour en exclure un, coche « Ne plus accorder de crédit » dans sa fiche. Les villes se changent dans Réglages.</div>}
+      <p className="meta mb-3">Ajoute ici les autres clients qui peuvent demander un crédit, à la commande ou depuis leur compte. Tu acceptes ou refuses chaque demande.</p>
+      <div className="panel mb-4">
+        <label className="meta" htmlFor="allowed-search">Autoriser un client</label>
+        <input id="allowed-search" className="input mt-2" placeholder="Nom, e-mail ou téléphone…" maxLength={80} value={q} onChange={(e) => setQ(e.target.value)} data-testid="credit-allowed-search" />
+        {found?.files.map((c) => (
+          <div key={c.id} className="line items-center"><span>{c.name} <span className="meta">{c.phone}{c.email && ` · ${c.email}`}</span></span>
+            {c.allowed ? <span className="meta">Déjà autorisé</span> : c.blocked ? <span className="status risk-high">Bloqué</span>
+              : c.user_id ? <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => set(c, true)}>Autoriser</button>
+                : <button className="btn btn-ghost btn-sm" onClick={() => onForm(c)}>Rattacher un compte</button>}</div>
+        ))}
+        {found?.accounts.map((a) => (
+          <div key={a.user_id} className="line items-center"><span>{a.name || "Sans nom"} <span className="meta">{[a.phone, a.email].filter(Boolean).join(" · ")}</span></span>
+            <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => add(a)}>Autoriser</button></div>
+        ))}
+        {none && <div className="meta mt-2">Aucun client trouvé. Il doit d'abord avoir un compte sur le site.</div>}
+      </div>
+      <div className="panel overflow-x-auto" style={{ padding: 0 }}>
+        <table className="table">
+          <thead><tr><th>Client autorisé</th><th className="text-right">Doit</th><th className="text-right">Plafond</th><th /></tr></thead>
+          <tbody>
+            {(list || []).map((c) => (
+              <tr key={c.id} data-testid="credit-allowed-row">
+                <td><button className="text-left" onClick={() => onClient(c.id)}><b>{c.name}</b></button><div className="meta">{c.phone}{c.email && ` · ${c.email}`}</div></td>
+                <td className="mono text-right">{tnd(c.balance)}</td><td className="mono text-right">{c.effective_limit === null ? "Aucun" : tnd(c.effective_limit)}</td>
+                <td className="text-right"><button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => remove(c)}>Retirer</button></td>
+              </tr>
+            ))}
+            {!list?.length && <tr><td colSpan={4} className="meta text-center" style={{ padding: 24 }}>{list ? "Aucun client ajouté à la liste." : "Chargement…"}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 function Settings({ settings, onSaved }) {
   const api = useAuthedApi();
-  const [f, setF] = useState({ ...settings, default_limit: settings.default_limit ?? "" });
+  const [f, setF] = useState({ ...settings, default_limit: settings.default_limit ?? "", open_areas: settings.open_areas.join(", ") });
   const check = (k) => (e) => setF({ ...f, [k]: e.target.checked });
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const save = async (e) => {
     e.preventDefault();
     try {
-      await api("put", `${URL}/settings`, { ...f, default_limit: f.default_limit === "" ? null : Number(f.default_limit), remind_before: Number(f.remind_before), remind_every: Number(f.remind_every) });
+      await api("put", `${URL}/settings`, { ...f, open_areas: f.open_areas.split(/[,;]/).map((x) => x.trim()).filter(Boolean), default_limit: f.default_limit === "" ? null : Number(f.default_limit), remind_before: Number(f.remind_before), remind_every: Number(f.remind_every) });
       toast.success("Réglages enregistrés"); onSaved();
     } catch (err) { toast.error(apiError(err)); }
   };
   return (
     <form className="panel" style={{ maxWidth: 640 }} onSubmit={save} data-testid="credit-settings">
-      <label className="check mb-2"><input type="checkbox" checked={f.requests_open} onChange={check("requests_open")} data-testid="credit-requests-open" /> Les clients peuvent demander un crédit depuis leur compte</label>
-      <p className="meta mb-4">Un bouton apparaît alors sur leurs commandes non expédiées. Tu acceptes ou refuses chaque demande.</p>
+      <div className="field"><label htmlFor="set-areas">Villes où tous les clients peuvent demander un crédit</label><input id="set-areas" className="input" maxLength={600} placeholder="Aucune" value={f.open_areas} onChange={set("open_areas")} data-testid="credit-open-areas" /><span className="meta">Séparées par des virgules. La ville, la délégation et le gouvernorat de livraison comptent.</span></div>
       <div className="field"><label htmlFor="set-limit">Plafond général par client (DT)</label><input id="set-limit" className="input" type="number" min={0} step="0.001" placeholder="Aucun plafond" value={f.default_limit} onChange={set("default_limit")} data-testid="credit-default-limit" /><span className="meta">Un plafond propre au client se fixe dans sa fiche.</span></div>
       <label className="check mb-3"><input type="checkbox" checked={f.auto_reminders} onChange={check("auto_reminders")} /> Envoyer les rappels aux clients automatiquement, une fois par jour</label>
       <div className="grid sm:grid-cols-2 gap-x-4">
@@ -250,7 +316,7 @@ function Settings({ settings, onSaved }) {
   );
 }
 
-const VIEWS = [["credits", "Crédits"], ["clients", "Fiches clients"], ["stats", "Statistiques"], ["settings", "Réglages"]];
+const VIEWS = [["credits", "Crédits"], ["clients", "Fiches clients"], ["allowed", "Clients autorisés"], ["stats", "Statistiques"], ["settings", "Réglages"]];
 
 /** Admin > Crédits. `openId`: a credit opened from its order. */
 export default function AdminCredits({ openId = "", onTodo }) {
@@ -304,6 +370,7 @@ export default function AdminCredits({ openId = "", onTodo }) {
         {data.total > data.items.length && <div className="meta mt-3">{data.items.length} crédits affichés sur {data.total} : affine la recherche, ou exporte la liste.</div>}
       </>}
       {view === "clients" && <Clients version={version} onClient={openClient} onNew={() => setForm({})} />}
+      {view === "allowed" && <Allowed version={version} areas={data.settings.open_areas} onClient={openClient} onForm={(client) => setForm({ client })} onChanged={changed} />}
       {view === "stats" && <Stats s={s} onClient={openClient} />}
       {view === "settings" && <Settings settings={data.settings} onSaved={changed} />}
       {creating && <NewCredit onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); changed(); openCredit(id); }} />}
