@@ -520,6 +520,17 @@ svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
 .notif-ico { color: var(--jaune); flex-shrink: 0; margin-top: 2px; }
 .notif-msg { color: var(--texte-2); line-height: 1.4; }
 .notif-cta { font-family: var(--mono); font-size: 11px; text-transform: uppercase; color: var(--sur-accent); background: var(--jaune); border-radius: 2px; padding: 4px 8px; align-self: center; }
+/* Phones: the bell has other buttons on its right, so the panel lines up with the header (full width) instead of the bell */
+@media (max-width: 600px) {
+    .notif-wrap { position: static; }
+    .notif-panel { left: 12px; right: 12px; top: calc(100% + 8px); width: auto; max-height: calc(100vh - 140px); max-height: calc(100dvh - 140px); overscroll-behavior: contain; border-radius: 10px; }
+    .notif-head { position: sticky; top: 0; z-index: 1; background: var(--noir-2); min-height: 48px; padding: 6px 14px; letter-spacing: .06em; }
+    .notif-readall { min-height: 36px; padding: 0; white-space: nowrap; font-size: 11px; letter-spacing: -.02em; }
+    .notif-item { padding: 14px; font-size: 14.5px; line-height: 1.35; overflow-wrap: anywhere; }
+    .notif-cta { padding: 8px 10px; flex-shrink: 0; }
+    html [data-sonner-toast][data-styled="true"] { font-size: 14px; }
+    html [data-sonner-toast][data-styled="true"] [data-button] { height: 36px; padding: 0 14px; font-size: 13px; }
+}
 /* Admin > Utilisateurs: role badges, suspended rows, permission matrix */
 .status.role-superadmin { color: var(--sur-accent); background: var(--jaune); border-color: var(--jaune); }
 .status.role-admin { color: var(--jaune); border-color: var(--jaune-dim); }
