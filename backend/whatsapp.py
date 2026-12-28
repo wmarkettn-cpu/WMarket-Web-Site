@@ -57,6 +57,29 @@ TEMPLATES: dict[str, dict] = {
     "wmarket_commande_modifiee": _client(
         "Bonjour {{1}}, ta commande WMARKET {{2}} a bien été modifiée.\nNouveau total à payer à la livraison : {{3}}.\n"
         "Nous t'appelons très vite pour la confirmer."),
+    # Client credit (credits.py): name first, then what credits.message gives
+    "wmarket_credit_acceptation": {
+        "text": "Bonjour {{1}}, ton crédit WMARKET de {{2}} (n° {{3}}) est accepté.\nProchain paiement : {{4}}.\nMerci pour ta confiance !",
+        "sample": ["Hela Trabelsi", "300 DT", "CR-00012", "100 DT le 05/02/2027"]},
+    "wmarket_credit_refus": {
+        "text": "Bonjour {{1}}, ta demande de crédit WMARKET n° {{2}} pour la commande {{3}} n'a pas pu être acceptée.\n"
+                "Pour toute question, contacte notre boutique.",
+        "sample": ["Hela Trabelsi", "CR-00012", "WM-123456"]},
+    "wmarket_credit_paiement": {
+        "text": "Bonjour {{1}}, nous avons bien reçu ton paiement de {{2}} pour le crédit WMARKET n° {{3}}.\nReste à payer : {{4}}.\nMerci !",
+        "sample": ["Hela Trabelsi", "100 DT", "CR-00012", "200 DT"]},
+    "wmarket_credit_echeancier": {
+        "text": "Bonjour {{1}}, les dates de paiement de ton crédit WMARKET n° {{2}} ont changé.\nReste à payer : {{3}}.\nProchain paiement : {{4}}.\n"
+                "Pour toute question, contacte notre boutique.",
+        "sample": ["Hela Trabelsi", "CR-00012", "200 DT", "50 DT le 05/03/2027"]},
+    "wmarket_credit_rappel": {
+        "text": "Bonjour {{1}}, petit rappel pour ton crédit WMARKET n° {{2}} : {{3}} à régler au plus tard le {{4}}.\n"
+                "Pour toute question, contacte notre boutique.",
+        "sample": ["Hela Trabelsi", "CR-00012", "100 DT", "05/02/2027"]},
+    "wmarket_credit_retard": {
+        "text": "Bonjour {{1}}, un paiement de ton crédit WMARKET n° {{2}} est en attente : {{3}}, prévu le {{4}}.\n"
+                "Contacte notre boutique si tu as une difficulté.",
+        "sample": ["Hela Trabelsi", "CR-00012", "100 DT", "05/02/2027"]},
     # To the shop: order number, what happened, client, phone, address, items, total
     "wmarket_alerte_boutique": {
         "text": "Alerte boutique WMARKET : commande {{1}} {{2}}.\nClient : {{3}}\nTéléphone : {{4}}\nAdresse : {{5}}\n"

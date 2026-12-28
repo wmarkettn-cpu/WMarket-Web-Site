@@ -10,13 +10,14 @@ import AdminUsers from "@/pages/admin/AdminUsers";
 import SiteSettings from "@/pages/admin/SiteSettings";
 import AdminLoyalty from "@/pages/admin/AdminLoyalty";
 import AdminReviews from "@/pages/admin/AdminReviews";
+import AdminCredits from "@/pages/admin/AdminCredits";
 import AdminFinance from "@/pages/admin/AdminFinance";
 import AdminPromos from "@/pages/admin/AdminPromos";
 import AdminShipping from "@/pages/admin/AdminShipping";
 
 // [key, label, permission needed]: each role only sees its own tabs (the server checks every request too)
 const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits", "stock.manage"], ["orders", "Commandes", "orders.manage"],
-  ["messages", "WhatsApp", "messages.manage"], ["shipping", "Livraisons", "shipping.manage"], ["finance", "Finances", "finance.view"],
+  ["messages", "WhatsApp", "messages.manage"], ["shipping", "Livraisons", "shipping.manage"], ["credits", "Crédits", "credits.manage"], ["finance", "Finances", "finance.view"],
   ["promos", "Codes promo", "promos.manage"], ["loyalty", "Fidélité", "loyalty.view"],
   ["reviews", "Avis", "reviews.manage"], ["users", "Utilisateurs", "users.view"], ["settings", "Paramètres du site", "settings.manage"]];
 
@@ -61,7 +62,10 @@ const Panel = () => {
   const [tab, setTab] = useState(TABS.some(([k]) => k === params.get("tab")) ? params.get("tab") : "dashboard");
   const [chat, setChat] = useState("");
   const [unread, setUnread] = useState(0);
-  const openTab = (k) => { setChat(""); setTab(k); };
+  const [credit, setCredit] = useState(""); // credit opened from its order
+  const [creditTodo, setCreditTodo] = useState(0); // requests to answer and late credits
+  const openTab = (k) => { setChat(""); setCredit(""); setTab(k); };
+  const openCredit = useCallback((id) => { setCredit(id); setTab("credits"); }, []);
   const openChat = useCallback((phone) => { setChat(phone); setTab("messages"); }, []);
   const staff = !!me && can(me, "admin.access") && !(me.mfa_required && !me.mfa_enabled);
   // The Messages tab refreshes the count itself
@@ -72,12 +76,21 @@ const Panel = () => {
     const timer = setInterval(check, 30000);
     return () => clearInterval(timer);
   }, [api, me, staff, tab]);
+  // The Crédits tab refreshes the count itself
+  useEffect(() => {
+    if (!staff || !can(me, "credits.manage") || tab === "credits") return undefined;
+    const check = () => { if (!document.hidden) api("get", "/admin/credits/todo").then((r) => setCreditTodo(r.todo)).catch(() => {}); };
+    check();
+    const timer = setInterval(check, 120000);
+    return () => clearInterval(timer);
+  }, [api, me, staff, tab]);
   if (!isLoaded || !me) return <div className="wrap empty">Chargement…</div>;
   if (!can(me, "admin.access")) return <div className="wrap empty" data-testid="admin-forbidden">Accès réservé à l'administrateur.</div>;
   if (me.mfa_required && !me.mfa_enabled) return <MfaRequired />;
   const tabs = TABS.filter(([, , perm]) => !perm || can(me, perm));
   const shown = tabs.some(([k]) => k === tab) ? tab : "dashboard"; // a link to a tab this role does not have
   const chatLink = can(me, "messages.manage") ? openChat : undefined;
+  const creditLink = can(me, "credits.manage") ? openCredit : undefined;
   return (
     <div className="wrap" style={{ paddingTop: 48 }} data-testid="admin-page">
       <span className="eyebrow">Administration</span>
@@ -85,14 +98,15 @@ const Panel = () => {
       {/* <div className="meta mb-4" style={{ marginTop: -20 }} data-testid="admin-role">Connecté en tant que <span className={`status role-${me.role}`}>{ROLE_LABELS[me.role]}</span> {me.email}</div> */}
       <div className="tabs">
         {tabs.map(([k, l]) => (
-          <button key={k} className={`pill ${shown === k ? "active" : ""}`} onClick={() => openTab(k)} data-testid={`admin-tab-${k}`}>{l}{k === "messages" && unread > 0 && <span className="pill-count" data-testid="admin-messages-unread">{unread}</span>}</button>
+          <button key={k} className={`pill ${shown === k ? "active" : ""}`} onClick={() => openTab(k)} data-testid={`admin-tab-${k}`}>{l}{k === "messages" && unread > 0 && <span className="pill-count" data-testid="admin-messages-unread">{unread}</span>}{k === "credits" && creditTodo > 0 && <span className="pill-count" data-testid="admin-credits-todo">{creditTodo}</span>}</button>
         ))}
       </div>
-      {shown === "dashboard" && <><Stats /><div className="mt-8"><AdminOrders compact me={me} onChat={chatLink} /></div></>}
+      {shown === "dashboard" && <><Stats /><div className="mt-8"><AdminOrders compact me={me} onChat={chatLink} onCredit={creditLink} /></div></>}
       {shown === "products" && <AdminCatalogue me={me} />}
-      {shown === "orders" && <AdminOrders me={me} onChat={chatLink} />}
+      {shown === "orders" && <AdminOrders me={me} onChat={chatLink} onCredit={creditLink} />}
       {shown === "messages" && <AdminWhatsapp key={chat} me={me} initial={chat} onUnread={setUnread} />}
       {shown === "shipping" && <AdminShipping me={me} />}
+      {shown === "credits" && <AdminCredits key={credit} openId={credit} onTodo={setCreditTodo} />}
       {shown === "finance" && <AdminFinance />}
       {shown === "promos" && <AdminPromos />}
       {shown === "loyalty" && <AdminLoyalty me={me} />}

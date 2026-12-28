@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { X, Phone, MessageCircle, Package, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2 } from "lucide-react";
-import { useAuthedApi, tnd, pts, imgUrl, STATUS_LABELS, addressLine, apiError, can } from "@/lib/api";
+import { X, Phone, MessageCircle, Package, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2, CreditCard } from "lucide-react";
+import { useAuthedApi, tnd, cashDue, pts, imgUrl, STATUS_LABELS, addressLine, apiError, can } from "@/lib/api";
 import { FLOW, NEXT_STEP, NEXT_LABEL, itemRef, waLink, fmtDate, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
 import RiskBadge from "@/pages/admin/RiskBadge";
 import ShipmentPanel from "@/pages/admin/ShipmentPanel";
@@ -125,7 +125,7 @@ function DeleteOrder({ order: o, onClose, onDeleted }) {
 
 const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast.success(`${what} copié`), () => toast.error("Copie impossible"));
 
-export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUpdated, changeStatus, canDelete = false, onDeleted, onChat }) {
+export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUpdated, changeStatus, canDelete = false, onDeleted, onChat, onCredit }) {
   const [deleting, setDeleting] = useState(false);
   const api = useAuthedApi();
   const [notifyClient, setNotifyClient] = useState(notifyDefault);
@@ -171,6 +171,12 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
       if (via) toast.success(`Client prévenu par ${via}`);
     } catch (e) { toast.error(e?.response?.data?.detail || "Envoi impossible"); }
     finally { setBusy(false); }
+  };
+
+  const startCredit = async () => {
+    setBusy(true);
+    try { onCredit((await api("post", "/admin/credits", { order_id: o.id })).id); }
+    catch (e) { toast.error(apiError(e, "Crédit impossible")); setBusy(false); }
   };
 
   const c = o.customer;
@@ -281,7 +287,10 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
             <div className="line"><span>Livraison</span><span>{o.delivery_fee ? tnd(o.delivery_fee) : "Offerte"}</span></div>
             {o.loyalty_discount > 0 && <div className="line"><span>Réduction fidélité · {pts(o.loyalty?.points_used)}</span><span>−{tnd(o.loyalty_discount)}</span></div>}
             {o.promo_discount > 0 && <div className="line"><span>Code promo · {o.promo?.code}</span><span>−{tnd(o.promo_discount)}</span></div>}
-            <div className="line total"><span>À encaisser</span><b>{tnd(o.total)}</b></div>
+            {o.credit && <div className="line"><span>Payé à crédit · {o.credit.number}</span><span>−{tnd(o.credit.amount)}</span></div>}
+            <div className="line total"><span>À encaisser</span><b data-testid="admin-order-cash-due">{tnd(cashDue(o))}</b></div>
+            {onCredit && (o.credit ? <button className="btn btn-ghost btn-sm mt-2" onClick={() => onCredit(o.credit.id)}><CreditCard size={13} /> Ouvrir le crédit</button>
+              : o.status !== "annulee" && !o.cash_collected && <button className="btn btn-ghost btn-sm mt-2" disabled={busy} onClick={startCredit} data-testid="admin-order-credit"><CreditCard size={13} /> Vendre à crédit</button>)}
           </div>
 
           {/* Loyalty points */}

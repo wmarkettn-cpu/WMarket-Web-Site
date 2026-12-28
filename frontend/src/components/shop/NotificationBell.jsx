@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { Bell, Star, Sparkles, CheckCheck } from "lucide-react";
+import { Bell, Star, Sparkles, CheckCheck, CreditCard } from "lucide-react";
 import { useAuthedApi, fmtDateTime } from "@/lib/api";
 
 const POLL_MS = 60_000;
@@ -76,7 +76,7 @@ export default function NotificationBell() {
           {data.items.length === 0 && <div className="meta notif-empty">Aucune notification pour l'instant.</div>}
           {data.items.map((n) => (
             <button key={n.id} role="menuitem" className={`notif-item ${n.open ? "unread" : ""}`} onClick={() => go(n)} data-testid={`notification-${n.order_number || n.product_id}`}>
-              {n.type === "new_product" ? <Sparkles size={16} className="notif-ico" /> : <Star size={16} className="notif-ico" />}
+              {n.type === "new_product" ? <Sparkles size={16} className="notif-ico" /> : n.type === "credit" ? <CreditCard size={16} className="notif-ico" /> : <Star size={16} className="notif-ico" />}
               <span className="min-w-0">
                 <b>{n.title}</b>
                 <span className="notif-msg">{n.done_at ? "Merci, ton avis a bien été envoyé." : n.message}</span>

@@ -1,0 +1,291 @@
+# Client credit: request, acceptance, limit, instalments, payments, order and carrier amounts, reminders, files
+import io
+import zipfile
+from datetime import date, timedelta
+
+import pytest
+
+try:
+    from backend import credits, first_delivery, notify, server
+    from backend.tests.mongo_api import ADMIN, CLIENT, CLIENT2, PREP, api, ok  # noqa: F401
+except ModuleNotFoundError:
+    import credits
+    import first_delivery
+    import notify
+    import server
+    from mongo_api import ADMIN, CLIENT, CLIENT2, PREP, api, ok  # noqa: F401
+
+URL = "/api/admin/credits"
+SETTINGS = {"requests_open": True, "default_limit": None, "auto_reminders": True, "remind_before": 3, "remind_every": 7}
+
+
+def d(n=0):
+    return (date.fromisoformat(server.today_tn()) + timedelta(days=n)).isoformat()
+
+
+def rows(*pairs):
+    return [{"due": d(n), "amount": a} for n, a in pairs]
+
+
+def new(api, order=None, **customer):
+    """A request on a 108 DT order (100 + delivery)."""
+    order = order or api.order((api.product()["id"], 1), **customer)
+    return ok(api.post(URL, json={"order_id": order["id"]}), 201)
+
+
+def do(api, c, action, code=200, **body):
+    return ok(api.post(f"{URL}/{c['id']}/{action}", json={"rev": c["rev"], **body}), code)
+
+
+def accept(api, c, code=200, **body):
+    return do(api, c, "accept", code, **{"amount": 108, "mode": "libre", **body})
+
+
+def pay(api, c, amount, code=201, **body):
+    return do(api, c, "payments", code, **{"amount": amount, "date": d(), "method": "especes", **body})
+
+
+def order_of(api, c):
+    return ok(api.get(f"{URL}/{c['id']}"))["order"]
+
+
+def backdate(api, c, *pairs):
+    """Instalments cannot be created in the past: time goes by."""
+    api.set("credits", {"id": c["id"]}, {"installments": rows(*pairs)})
+    return ok(api.get(f"{URL}/{c['id']}"))
+
+
+def test_credit_from_an_order_with_instalments(api):
+    c = new(api)
+    assert (c["status"], c["number"], c["client"]["name"], c["client"]["user_id"], c["order"]["cash_due"]) == ("demande", "CR-00001", "Hela", None, 108)
+    assert ok(api.post(URL, json={"order_id": c["order_id"]}), 409) and ok(api.post(URL, json={"order_id": "x"}), 404)
+    plan = {"mode": "echeancier", "amount": 90}
+    accept(api, c, 400, **plan, installments=rows((30, 50), (60, 30)))  # 80, not 90
+    accept(api, c, 400, **plan, installments=rows((-1, 50), (60, 40)))
+    accept(api, c, 400, **plan, installments=rows((30, 50), (30, 40)))
+    accept(api, c, 400, **plan, installments=[])
+    accept(api, c, 400, amount=108.001)
+    c = accept(api, c, **plan, installments=rows((60, 40), (30, 50)))
+    assert (c["status"], c["amount"], c["balance"], c["order"]["cash_due"]) == ("active", 90, 90, 18)
+    assert [r["amount"] for r in c["rows"]] == [50, 40] and c["next_due"] == {"due": d(30), "amount": 50}
+    old = c
+    c = pay(api, c, 60)
+    assert [(r["paid"], r["rest"], r["status"]) for r in c["rows"]] == [(50, 0, "payee"), (10, 30, "partielle")]
+    pay(api, old, 60, 409)  # a double click carries the same rev
+    pay(api, c, 30.001, 400)
+    pay(api, c, 5, 400, date=d(1))
+    c = pay(api, c, 30, method="cheque", reference="123")
+    assert (c["status"], c["balance"], c["paid"]) == ("soldee", 0, 90)
+    pay(api, c, 1, 409)
+    c = do(api, c, f"payments/{c['payments'][1]['id']}/cancel", reason="Chèque impayé")
+    assert (c["status"], c["balance"], c["paid"], len(c["payments"])) == ("active", 30, 60, 2) and c["payments"][1]["cancelled"]["by"] == ADMIN["email"]
+    assert [h["action"] for h in c["history"]] == ["demande", "acceptation", "paiement", "paiement", "solde", "paiement_annule"]
+    assert "credit.payment" in [a["action"] for a in ok(api.as_({**ADMIN, "role": "superadmin"}).get("/api/admin/audit"))["items"]]
+
+
+def test_new_dates_waiver_and_payment_cancelled_after_new_dates(api):
+    c = accept(api, new(api), mode="echeancier", installments=rows((10, 54), (40, 54)))
+    c = pay(api, c, 40)
+    do(api, c, "plan", 400, mode="echeancier", installments=rows((20, 108)))  # only the 68 left are planned
+    c = do(api, c, "plan", mode="echeancier", installments=rows((20, 30), (50, 38)))
+    assert [r["rest"] for r in c["rows"]] == [30, 38] and c["history"][-1]["before"]["installments"][0]["amount"] == 54
+    c = do(api, c, "waive", amount=40, reason="Article retourné")
+    assert (c["balance"], c["waived"], [r["amount"] for r in c["rows"]]) == (28, 40, [28])
+    do(api, c, "waive", 400, amount=29, reason="Trop")
+    c = do(api, c, f"payments/{c['payments'][0]['id']}/cancel", reason="Erreur")
+    assert c["balance"] == 68 and [(r["due"], r["rest"]) for r in c["rows"]] == [(d(), 40), (d(20), 28)]
+    c = do(api, c, "waive", amount=68, reason="Geste")
+    assert c["status"] == "soldee" and c["rows"] == []
+
+
+def test_limit_blocked_client_and_same_phone(api):
+    ok(api.put(f"{URL}/settings", json={**SETTINGS, "default_limit": 150}))
+    a = accept(api, new(api))
+    b = new(api)
+    assert b["client_id"] == a["client_id"] and b["client"]["available"] == 42
+    accept(api, b, 409)
+    assert order_of(api, b).get("credit") is None
+    b = accept(api, b, override=True)
+    assert b["history"][-1]["over_limit"] is True
+    f = ok(api.get(f"{URL}/clients"))[0]
+    assert (f["balance"], f["effective_limit"], f["credits"]) == (216, 150, 2)
+    body = {"name": "Hela T", "phone": "22 333 444", "limit": 0, "blocked": True}
+    ok(api.put(f"{URL}/clients/{f['id']}", json=body))
+    assert ok(api.get(f"{URL}/{a['id']}"))["client_name"] == "Hela T"
+    o = api.order((api.product()["id"], 1))
+    assert api.post(URL, json={"order_id": o["id"]}).status_code == 403
+    assert api.delete(f"{URL}/clients/{f['id']}").status_code == 409
+    twin = ok(api.post(f"{URL}/clients", json={"name": "Hela bis", "phone": "+216 22333444"}), 201)
+    assert ok(api.get(f"{URL}/clients/{twin['id']}"))["same_phone"] == [{"id": f["id"], "name": "Hela T", "balance": 216}]
+    assert ok(api.delete(f"{URL}/clients/{twin['id']}"))["ok"]
+
+
+def test_order_and_credit_stay_consistent(api):
+    p = api.product(stock=10)
+    c = accept(api, new(api, api.order((p["id"], 1))))
+    o = order_of(api, c)
+    c = pay(api, c, 10)
+    assert "déjà payé" in api.status(o, "annulee", 409)["detail"]
+    do(api, c, "cancel", 409, reason="Erreur")
+    c = do(api, c, f"payments/{c['payments'][0]['id']}/cancel", reason="Remboursé")
+    assert api.status(o, "annulee").get("credit") is None
+    c = ok(api.get(f"{URL}/{c['id']}"))
+    assert (c["status"], c["balance"]) == ("annulee", 0)
+    api.status(o, "en_attente")
+    again = new(api, o)  # the order may have another one
+    assert again["number"] == "CR-00002"
+    again = accept(api, again)
+    again = do(api, again, "cancel", reason="Erreur")
+    assert again["status"] == "annulee" and "credit" not in order_of(api, again)
+    refused = new(api, o)
+    do(api, refused, "refuse", 422, reason="")
+    refused = do(api, refused, "refuse", reason="Dossier incomplet")
+    assert refused["status"] == "refusee" and refused["refusal"] == "Dossier incomplet"
+    accept(api, refused, 409)
+
+
+def test_cash_to_collect_leaves_the_credit_out(api):
+    p = api.product(stock=10)
+    full, part = api.order((p["id"], 1)), api.order((p["id"], 1))
+    accept(api, new(api, full))
+    c = accept(api, new(api, part), amount=100)
+    for o in (full, part):
+        api.status(o, "livree")
+    hand = lambda: {x["order_id"]: x["amount"] for x in ok(api.get("/api/admin/finance/settlements"))["by_hand"]}  # noqa: E731
+    assert hand() == {part["id"]: 8}
+    o = order_of(api, c)
+    place = {"locality_id": 1, "governorate_name": "Tunis", "locality_name": "Tunis"}
+    assert first_delivery.build_payload({**o, "items": part["items"]}, place)["Produit"]["prix"] == 8
+    api.parcel(part, 2, payload=None)  # linked by hand: no amount was sent from the site
+    assert [x["amount"] for x in ok(api.get("/api/admin/finance/settlements"))["parcels"]] == [8]
+    # A parcel already travelling with its full amount to collect
+    o = api.order((p["id"], 1))
+    s = api.parcel(o, 1)
+    late = new(api, o)
+    assert s["barcode"] in accept(api, late, 409)["detail"] and "credit" not in order_of(api, late)
+    api.set("shipments", {"id": s["id"]}, {"state_code": 5})
+    accept(api, late)
+    # Cash already received
+    o = api.order((p["id"], 1))
+    api.status(o, "livree")
+    ok(api.post(f"/api/admin/finance/orders/{o['id']}/collected", json={"collected": True}))
+    assert api.post(URL, json={"order_id": o["id"]}).status_code == 409
+    assert o["number"] not in [x["number"] for x in ok(api.get(f"{URL}/orders"))]
+
+
+def test_client_requests_and_only_sees_their_own(api):
+    p = api.product(stock=10)
+    body = {"items": [{"product_id": p["id"], "qty": 1}], "customer": {"full_name": "Hela", "phone": "22333444", "city": "Tunis", "address": "5 rue X"}}
+    ghost = new(api)  # a file without account, same phone
+    ok(api.put(f"{URL}/clients/{ghost['client_id']}", json={"name": "Hela", "phone": "22333444", "note": "secret"}))
+    o = ok(api.as_(CLIENT).post("/api/orders", json=body))
+    ask = f"/api/orders/{o['id']}/credit"
+    assert api.post(ask, json={}).status_code == 403  # closed by default
+    api.set("settings", {}, {"requests_open": True})
+    ok(api.as_(ADMIN).put(f"{URL}/settings", json=SETTINGS))
+    assert api.as_(CLIENT2).post(ask, json={}).status_code == 404
+    mine = ok(api.as_(CLIENT).post(ask, json={"message": "En 2 fois"}), 201)
+    assert mine["status"] == "demande" and api.post(ask, json={}).status_code == 409
+    full = ok(api.as_(ADMIN).get(f"{URL}/{mine['id']}"))
+    assert full["client_id"] != ghost["client_id"] and full["client"]["same_phone"][0]["id"] == ghost["client_id"]
+    c = accept(api, full, note="note interne", amount=58)
+    pay(api, c, 8, note="note interne")
+    api.as_(CLIENT)
+    seen = ok(api.get("/api/credits/me"))
+    assert seen["open"] and [(x["balance"], x["payments"][0]["amount"]) for x in seen["items"]] == [(50, 8)]
+    assert not [w for w in ("interne", "admin@", "history", "note") if w in str(seen)]
+    n = next(x for x in ok(api.get("/api/v1/notifications"))["items"] if x["type"] == "credit")
+    assert n["title"].startswith("Paiement reçu") and n["link"] == "/compte?tab=credits"
+    api.set("orders", {"id": o["id"]}, {"status": "en_attente"})
+    assert api.put(f"/api/orders/{o['id']}", json=body).status_code == 409 and api.post(f"/api/orders/{o['id']}/cancel").status_code == 409
+    assert ok(api.as_(CLIENT2).get("/api/credits/me"))["items"] == []
+    assert api.post(f"/api/credits/{mine['id']}/withdraw").status_code == 404
+    # A request follows its order, or is taken back
+    api.as_(CLIENT)
+    o2 = ok(api.post("/api/orders", json=body))
+    r = ok(api.post(f"/api/orders/{o2['id']}/credit", json={}), 201)
+    assert ok(api.post(f"/api/credits/{r['id']}/withdraw"))["status"] == "annulee"
+    r = ok(api.post(f"/api/orders/{o2['id']}/credit", json={}), 201)
+    ok(api.post(f"/api/orders/{o2['id']}/cancel"))
+    assert next(x for x in ok(api.get("/api/credits/me"))["items"] if x["id"] == r["id"])["status"] == "annulee"
+
+
+def test_the_shop_joins_an_account_to_a_file_made_without_one(api):
+    c = new(api)
+    o = api.order((api.product()["id"], 1))
+    api.set("orders", {"id": o["id"]}, {"user_id": "u1"})
+
+    async def account():
+        await server.db.users.insert_one({"user_id": "u1", "email": "c@x.tn", "name": "Hela", "role": "member", "env": "preview"})
+    api.run(account)
+    assert ok(api.get(f"{URL}/accounts", params={"q": "c@x"}))[0]["user_id"] == "u1"
+    linked = new(api, o)
+    assert linked["client_id"] == c["client_id"] and linked["client"]["user_id"] == "u1"
+    assert ok(api.get(f"{URL}/accounts", params={"q": "c@x"})) == []
+    twin = {"name": "Autre", "phone": "55666777"}
+    assert api.post(f"{URL}/clients", json={**twin, "user_id": "u1"}).status_code == 409
+    assert api.post(f"{URL}/clients", json={**twin, "user_id": "nope"}).status_code == 400
+
+
+def test_late_figures_reminders_and_message(api, monkeypatch):
+    calls = []
+
+    async def record(fn, *args):
+        calls.append((fn.__name__, args))
+        return []
+    c = accept(api, new(api), mode="echeancier", installments=rows((10, 54), (40, 54)))
+    soon = accept(api, new(api, phone="55666777"), due_date=d(2))
+    calm = accept(api, new(api, phone="99888777"))
+    monkeypatch.setattr(server, "run_notifications", record)
+    c = backdate(api, c, (-40, 54), (2, 54))
+    assert (c["late_amount"], c["late_days"], c["next_due"]["amount"]) == (54, 40, 54)
+    s = ok(api.get(URL))
+    assert (s["counts"]["retard"], s["stats"]["late"], s["stats"]["ages"]["31-60"], s["stats"]["balance"]) == (1, 54, 54, 324)
+    assert s["stats"]["soon"] == 162 and [x["number"] for x in ok(api.get(URL, params={"status": "retard"}))["items"]] == [c["number"]]
+    assert [x["number"] for x in ok(api.get(URL, params={"q": "55 666 777"}))["items"]] == [soon["number"]]
+    assert ok(api.get(f"{URL}/todo")) == {"todo": 1}
+    assert api.run(server.send_credit_reminders) == {"due": 2, "sent": 2}
+    assert [n for n, _ in calls] == ["notify_credit", "notify_credit", "notify_credits_due"]
+    assert {a[1]["template"] for n, a in calls if n == "notify_credit"} == {"wmarket_credit_retard", "wmarket_credit_rappel"}
+    assert api.run(server.send_credit_reminders) == {"due": 0, "sent": 0}  # once
+    assert do(api, c, "message", kind="rappel")["messages"][-1]["kind"] == "retard"
+    do(api, calm, "message", 409, kind="rappel")
+    do(api, calm, "message", 400, kind="libre", text=" ")
+    assert do(api, calm, "message", kind="libre", text="Passe à la boutique")["messages"][-1]["text"] == "Passe à la boutique"
+    ok(api.put(f"{URL}/settings", json={**SETTINGS, "auto_reminders": False}))
+    api.set("credits", {"id": soon["id"]}, {"due_date": d(-1)})
+    assert api.run(server.send_credit_reminders) == {"due": 1, "sent": 0}  # the shop still knows
+
+
+def test_files_and_pdfs(api):
+    c = accept(api, new(api, full_name="هالة الطرابلسي"), mode="echeancier", installments=rows((10, 54), (40, 54)))
+    c = pay(api, c, 20, reference="=1+1")
+    u, pdf = f"{URL}/{c['id']}", b"%PDF-1.4 test"
+    for path in (f"{u}/pdf", f"{u}/payments/{c['payments'][0]['id']}/receipt", f"{URL}/clients/{c['client_id']}/statement"):
+        r = api.get(path)
+        assert r.status_code == 200 and r.content.startswith(b"%PDF-") and "no-store" in r.headers["cache-control"], path
+    r = api.get(f"{URL}/export")
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        assert "<t>=1+1</t>" in z.read("xl/sharedStrings.xml").decode()
+    a = ok(api.post(f"{u}/files", files={"file": ("facture.pdf", pdf, "application/pdf")}, data={"kind": "facture"}))["documents"][0]
+    assert (a["kind"], a["name"]) == ("facture", "facture.pdf") and api.get(f"{u}/files/{a['id']}").content == pdf
+    assert api.post(f"{u}/files", files={"file": ("x.html", b"<html>", "text/html")}).status_code == 400
+    assert api.as_(PREP).get(f"{u}/files/{a['id']}").status_code == 403 and api.get(URL).status_code == 403
+    assert ok(api.as_(ADMIN).delete(f"{u}/files/{a['id']}"))["documents"] == []
+
+
+@pytest.mark.parametrize("kind", list(credits.MESSAGES))
+def test_every_message_matches_its_template(kind):
+    c = {"number": "CR-1", "order_number": "WM-1", "client_name": "Hela", "amount": 1200.5, "waived": 0, "paid": 0, "balance": 1200.5, "status": "active", "mode": "libre",
+         "installments": [], "plan_base": 0, "due_date": "2026-01-31", "payments": [], "refusal": "non"}
+    m = credits.message(kind, credits.view(c, "2026-02-05" if kind == "retard" else "2026-01-05"), payment={"amount": 3})
+    t = notify.whatsapp.TEMPLATES[m["template"]]
+    assert len(m["params"]) == len(t["sample"]) and "{" not in m["title"] + m["text"]
+    if kind in ("rappel", "retard"):
+        assert "1 200.5 DT" in m["text"] and "31/01/2026" in m["text"]
+
+
+def test_order_messages_ask_for_what_is_paid_at_the_door():
+    o = {**notify.sample_order(), "credit": {"id": "c", "number": "CR-00001", "amount": 100}}
+    page = notify._wrap("T", "", o)
+    assert "CR-00001" in page and "27 DT" in page.split("payer à la livraison")[1]

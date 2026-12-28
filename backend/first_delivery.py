@@ -36,6 +36,11 @@ import requests
 from pymongo import ReturnDocument, UpdateOne
 from pymongo.errors import DuplicateKeyError
 
+try:
+    from backend.settlements import cash_due
+except ModuleNotFoundError:
+    from settlements import cash_due
+
 logger = logging.getLogger(__name__)
 
 CARRIER = "first_delivery"
@@ -156,7 +161,7 @@ def order_problems(order: dict, locality: Optional[dict]) -> list:
         problems.append("Adresse incomplète")
     if len(phone_digits(c.get("phone"))) != 8:
         problems.append("Téléphone invalide (8 chiffres attendus)")
-    total = order.get("total") or 0
+    total = cash_due(order)
     if total < 0 or total > MAX_PRICE:
         problems.append(f"Montant {total} DT hors limite First Delivery (0 à {MAX_PRICE} DT)")
     return problems
@@ -193,7 +198,7 @@ def build_payload(order: dict, locality: dict, options: Optional[dict] = None, c
             "telephone2": "",
         },
         "Produit": {
-            "prix": round(float(order.get("total") or 0), 3),
+            "prix": cash_due(order),
             "designation": designation_of(order),
             "nombreArticle": max(1, sum(int(i.get("qty") or 1) for i in items)),
             "commentaire": str(note).strip()[:250],

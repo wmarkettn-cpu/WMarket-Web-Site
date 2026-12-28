@@ -54,7 +54,7 @@ export default function ShipmentPanel({ order: o, onUpdated }) {
   useEffect(() => {
     if (!canCreate || list === null) return;
     api("post", `/admin/orders/${o.id}/shipment/preview`, opts).then(setPreview).catch(() => setPreview(null));
-  }, [api, o.id, o.status, o.customer.locality_id, o.total, canCreate, list, opts]);
+  }, [api, o.id, o.status, o.customer.locality_id, o.total, o.credit?.amount, canCreate, list, opts]);
 
   const done = (s, msg) => {
     onUpdated({ ...o, shipment: shipmentSummary(s), ...(s.status === "sent" && !o.delivery ? { delivery: { carrier: "First Delivery", tracking_number: s.barcode } } : {}) });

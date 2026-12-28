@@ -5,10 +5,11 @@ import pytest
 import requests
 
 try:
-    from backend import notify, server, whatsapp
+    from backend import credits, notify, server, whatsapp
     from backend.tests.test_loyalty import run
     from backend.tests.test_order_delete import ADMIN, SUPER, setup
 except ModuleNotFoundError:
+    import credits
     import notify
     import server
     import whatsapp
@@ -60,7 +61,8 @@ def test_phone(raw, expected):
 
 
 def test_templates_follow_meta_rules():
-    assert {whatsapp.client_template(s) for s in [*notify.STATUS_LABELS, "modifiee"]} | {whatsapp.SHOP_TEMPLATE, whatsapp.QUESTION_TEMPLATE, whatsapp.MESSAGE_TEMPLATE} == set(whatsapp.TEMPLATES)
+    assert {whatsapp.client_template(s) for s in [*notify.STATUS_LABELS, "modifiee"]} | {whatsapp.SHOP_TEMPLATE, whatsapp.QUESTION_TEMPLATE, whatsapp.MESSAGE_TEMPLATE} | {
+        f"wmarket_credit_{kind}" for kind in credits.MESSAGES} == set(whatsapp.TEMPLATES)
     for name, t in whatsapp.TEMPLATES.items():
         numbers = [int(n) for n in re.findall(r"\{\{(\d+)\}\}", t["text"])]
         assert numbers == list(range(1, len(t["sample"]) + 1)), name

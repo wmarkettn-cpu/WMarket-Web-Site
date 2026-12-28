@@ -1,10 +1,12 @@
 """Client notifications shown on the site (bell in the header), independent of e-mail.
 
-Two types:
+Types:
 - `review_request`, created when an order is delivered and closed when the client reviews it. It stays
   shown and counted until then: reading it does not dismiss it, only the review does.
 - `new_product`, sent by the shop from the product form to every client to announce a product. It is
   counted until read, and removed once the product is no longer on sale.
+
+- `credit`, the news of a client credit (credits.py). One per credit: the latest news replaces the one before.
 
 A notification is keyed by (user_id, type, order_id), unique: a review request is created once per order,
 a product announcement once per product and client (its key `order_id` is « produit:<product id> »),
@@ -17,6 +19,7 @@ from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 REVIEW_REQUEST = "review_request"
 NEW_PRODUCT = "new_product"
+CREDIT = "credit"
 ANNOUNCE_BATCH = 500
 HIDDEN = {"_id": 0, "user_id": 0}
 MAX_LISTED = 30
@@ -79,6 +82,14 @@ async def prune_review_requests(db, user_id: str) -> None:
     stale = [n["id"] for n in open_requests if n["order_id"] not in delivered]
     if stale:
         await db.notifications.delete_many({"user_id": user_id, "id": {"$in": stale}})
+
+
+async def add_credit(db, credit: dict, news: dict) -> None:
+    key = {"user_id": credit["user_id"], "type": CREDIT, "order_id": f"credit:{credit['id']}"}
+    await db.notifications.update_one(key, {
+        "$set": {"title": news["title"], "message": news["text"][:300], "order_number": credit["number"], "link": "/compte?tab=credits",
+                 "created_at": now_iso(), "read_at": None, "done_at": None},
+        "$setOnInsert": {"id": str(uuid.uuid4())}}, upsert=True)
 
 
 def product_key(product_id: str) -> str:

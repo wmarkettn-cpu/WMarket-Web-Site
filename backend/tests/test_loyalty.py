@@ -144,6 +144,7 @@ class FakeDB:
         self.admin_audit = Collection()
         self.stock_moves = Collection()
         self.shipments = Collection()
+        self.credits = Collection()
 
 
 def run(coro):

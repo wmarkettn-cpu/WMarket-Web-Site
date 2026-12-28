@@ -46,6 +46,11 @@ def money(n) -> float:
     return round(n or 0, 3)
 
 
+def cash_due(order: dict) -> float:
+    """What the client pays at delivery: the total, less the part paid later (credits.py)."""
+    return money((order.get("total") or 0) - ((order.get("credit") or {}).get("amount") or 0))
+
+
 async def load_settings(db) -> dict:
     s = await db.settings.find_one({"_id": SETTINGS_ID}) or {}
     return {k: s.get(k, v) for k, v in DEFAULTS.items()}
@@ -65,7 +70,7 @@ def delivered_at(order: dict) -> str:
 def parcel(s: dict, order: Optional[dict], cfg: dict) -> dict:
     returned = s.get("state_code") in RETURNED
     sent = ((s.get("payload") or {}).get("Produit") or {}).get("prix")
-    amount = 0 if returned else sent if sent is not None else (order or {}).get("total", 0)
+    amount = 0 if returned else sent if sent is not None else cash_due(order or {})
     return {"id": s["id"], "barcode": s.get("barcode"), "order_id": s["order_id"], "order_number": s.get("order_number", ""),
             "client": ((order or {}).get("customer") or {}).get("full_name", ""), "kind": "retour" if returned else "livre",
             "date": day(s.get("state_at")), "amount": money(amount),
@@ -75,7 +80,7 @@ def parcel(s: dict, order: Optional[dict], cfg: dict) -> dict:
 
 async def _with_orders(db, shipments: List[dict], cfg: dict) -> List[dict]:
     orders = {o["id"]: o async for o in db.orders.find({"id": {"$in": [s["order_id"] for s in shipments]}},
-                                                       {"_id": 0, "id": 1, "total": 1, "status": 1, "customer.full_name": 1})}
+                                                       {"_id": 0, "id": 1, "total": 1, "credit": 1, "status": 1, "customer.full_name": 1})}
     return [parcel(s, orders.get(s["order_id"]), cfg) for s in shipments]
 
 
@@ -88,11 +93,12 @@ async def open_parcels(db, cfg: dict) -> List[dict]:
 async def by_hand(db, cfg: dict) -> List[dict]:
     """Delivered orders the carrier did not transport, whose cash was not marked as received."""
     orders = await db.orders.find({"status": "livree", "cash_collected": None},
-                                  {"_id": 0, "id": 1, "number": 1, "total": 1, "customer.full_name": 1, "history": 1, "created_at": 1}).to_list(None)
+                                  {"_id": 0, "id": 1, "number": 1, "total": 1, "credit": 1, "customer.full_name": 1, "history": 1, "created_at": 1}).to_list(None)
+    orders = [o for o in orders if cash_due(o) > 0]  # the others are followed as credits
     orders = [o for o in orders if not cfg["start_date"] or day(delivered_at(o)) >= cfg["start_date"]]
     shipped = set(await db.shipments.distinct("order_id", {"order_id": {"$in": [o["id"] for o in orders]}, "status": "sent"}))
     return sorted(({"order_id": o["id"], "order_number": o["number"], "client": (o.get("customer") or {}).get("full_name", ""),
-                    "date": day(delivered_at(o)), "amount": money(o.get("total"))} for o in orders if o["id"] not in shipped),
+                    "date": day(delivered_at(o)), "amount": cash_due(o)} for o in orders if o["id"] not in shipped),
                   key=lambda x: x["date"])
 
 

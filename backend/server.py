@@ -37,6 +37,7 @@ try:
     from backend import first_delivery as fd
     from backend import categories as shop_categories
     from backend import settlements, finance, expenses, catalogue_stats, reorder, risk, promos
+    from backend import credits, credit_export
     from backend import import_products as product_imports
     from backend import stock, users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_commands, wa_inbox, product_vision
 except ModuleNotFoundError:
@@ -57,6 +58,8 @@ except ModuleNotFoundError:
     import reorder
     import risk
     import promos
+    import credits
+    import credit_export
     import stock
     import users_admin
     import rate_limit
@@ -227,6 +230,21 @@ INDEXES: dict[str, list[IndexModel]] = {
     "promo_codes": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("code", ASCENDING)], name="code", unique=True),
+    ],
+    # Client credit (credits.py): one file per account, one live credit per order
+    "credit_clients": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("user_id", ASCENDING)], name="user_id", unique=True, partialFilterExpression={"user_id": {"$type": "string"}}),
+        IndexModel([("phone_key", ASCENDING)], name="phone_key"),
+    ],
+    "credits": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("number", ASCENDING)], name="number", unique=True),
+        IndexModel([("active_order_id", ASCENDING)], name="active_order_id", unique=True,
+                   partialFilterExpression={"active_order_id": {"$type": "string"}}),
+        IndexModel([("client_id", ASCENDING), ("status", ASCENDING)], name="client_status"),
+        IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created"),
+        IndexModel([("status", ASCENDING)], name="status"),
     ],
     # Request counters (rate_limit.py): one per key and minute, deleted once the window is over
     "rate_limits": [
@@ -463,6 +481,7 @@ reviews_only = require_permission("reviews.manage")
 loyalty_view = require_permission("loyalty.view")
 loyalty_manage = require_permission("loyalty.manage")
 promos_only = require_permission("promos.manage")
+credits_only = require_permission("credits.manage")
 superadmin_only = require_role("superadmin")
 
 # ---------- Models ----------
@@ -1220,6 +1239,8 @@ async def _pending_order(order_id: str, member: dict) -> dict:
         raise HTTPException(status_code=404, detail="Commande introuvable")
     if o["status"] != "en_attente":
         raise HTTPException(status_code=409, detail="Cette commande est déjà prise en charge : contacte-nous pour la modifier")
+    if o.get("credit"):
+        raise HTTPException(status_code=409, detail="Un crédit est accordé sur cette commande : contacte-nous pour la modifier")
     return o
 
 
@@ -1227,7 +1248,7 @@ async def _client_change(current: dict, changes: dict, action: str) -> dict:
     """Applies a client change only if the order is still pending, then alerts the shop."""
     entry = {"status": changes.get("status", "en_attente"), "at": now_iso(), "by": "client", "action": action}
     o = await db.orders.find_one_and_update(
-        {"id": current["id"], "user_id": current["user_id"], "status": "en_attente"},
+        {"id": current["id"], "user_id": current["user_id"], "status": "en_attente", "credit": None},
         {"$set": {**changes, "stock_taken": False, "client_action": action}, "$push": {"history": entry}},
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not o:  # confirmed by the shop in the meantime
@@ -1236,6 +1257,7 @@ async def _client_change(current: dict, changes: dict, action: str) -> dict:
         await _restock(current, +1, "client")
     if action == "annulee":
         await promos.give_back(db, o.get("promo"), o["id"], o.get("user_id"))
+        await credits.close_for_order(db, o["id"], "client", "Commande annulée par le client")
         await sync_loyalty(o, by="client", cause="Commande annulée par le client")
     sent = await run_notifications(notify.notify_client_change, o, action)
     if sent:
@@ -2027,6 +2049,8 @@ async def change_order_status(current: dict, body: StatusIn, admin: dict) -> dic
     """Stock, loyalty, history, audit and client notification of a status change, from the back-office or from a
     WhatsApp command. Refused if the order is no longer as `current`."""
     order_id = current["id"]
+    if body.status == "annulee" and (reason := await credits.hold(db, order_id)):
+        raise HTTPException(status_code=409, detail=reason)
     had, want = _holds_stock(current), body.status in STOCK_HOLDING_STATUSES
     move = -1 if want and not had else (+1 if had and not want else 0)
     by = admin.get("email") or "admin"
@@ -2068,6 +2092,8 @@ async def change_order_status(current: dict, body: StatusIn, admin: dict) -> dic
         raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
     if body.status == "annulee":
         await promos.give_back(db, o.get("promo"), order_id, o.get("user_id"))
+        await credits.close_for_order(db, order_id, by, "Commande annulée")
+        o.pop("credit", None)
     await sync_loyalty(o, by=by, cause=f"Statut : {body.status}")
     await users_admin.log(db, admin, "order.status", order_client(o),
                           {"order_id": order_id, "number": o.get("number"), "from": current["status"], "to": body.status})
@@ -2672,6 +2698,368 @@ async def delete_promo(code_id: str, admin: dict = Depends(promos_only)):
     return {"ok": True}
 
 
+# ---------- Client credit (rules in credits.py) ----------
+class CreditClientIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    phone: str = Field(pattern=r"^[0-9+\s]{8,20}$")
+    email: str = Field(default="", max_length=200, pattern=r"^(|[^@\s]+@[^@\s]+\.[^@\s]+)$")
+    address: str = Field(default="", max_length=300)
+    note: str = Field(default="", max_length=2000)  # internal
+    user_id: Optional[str] = Field(default=None, max_length=100)  # the account, if the client has one
+    limit: Optional[float] = Field(default=None, ge=0, le=1000000)  # None = the default limit
+    blocked: bool = False
+
+
+class CreditSettingsIn(BaseModel):
+    requests_open: bool  # clients may ask for a credit from their account
+    default_limit: Optional[float] = Field(default=None, ge=0, le=1000000)  # None = no limit
+    auto_reminders: bool
+    remind_before: int = Field(ge=0, le=30)
+    remind_every: int = Field(ge=1, le=60)
+
+
+class InstallmentIn(BaseModel):
+    due: str = Field(pattern=DATE_RX)
+    amount: float = Field(gt=0, le=1000000)
+
+
+class CreditPlanIn(BaseModel):
+    mode: Literal["echeancier", "libre"]
+    installments: List[InstallmentIn] = Field(default=[], max_length=credits.MAX_INSTALLMENTS)
+    due_date: Optional[str] = Field(default=None, pattern=DATE_RX)  # free payments: last day to have paid everything
+    note: str = Field(default="", max_length=500)  # internal
+    notify: bool = True
+
+
+class CreditReplanIn(CreditPlanIn):
+    rev: int
+
+
+class CreditAcceptIn(CreditReplanIn):
+    amount: float = Field(gt=0, le=1000000)  # the rest of the order is paid at delivery
+    override: bool = False  # accepted over the client's limit
+
+
+class CreditCreateIn(BaseModel):
+    order_id: str = Field(max_length=64)
+    note: str = Field(default="", max_length=500)
+
+
+class CreditReasonIn(BaseModel):
+    rev: int
+    reason: str = Field(min_length=3, max_length=300)
+    notify: bool = True
+
+
+class CreditWaiveIn(CreditReasonIn):
+    amount: float = Field(gt=0, le=1000000)
+
+
+class CreditPaymentIn(BaseModel):
+    rev: int
+    amount: float = Field(gt=0, le=1000000)
+    date: str = Field(pattern=DATE_RX)
+    method: Literal["especes", "carte", "virement", "cheque", "mobile", "autre"]
+    reference: str = Field(default="", max_length=120)
+    note: str = Field(default="", max_length=300)
+    notify: bool = True
+
+
+class CreditMessageIn(BaseModel):
+    kind: Literal["rappel", "libre"]
+    text: str = Field(default="", max_length=1000)
+
+
+class CreditRequestIn(BaseModel):
+    message: str = Field(default="", max_length=500)
+
+
+CREDITS = "/admin/credits"
+
+
+def credit_plan(body: CreditPlanIn) -> dict:
+    return {"mode": body.mode, "installments": [{"due": valid_day(i.due), "amount": i.amount} for i in body.installments],
+            "due_date": body.due_date and valid_day(body.due_date), "note": body.note.strip()}
+
+
+async def credit_client_fields(body: CreditClientIn) -> dict:
+    if body.user_id and not await db.users.find_one({"user_id": body.user_id}, {"_id": 1}):
+        raise HTTPException(status_code=400, detail="Compte client introuvable")
+    return body.model_dump()
+
+
+async def log_credit(admin: dict, action: str, c: dict, **extra) -> None:
+    await users_admin.log(db, admin, action, {"user_id": c.get("user_id"), "email": ""},
+                          {"credit_id": c["id"], "label": f"{c['number']} · {c['client_name']} · {c['order_number']}", **extra})
+
+
+async def tell_credit_client(c: dict, kind: str, by: str, text: str = "", payment: Optional[dict] = None) -> list:
+    """News of a credit: on the site, by e-mail and WhatsApp, and kept in the credit's messages. Never fails the request."""
+    try:
+        client = await credits.get_client(db, c["client_id"])
+        order = await db.orders.find_one({"id": c["order_id"]}, {"_id": 0, "id": 1, "number": 1, "whatsapp_consent": 1, "email": 1}) or {}
+        m = credits.message(kind, credits.view(c, today_tn()), text, payment)
+        if c.get("user_id"):
+            await notifications.add_credit(db, c, m)
+        contact = {"name": client["name"], "phone": client["phone"], "email": client["email"] or order.get("email", ""), "account": bool(c.get("user_id"))}
+        sent = await run_notifications(notify.notify_credit, contact, m, order)
+        entry = {"at": now_iso(), "by": by, "kind": kind, "text": m["text"], "site": bool(c.get("user_id")), "sent": sent}
+        await db.credits.update_one({"id": c["id"]}, {"$push": {"messages": {"$each": [entry], "$slice": -200}}})
+        return sent
+    except Exception as exc:
+        logger.error("credit message failed for %s: %s", c.get("number"), exc)
+        return [{"channel": "system", "to": "", "ok": False, "error": "Message non envoyé", "at": now_iso()}]
+
+
+async def credit_done(admin: dict, action: str, c: dict, kind: str = "", payment: Optional[dict] = None, **extra) -> dict:
+    """End of every change: journal, message to the client if asked, fresh detail."""
+    await log_credit(admin, action, c, **extra)
+    if kind:
+        await tell_credit_client(c, kind, _by(admin), payment=payment)
+    return await credits.detail(db, await credits.get(db, c["id"]), today_tn())
+
+
+def credit_file(data: bytes, name: str, kind: str = "pdf") -> Response:
+    return Response(data, media_type=purchase_export.MEDIA_TYPES[kind], headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}", "Cache-Control": "private, no-store"})
+
+
+@api_router.get(CREDITS)
+async def list_credits(status: Literal["", "demande", "active", "soldee", "refusee", "annulee", "retard"] = "", q: str = Query("", max_length=80),
+                       _: dict = Depends(credits_only)):
+    return await credits.overview(db, today_tn(), status, q)
+
+
+@api_router.get(f"{CREDITS}/todo")
+async def credits_todo(_: dict = Depends(credits_only)):
+    return {"todo": await credits.todo(db, today_tn())}
+
+
+@api_router.get(f"{CREDITS}/export")
+async def export_credits(status: Literal["", "demande", "active", "soldee", "refusee", "annulee", "retard"] = "", q: str = Query("", max_length=80),
+                         _: dict = Depends(credits_only)):
+    rows = await credits.find(db, today_tn(), status, q)
+    return credit_file(await run_in_threadpool(credit_export.to_xlsx, rows), f"credits-{today_tn()}.xlsx", "xlsx")
+
+
+@api_router.put(f"{CREDITS}/settings")
+async def set_credit_settings(body: CreditSettingsIn, admin: dict = Depends(credits_only)):
+    cfg = await credits.save_settings(db, body.model_dump())
+    await users_admin.log(db, admin, "credit.settings", details={
+        "label": f"Demandes {'ouvertes' if cfg['requests_open'] else 'fermées'}, plafond {'aucun' if cfg['default_limit'] is None else credits.dt(cfg['default_limit'])}"})
+    return cfg
+
+
+@api_router.get(f"{CREDITS}/orders")
+async def credit_orders(q: str = Query("", max_length=80), _: dict = Depends(credits_only)):
+    return await credits.eligible_orders(db, q)
+
+
+@api_router.get(f"{CREDITS}/accounts")
+async def credit_accounts(q: str = Query(min_length=2, max_length=80), _: dict = Depends(credits_only)):
+    """Accounts without a file yet, to create one from them."""
+    taken = await db.credit_clients.distinct("user_id", {"user_id": {"$type": "string"}})
+    rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+    return await db.users.find({"$and": [IN_ENV, {"user_id": {"$nin": taken}}, {"$or": [{"email": rx}, {"name": rx}, {"phone": rx}]}]},
+                               {"_id": 0, "user_id": 1, "email": 1, "name": 1, "phone": 1}).to_list(10)
+
+
+@api_router.get(f"{CREDITS}/clients")
+async def credit_clients(q: str = Query("", max_length=80), _: dict = Depends(credits_only)):
+    return await credits.clients(db, q, today_tn())
+
+
+@api_router.post(f"{CREDITS}/clients", status_code=201)
+async def add_credit_client(body: CreditClientIn, admin: dict = Depends(credits_only)):
+    c = await credits.save_client(db, await credit_client_fields(body), _by(admin))
+    await users_admin.log(db, admin, "credit.client", {"user_id": c["user_id"], "email": c["email"]}, {"label": c["name"], "created": True})
+    return c
+
+
+@api_router.get(f"{CREDITS}/clients/{{client_id}}")
+async def credit_client(client_id: str, _: dict = Depends(credits_only)):
+    c = await credits.get_client(db, client_id)
+    return {**c, **await credits.standing(db, c), "credits": [credits.light(v) for v in await credits.find(db, today_tn(), client_id=client_id)]}
+
+
+@api_router.put(f"{CREDITS}/clients/{{client_id}}")
+async def update_credit_client(client_id: str, body: CreditClientIn, admin: dict = Depends(credits_only)):
+    before = await credits.get_client(db, client_id)
+    c = await credits.save_client(db, await credit_client_fields(body), _by(admin), client_id)
+    await users_admin.log(db, admin, "credit.client", {"user_id": c["user_id"], "email": c["email"]},
+                          {"label": c["name"], "changes": {k: [before.get(k), c[k]] for k in ("limit", "blocked") if before.get(k) != c[k]}})
+    return c
+
+
+@api_router.delete(f"{CREDITS}/clients/{{client_id}}")
+async def delete_credit_client(client_id: str, admin: dict = Depends(credits_only)):
+    c = await credits.delete_client(db, client_id)
+    await users_admin.log(db, admin, "credit.client", {"user_id": c["user_id"], "email": c["email"]}, {"label": c["name"], "deleted": True})
+    return {"ok": True}
+
+
+@api_router.get(f"{CREDITS}/clients/{{client_id}}/statement")
+async def credit_client_statement(client_id: str, _: dict = Depends(credits_only)):
+    c = await credits.get_client(db, client_id)
+    rows = [v for v in await credits.find(db, today_tn(), client_id=client_id) if v["status"] in ("active", "soldee")]
+    return credit_file(await run_in_threadpool(credit_export.statement, c, rows[::-1], today_tn()), f"releve-{today_tn()}.pdf")
+
+
+@api_router.post(CREDITS, status_code=201)
+async def add_credit(body: CreditCreateIn, admin: dict = Depends(credits_only)):
+    """A request entered by the shop, from an existing order. It is then accepted or refused like any other."""
+    c = await credits.request(db, body.order_id, _by(admin), body.note.strip())
+    return await credit_done(admin, "credit.create", c)
+
+
+@api_router.get(f"{CREDITS}/{{credit_id}}")
+async def get_credit(credit_id: str, _: dict = Depends(credits_only)):
+    return await credits.detail(db, await credits.get(db, credit_id), today_tn())
+
+
+@api_router.post(f"{CREDITS}/{{credit_id}}/accept")
+async def accept_credit(credit_id: str, body: CreditAcceptIn, admin: dict = Depends(credits_only)):
+    c = await credits.accept(db, credit_id, body.rev, {**credit_plan(body), "amount": body.amount, "override": body.override}, _by(admin), today_tn())
+    return await credit_done(admin, "credit.accept", c, "acceptation" if body.notify else "", amount=c["amount"], over_limit=c["history"][-1]["over_limit"])
+
+
+@api_router.post(f"{CREDITS}/{{credit_id}}/refuse")
+async def refuse_credit(credit_id: str, body: CreditReasonIn, admin: dict = Depends(credits_only)):
+    c = await credits.refuse(db, credit_id, body.rev, body.reason.strip(), _by(admin))
+    return await credit_done(admin, "credit.refuse", c, "refus" if body.notify else "", reason=c["refusal"])
+
+
+@api_router.post(f"{CREDITS}/{{credit_id}}/plan")
+async def replan_credit(credit_id: str, body: CreditReplanIn, admin: dict = Depends(credits_only)):
+    c = await credits.replan(db, credit_id, body.rev, credit_plan(body), _by(admin), today_tn())
+    return await credit_done(admin, "credit.plan", c, "echeancier" if body.notify else "")
+
+
+@api_router.post(f"{CREDITS}/{{credit_id}}/payments", status_code=201)
+async def add_credit_payment(credit_id: str, body: CreditPaymentIn, admin: dict = Depends(credits_only)):
+    p = {"amount": body.amount, "date": valid_day(body.date), "method": body.method, "reference": body.reference.strip(), "note": body.note.strip()}
+    c = await credits.pay(db, credit_id, body.rev, p, _by(admin), today_tn())
+    p = c["payments"][-1]
+    return await credit_done(admin, "credit.payment", c, "paiement" if body.notify else "", payment=p, amount=p["amount"])
+
+
+@api_router.post(f"{CREDITS}/{{credit_id}}/payments/{{payment_id}}/cancel")
+async def cancel_credit_payment(credit_id: str, payment_id: str, body: CreditReasonIn, admin: dict = Depends(credits_only)):
+    c = await credits.cancel_payment(db, credit_id, body.rev, payment_id, body.reason.strip(), _by(admin), today_tn())
+    return await credit_done(admin, "credit.payment_cancel", c, amount=c["history"][-1]["amount"], reason=body.reason.strip())
+
+
+@api_router.get(f"{CREDITS}/{{credit_id}}/payments/{{payment_id}}/receipt")
+async def credit_receipt(credit_id: str, payment_id: str, _: dict = Depends(credits_only)):
+    c = await credits.get(db, credit_id)
+    p = next((x for x in c["payments"] if x["id"] == payment_id and not x.get("cancelled")), None)
+    if not p:
+        raise HTTPException(status_code=404, detail="Paiement introuvable ou annulé")
+    return credit_file(await run_in_threadpool(credit_export.receipt, c, p), f"recu-{c['number']}-{p['date']}.pdf")
+
+
+@api_router.post(f"{CREDITS}/{{credit_id}}/waive")
+async def waive_credit(credit_id: str, body: CreditWaiveIn, admin: dict = Depends(credits_only)):
+    c = await credits.waive(db, credit_id, body.rev, body.amount, body.reason.strip(), _by(admin))
+    return await credit_done(admin, "credit.waive", c, amount=body.amount, reason=body.reason.strip())
+
+
+@api_router.post(f"{CREDITS}/{{credit_id}}/cancel")
+async def cancel_credit(credit_id: str, body: CreditReasonIn, admin: dict = Depends(credits_only)):
+    c = await credits.cancel(db, credit_id, body.rev, body.reason.strip(), _by(admin))
+    return await credit_done(admin, "credit.cancel", c, reason=body.reason.strip())
+
+
+@api_router.post(f"{CREDITS}/{{credit_id}}/message")
+async def message_credit(credit_id: str, body: CreditMessageIn, admin: dict = Depends(credits_only)):
+    c = await credits.get(db, credit_id)
+    kind, text = body.kind, body.text.strip()
+    if kind == "rappel":
+        if c["status"] != "active":
+            raise HTTPException(status_code=409, detail="Rien à rappeler : ce crédit n'est pas en cours")
+        v = credits.view(c, today_tn())
+        if not (v["late_amount"] or v["next_due"]):
+            raise HTTPException(status_code=409, detail="Ce crédit n'a pas de date de paiement : écris un message libre")
+        kind = "retard" if v["late_amount"] else "rappel"
+    elif not text:
+        raise HTTPException(status_code=400, detail="Écris le message")
+    await tell_credit_client(c, kind, _by(admin), text)
+    return await credits.detail(db, await credits.get(db, credit_id), today_tn())
+
+
+@api_router.get(f"{CREDITS}/{{credit_id}}/pdf")
+async def credit_pdf(credit_id: str, _: dict = Depends(credits_only)):
+    c = await credits.get(db, credit_id)
+    if c["status"] not in ("active", "soldee"):
+        raise HTTPException(status_code=409, detail="Ce crédit n'est pas accordé")
+    d = await credits.detail(db, c, today_tn())
+    return credit_file(await run_in_threadpool(credit_export.agreement, d), f"credit-{c['number']}.pdf")
+
+
+@api_router.post(f"{CREDITS}/{{credit_id}}/files", dependencies=SENSITIVE)
+async def add_credit_file(credit_id: str, file: UploadFile = File(...), kind: Literal["facture", "contrat", "identite", "paiement", "autre"] = Form("autre"),
+                          admin: dict = Depends(credits_only)):
+    data = await file.read(credits.MAX_FILE_BYTES + 1)
+    if len(data) > credits.MAX_FILE_BYTES:
+        raise HTTPException(status_code=400, detail="Fichier trop lourd (max 4 Mo)")
+    ctype = "application/pdf" if data[:5] == b"%PDF-" else sniff_image(data)
+    if not ctype:
+        raise HTTPException(status_code=400, detail="Document en PDF ou en image uniquement (JPEG, PNG, WebP, GIF ou AVIF)")
+    c = await credits.attach(db, credit_id, kind, file.filename or "", ctype, data, _by(admin))
+    return await credits.detail(db, c, today_tn())
+
+
+@api_router.get(f"{CREDITS}/{{credit_id}}/files/{{file_id}}")
+async def read_credit_file(credit_id: str, file_id: str, _: dict = Depends(credits_only)):
+    a, data = await credits.read_document(db, credit_id, file_id)
+    return Response(data, media_type=a["type"], headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(a['name'], safe='')}"})
+
+
+@api_router.delete(f"{CREDITS}/{{credit_id}}/files/{{file_id}}")
+async def delete_credit_file(credit_id: str, file_id: str, admin: dict = Depends(credits_only)):
+    c = await credits.detach(db, credit_id, file_id, _by(admin))
+    await log_credit(admin, "credit.file_delete", c)
+    return await credits.detail(db, c, today_tn())
+
+
+@api_router.get("/credits/me")
+async def my_credits(member: dict = Depends(current_member)):
+    """`open`: whether the client may ask for a credit from their orders."""
+    found = await db.credits.find({"user_id": member["user_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return {"open": (await credits.load_settings(db))["requests_open"], "items": [credits.client_view(c, today_tn()) for c in found]}
+
+
+@api_router.post("/orders/{order_id}/credit", status_code=201)
+async def ask_credit(order_id: str, body: CreditRequestIn, member: dict = Depends(current_member)):
+    await rate_limit.enforce(db, f"credit:{member['user_id']}", 5)
+    c = await credits.request(db, order_id, "client", body.message.strip(), member["user_id"])
+    await run_notifications(notify.notify_credit_request, c)
+    return credits.client_view(c, today_tn())
+
+
+@api_router.post("/credits/{credit_id}/withdraw")
+async def withdraw_credit(credit_id: str, member: dict = Depends(current_member)):
+    return credits.client_view(await credits.withdraw(db, credit_id, member["user_id"]), today_tn())
+
+
+async def send_credit_reminders(budget_s: float = 25) -> dict:
+    """Daily (cron): the clients' reminders, then one e-mail to the shop with the credits concerned."""
+    end, auto, sent = asyncio.get_running_loop().time() + budget_s, (await credits.load_settings(db))["auto_reminders"], 0
+    due = []
+    async for c, kind in credits.claim_reminders(db, today_tn()):
+        due.append((c, kind))
+        if auto:
+            await tell_credit_client(c, kind, "système")
+            sent += 1
+        if asyncio.get_running_loop().time() > end:  # the others are reminded by the next run
+            break
+    if due:
+        await run_notifications(notify.notify_credits_due, [(credits.view(c, today_tn()), kind) for c, kind in due])
+    return {"due": len(due), "sent": sent}
+
+
 # ---------- Order deletion (super admin) ----------
 # A shipment still live at the carrier: deleting its order would leave a parcel without an order
 LIVE_SHIPMENT = ("sending", "sent", "unknown")
@@ -2724,12 +3112,15 @@ async def delete_order(order_id: str, body: OrderDeleteIn, admin: dict = Depends
         codes = ", ".join(s["barcode"] or s["status"] for s in deps["live_shipments"])
         raise HTTPException(status_code=409, detail=f"Expédition encore active chez le transporteur ({codes}) : "
                                                     "annule-la d'abord, ou force la suppression")
+    if reason := await credits.hold(db, order_id):
+        raise HTTPException(status_code=409, detail=reason)
     # Removed first and atomically: a second click or a concurrent call cannot undo the stock or the points twice
     order = await db.orders.find_one_and_delete({"id": order_id}, projection={"_id": 0})
     if not order:
         raise HTTPException(status_code=404, detail="Commande déjà supprimée")
     by, uid, warnings = _by(admin), order.get("user_id"), []
     await promos.give_back(db, order.get("promo"), order_id, uid)
+    await credits.close_for_order(db, order_id, by, "Commande supprimée")
     restocked = body.restock and _holds_stock(order)
     if restocked:
         await _restock(order, +1, by, "Commande supprimée")
@@ -3143,10 +3534,10 @@ async def _to_ship(limit: int = 200) -> list:
     """FD-US-033: confirmed orders with no shipment at the carrier yet, and why each one can or cannot be sent."""
     query = {"status": {"$in": ["confirmee", "en_preparation"]}, "$or": [{"shipment": None}, {"shipment.status": {"$in": ["failed", "unknown", "cancelled"]}}]}
     orders = await db.orders.find(query, {"_id": 0, "id": 1, "number": 1, "customer": 1, "total": 1, "status": 1, "items": 1,
-                                          "created_at": 1, "shipment": 1}).sort("created_at", 1).to_list(limit)
+                                          "created_at": 1, "shipment": 1, "credit": 1}).sort("created_at", 1).to_list(limit)
     ids = {o["customer"].get("locality_id") for o in orders if o.get("customer", {}).get("locality_id")}
     locs = {l["locality_id"]: l async for l in db.carrier_localities.find({"carrier": fd.CARRIER, "locality_id": {"$in": list(ids)}}, {"_id": 0})}
-    return [{"id": o["id"], "number": o["number"], "total": o["total"], "created_at": o["created_at"], "customer": o["customer"],
+    return [{"id": o["id"], "number": o["number"], "total": settlements.cash_due(o), "created_at": o["created_at"], "customer": o["customer"],
              "units": sum(i["qty"] for i in o["items"]), "shipment": o.get("shipment"),
              "locality": fd.locality_view(locs[o["customer"]["locality_id"]]) if o["customer"].get("locality_id") in locs else None,
              "problems": fd.order_problems(o, locs.get(o["customer"].get("locality_id")))} for o in orders]
@@ -3592,7 +3983,13 @@ async def delete_whatsapp_conversation(contact_id: str, admin: dict = Depends(re
 async def cron_whatsapp(authorization: str = Header(default="")):
     """Vercel Cron: last chance for the messages still waiting, and the retention period."""
     check_cron(authorization)
-    return {"sent": await wa_inbox.retry_due(db, limit=50), "purged": await wa_inbox.purge(db)}
+    out = {"sent": await wa_inbox.retry_due(db, limit=50), "purged": await wa_inbox.purge(db)}
+    try:
+        out["credits"] = await send_credit_reminders()
+    except Exception as exc:
+        logger.error("credit reminders failed: %s", exc)
+        out["credits"] = {"error": type(exc).__name__}
+    return out
 
 
 @api_router.get(f"{WA}/media")
@@ -3838,6 +4235,7 @@ async def carrier_error(_, exc: fd.CarrierError):
 
 @app.exception_handler(settlements.SettlementError)
 @app.exception_handler(promos.PromoError)
+@app.exception_handler(credits.CreditError)
 @app.exception_handler(shop_categories.CategoryError)
 async def rule_error(_, exc):
     return JSONResponse(status_code=exc.status, content={"detail": exc.detail})

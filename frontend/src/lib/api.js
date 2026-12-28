@@ -8,6 +8,9 @@ export const API = `${BACKEND_URL}/api`;
 export const imgUrl = (src) => (src && src.startsWith("/api/") ? `${BACKEND_URL}${src}` : src);
 export const tnd = (n) => `${Number(n || 0).toLocaleString("fr-TN", { maximumFractionDigits: 3 })} DT`;
 
+/** What is paid at delivery: the total, less the part paid later (same rule as backend/settlements.py). */
+export const cashDue = (o) => Math.round((Number(o.total || 0) - Number(o.credit?.amount || 0)) * 1000) / 1000;
+
 export const STATUS_LABELS = {
   en_attente: "En attente",
   confirmee: "Confirmée",
@@ -72,6 +75,13 @@ export const EXPENSE_LABELS = { publicite: "Publicité", emballage: "Emballage",
 export const PAYMENT_LABELS = { especes: "Espèces", carte: "Carte bancaire", virement: "Virement", cheque: "Chèque", mobile: "Paiement mobile", autre: "Autre" };
 export const EXPENSE_STATUS_LABELS = { validee: "Validée", en_attente: "En attente", refusee: "Refusée" };
 
+// Client credit (backend/credits.py)
+export const CREDIT_STATUS_LABELS = { demande: "Demande", active: "En cours", soldee: "Soldé", refusee: "Refusé", annulee: "Annulé" };
+export const CREDIT_TONES = { demande: "en_attente", active: "confirmee", soldee: "livree", refusee: "annulee", annulee: "annulee" };
+export const CREDIT_ROW_LABELS = { payee: "Payée", partielle: "Payée en partie", retard: "En retard", a_venir: "À venir" };
+export const CREDIT_ROW_TONES = { payee: "livree", partielle: "confirmee", retard: "annulee", a_venir: "en_attente" };
+export const CREDIT_DOC_LABELS = { facture: "Facture", contrat: "Contrat signé", identite: "Pièce d'identité", paiement: "Preuve de paiement", autre: "Autre" };
+
 // Supplier purchase orders (backend/purchases.py)
 export const PURCHASE_STATUS_LABELS = { brouillon: "Brouillon", commande: "Commandé", recu: "Reçu", cloture: "Clôturé" };
 export const SALE_STATE_LABELS = { vendu: "Vendu", partiel: "Vendu en partie", non_vendu: "Non vendu" };
@@ -93,6 +103,9 @@ export const AUDIT_LABELS = {
   "order.delivery": "Infos de livraison", "order.returns": "Retour d'articles", "stock.receive": "Réception de stock", "stock.adjust": "Perte ou correction de stock", "stock.inventory": "Inventaire",
   "settlement.settings": "Frais du transporteur", "settlement.create": "Versement enregistré", "settlement.delete": "Versement supprimé", "order.collected": "Encaissement en main propre",
   "expense.create": "Dépense ajoutée", "expense.update": "Dépense modifiée", "expense.decision": "Dépense validée ou refusée", "expense.settings": "Circuit de validation des dépenses", "expense.delete": "Dépense supprimée", "category.create": "Catégorie créée", "category.update": "Catégorie modifiée", "category.delete": "Catégorie supprimée", "promo.create": "Code promo créé", "promo.update": "Code promo modifié", "promo.delete": "Code promo supprimé", "auth.mfa_denied": "Accès refusé (2FA manquante)",
+  "credit.create": "Demande de crédit saisie", "credit.accept": "Crédit accordé", "credit.refuse": "Crédit refusé", "credit.plan": "Échéancier modifié", "credit.payment": "Paiement d'un crédit",
+  "credit.payment_cancel": "Paiement d'un crédit annulé", "credit.waive": "Remise sur un crédit", "credit.cancel": "Crédit annulé", "credit.file_delete": "Document d'un crédit retiré",
+  "credit.client": "Fiche client (crédit)", "credit.settings": "Réglages des crédits",
   "whatsapp.command_denied": "Commande WhatsApp refusée (numéro non autorisé)", "whatsapp.delete": "Conversation WhatsApp supprimée",
 };
 // Today in Tunisia (UTC+1 all year), as YYYY-MM-DD: same rule as the backend for promotion periods

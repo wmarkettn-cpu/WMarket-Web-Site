@@ -41,7 +41,7 @@ const Thumbs = ({ items }) => (
   </div>
 );
 
-export default function AdminOrders({ compact = false, me, onChat }) {
+export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
   const api = useAuthedApi();
   const [orders, setOrders] = useState(null);
   const [summary, setSummary] = useState(null);
@@ -218,6 +218,7 @@ export default function AdminOrders({ compact = false, me, onChat }) {
                 <span className={`status ${o.status}`}>{STATUS_LABELS[o.status]}</span>
                 <span className="meta" title={new Date(o.created_at).toLocaleString("fr-TN")}>{timeAgo(o.created_at)}</span>
                 <RiskBadge risk={o.risk} />
+                {o.credit && <span className="tag-note" title={`${tnd(o.credit.amount)} payés plus tard`}>Crédit {o.credit.number}</span>}
                 {o.source === "admin" && <span className="tag-note admin" title={`Saisie par ${o.created_by || "l'admin"} · client sans compte`}>Saisie admin</span>}
                 {o.client_action && <span className="tag-note">{o.client_action === "annulee" ? "Annulée par le client" : "Modifiée par le client"}</span>}
                 {o.customer.note && <span className="tag-note" title={o.customer.note}>Note client</span>}
@@ -251,7 +252,7 @@ export default function AdminOrders({ compact = false, me, onChat }) {
 
       {creating && <NewOrder onClose={() => setCreating(false)} onCreated={(o) => { setCreating(false); setOrders((list) => [o, ...(list || [])]); setOpenId(o.id);
         api("get", "/admin/orders/summary").then((sm) => { known.current = sm.counts.en_attente; setSummary(sm); }).catch(() => {}); }} />}
-      {open && <OrderDetail order={open} me={me} onChat={onChat} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus}
+      {open && <OrderDetail order={open} me={me} onChat={onChat} onCredit={onCredit} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus}
         canDelete={can(me, "orders.delete")} onDeleted={(id) => { setOpenId(null); setOrders((list) => (list || []).filter((x) => x.id !== id)); load(true); }} />}
     </div>
   );

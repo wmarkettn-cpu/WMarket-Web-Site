@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useUser } from "@clerk/react";
 import { toast } from "sonner";
-import { Pencil, X, Minus, Plus, Trash2, Check, Truck, ExternalLink, ChevronDown, ChevronUp, Package, MapPin, Heart, Award } from "lucide-react";
-import { useAuthedApi, tnd, imgUrl, deliveryFor, STATUS_LABELS, GOUVERNORATS, ORDER_FLOW, addressLine, fmtDate, fmtDateTime, pts } from "@/lib/api";
+import { Pencil, X, Minus, Plus, Trash2, Check, Truck, ExternalLink, ChevronDown, ChevronUp, Package, MapPin, Heart, Award, CreditCard } from "lucide-react";
+import { useAuthedApi, tnd, cashDue, imgUrl, deliveryFor, STATUS_LABELS, GOUVERNORATS, ORDER_FLOW, addressLine, fmtDate, fmtDateTime, pts } from "@/lib/api";
 import { useWishlist } from "@/context/WishlistContext";
 import { useMe } from "@/hooks/useMe";
 import AddressBook from "@/components/account/AddressBook";
 import WishlistList from "@/components/account/WishlistList";
+import CreditList, { AskCredit } from "@/components/account/CreditList";
 import LoyaltyPanel from "@/components/account/LoyaltyPanel";
 import LocalityPicker from "@/components/shop/LocalityPicker";
 import OrderReview from "@/components/account/OrderReview";
@@ -146,12 +147,14 @@ function OrderTracking({ order: o }) {
   );
 }
 
-function OrderCard({ order: o, onChange, review, onReviewed, askReview }) {
+function OrderCard({ order: o, onChange, review, onReviewed, askReview, credits, onCredit }) {
   const api = useAuthedApi();
   const [editing, setEditing] = useState(false);
   const [tracking, setTracking] = useState(false);
   const [busy, setBusy] = useState(false);
-  const pending = o.status === "en_attente";
+  const pending = o.status === "en_attente" && !o.credit; // on credit: the shop makes the changes
+  const asked = (credits.items || []).some((c) => c.order_id === o.id && ["demande", "active", "soldee"].includes(c.status));
+  const canAsk = credits.open && !asked && ["en_attente", "confirmee", "en_preparation"].includes(o.status);
 
   const cancel = async () => {
     if (!window.confirm(`Annuler la commande ${o.number} ?`)) return;
@@ -189,7 +192,9 @@ function OrderCard({ order: o, onChange, review, onReviewed, askReview }) {
           <div className="line"><span>Livraison</span><span>{tnd(o.delivery_fee)}</span></div>
           {o.loyalty_discount > 0 && <div className="line"><span>Réduction fidélité · {pts(o.loyalty?.points_used)}</span><span className="y">−{tnd(o.loyalty_discount)}</span></div>}
           {o.promo_discount > 0 && <div className="line"><span>Code promo · {o.promo?.code}</span><span className="y">−{tnd(o.promo_discount)}</span></div>}
-          <div className="line total"><span>Total · à payer à la livraison</span><b>{tnd(o.total)}</b></div>
+          {o.credit && <div className="line"><span>Payé à crédit · <Link className="y" to="/compte?tab=credits">{o.credit.number}</Link></span><span>−{tnd(o.credit.amount)}</span></div>}
+          <div className="line total"><span>Total · à payer à la livraison</span><b>{tnd(cashDue(o))}</b></div>
+          {canAsk && <AskCredit order={o} onAsked={onCredit} />}
           {o.status !== "annulee" && o.loyalty_points > 0 && (
             <div className="meta mt-1" data-testid={`account-order-points-${o.number}`}>
               <Award size={12} className="inline y" /> {pts(o.loyalty_points)} {o.status === "livree" ? "gagnés" : "à gagner à la livraison"}
@@ -216,7 +221,7 @@ function OrderCard({ order: o, onChange, review, onReviewed, askReview }) {
   );
 }
 
-function Orders() {
+function Orders({ credits, onCredit }) {
   const api = useAuthedApi();
   const [orders, setOrders] = useState(null);
   const [reviews, setReviews] = useState({});
@@ -241,7 +246,7 @@ function Orders() {
         </div>
       )}
       {orders.map((o) => (
-        <OrderCard key={o.id} order={o} onChange={replace} review={reviews[o.id]}
+        <OrderCard key={o.id} order={o} credits={credits} onCredit={onCredit} onChange={replace} review={reviews[o.id]}
           onReviewed={(r) => setReviews((prev) => ({ ...prev, [r.order_id]: r }))}
           askReview={askId === o.id ? { rating: askRating } : null} />
       ))}
@@ -251,6 +256,7 @@ function Orders() {
 
 const TABS = [
   ["commandes", "Mes commandes", Package],
+  ["credits", "Mes crédits", CreditCard],
   ["adresses", "Mes adresses", MapPin],
   ["favoris", "Mes favoris", Heart],
   ["fidelite", "Ma fidélité", Award],
@@ -260,6 +266,10 @@ export default function Account() {
   const { user } = useUser();
   const { count } = useWishlist();
   const me = useMe();
+  const api = useAuthedApi();
+  const [credits, setCredits] = useState({ open: false, items: null });
+  useEffect(() => { api("get", "/credits/me").then(setCredits).catch(() => setCredits({ open: false, items: [] })); }, [api]);
+  const putCredit = (c) => setCredits((prev) => ({ ...prev, items: [c, ...(prev.items || []).filter((x) => x.id !== c.id)] }));
   const [params, setParams] = useSearchParams();
   const tab = TABS.some(([k]) => k === params.get("tab")) ? params.get("tab") : "commandes";
   const title = TABS.find(([k]) => k === tab)[1];
@@ -274,14 +284,15 @@ export default function Account() {
         </div>
       )}
       <div className="pills account-tabs mb-6" role="tablist">
-        {TABS.map(([k, label, Icon]) => (
+        {TABS.filter(([k]) => k !== "credits" || credits.open || credits.items?.length || tab === k).map(([k, label, Icon]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={`pill ${tab === k ? "active" : ""}`}
             onClick={() => setParams(k === "commandes" ? {} : { tab: k })} data-testid={`account-tab-${k}`}>
             <Icon size={14} /> {label}{k === "favoris" && count > 0 && <span className="pill-count">{count}</span>}
           </button>
         ))}
       </div>
-      {tab === "commandes" && <Orders />}
+      {tab === "commandes" && <Orders credits={credits} onCredit={putCredit} />}
+      {tab === "credits" && <CreditList items={credits.items} onChange={putCredit} />}
       {tab === "adresses" && <AddressBook />}
       {tab === "favoris" && <WishlistList />}
       {tab === "fidelite" && <LoyaltyPanel />}

@@ -30,8 +30,10 @@ import requests
 
 try:
     from backend import whatsapp
+    from backend.settlements import cash_due
 except ModuleNotFoundError:
     import whatsapp
+    from settlements import cash_due
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +184,9 @@ def _wrap(title: str, intro: str, order: dict, extra: str = "") -> str:
     if order.get("promo_discount"):
         discount += (f'<tr><td></td><td style="padding:8px;color:#666">Code promo {html.escape((order.get("promo") or {}).get("code", ""))}</td>'
                      f'<td style="text-align:right">−{_fmt(order["promo_discount"])}</td></tr>')
+    if order.get("credit"):
+        discount += (f'<tr><td></td><td style="padding:8px;color:#666">Payé à crédit ({html.escape(order["credit"]["number"])})</td>'
+                     f'<td style="text-align:right">−{_fmt(order["credit"]["amount"])}</td></tr>')
     return f"""<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#111">
 <div style="background:#0a0a0a;color:#FFD300;padding:18px 22px;font-weight:bold;font-size:20px">WMARKET</div>
 <div style="padding:22px;border:1px solid #eee;border-top:0">
@@ -191,7 +196,7 @@ def _wrap(title: str, intro: str, order: dict, extra: str = "") -> str:
 <table style="width:100%;border-collapse:collapse;font-size:14px">{_items_html(order)}
 <tr><td></td><td style="padding:8px;color:#666">Livraison</td><td style="text-align:right">{_fmt(order['delivery_fee'])}</td></tr>
 {discount}
-<tr><td></td><td style="padding:8px;font-weight:bold">Total à payer à la livraison</td><td style="text-align:right;font-weight:bold">{_fmt(order['total'])}</td></tr>
+<tr><td></td><td style="padding:8px;font-weight:bold">Total à payer à la livraison</td><td style="text-align:right;font-weight:bold">{_fmt(cash_due(order))}</td></tr>
 </table>
 <p style="color:#444;font-size:14px;margin-top:16px"><b>Livraison :</b> {html.escape(c['full_name'])} · {html.escape(c['phone'])}<br>
 {html.escape(address_line(c))}</p>
@@ -216,7 +221,7 @@ def _shop_jobs(order: dict, what: str, alert_text: str, subject: str, html_body:
     phones = whatsapp.alert_phones() if whatsapp.enabled() else []
     if phones:
         items = ", ".join(f"{i['name']}{' · ' + i['option'] if i.get('option') else ''} x{i['qty']} à {_fmt(i['price'])}" for i in order["items"])
-        total = f"{_fmt(order['total'])} dont livraison {_fmt(order['delivery_fee'])}, paiement à la livraison"
+        total = f"{_fmt(cash_due(order))} dont livraison {_fmt(order['delivery_fee'])}, paiement à la livraison"
         # The whole message must stay under 1024 characters
         params = [order["number"], what, c["full_name"][:80], c["phone"], address_line(c)[:200], items, total]
         jobs += [lambda to=to: send_logged(to, whatsapp.SHOP_TEMPLATE, params, order=order, shop=True, about=whatsapp.phone_e164(c["phone"])) for to in phones]
@@ -230,8 +235,10 @@ def _shop_jobs(order: dict, what: str, alert_text: str, subject: str, html_body:
 def _client_whatsapp(order: dict, key: str) -> dict:
     """`key`: an order status, or « modifiee »."""
     c = order["customer"]
+    # These two say what the order is worth, the others what to pay at the door
+    amount = order["total"] if key in ("livree", "annulee") else cash_due(order)
     return send_logged(c.get("phone", ""), whatsapp.client_template(key),
-                       [c["full_name"], order["number"], _fmt(order["total"])], order=order, order_status=key)
+                       [c["full_name"], order["number"], _fmt(amount)], order=order, order_status=key)
 
 
 def send_logged(phone: str, name: str, params: list, order: dict = None, shop: bool = False, order_status: str = "",
@@ -334,6 +341,48 @@ def notify_review_request(order: dict) -> list[dict]:
               f'<p><a href="{link}" style="background:#FFD300;color:#111;padding:10px 16px;text-decoration:none;'
               f'font-weight:bold;display:inline-block">Donner mon avis</a></p>'),
         text)]
+
+
+# ---------- Client credit (credits.py) ----------
+def _page(title: str, body: str, link: str, label: str) -> str:
+    return (f'<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#111">'
+            f'<div style="background:#0a0a0a;color:#FFD300;padding:18px 22px;font-weight:bold;font-size:20px">WMARKET</div>'
+            f'<div style="padding:22px;border:1px solid #eee;border-top:0"><h2 style="margin:0 0 6px">{html.escape(title)}</h2>{body}'
+            + (f'<p><a href="{html.escape(link)}" style="color:#111">{html.escape(label)}</a></p>' if link else "") + "</div></div>")
+
+
+def notify_credit(contact: dict, news: dict, order: dict) -> list[dict]:
+    """`contact`: name, phone, email, account. `news`: credits.message. Without a template (free text), WhatsApp is left
+    to the shop: Meta only lets a business write first with an approved one."""
+    jobs, hello = [], f"Bonjour {contact['name']},"
+    if email_enabled() and contact["email"]:
+        text = html.escape(news["text"]).replace("\n", "<br>")
+        link = f"{site_url()}/compte?tab=credits" if contact["account"] else ""
+        body = _page(news["title"], f'<p style="color:#444">{html.escape(hello)}<br>{text}</p>', link, "Voir mes crédits")
+        jobs.append(lambda: send_email(contact["email"], news["title"], body, f"{hello}\n\n{news['text']}\n\nWMARKET"))
+    if whatsapp.enabled() and contact["phone"] and news["template"] and whatsapp_accepted(order):
+        jobs.append(lambda: send_logged(contact["phone"], news["template"], news["params"], order=order))
+    return _send_all(jobs)
+
+
+def notify_credit_request(credit: dict) -> list[dict]:
+    """E-mail to the shop: a client asks to pay an order later."""
+    title, link = f"Demande de crédit {credit['number']} · {credit['order_number']}", f"{site_url()}/admin?tab=credits"
+    text = f"{credit['client_name']} · {credit['client_phone']}\nCommande {credit['order_number']} : {_fmt(credit['order_total'])}\n{credit['message']}"
+    body = _page(title, f"<p>{html.escape(text)}</p>".replace("\n", "<br>"), link, "Répondre à la demande")
+    return _send_all([lambda to=to: send_email(to, title, body, f"{text}\n\n{link}") for to in admin_emails()] if email_enabled() else [])
+
+
+def notify_credits_due(due: list) -> list[dict]:
+    """Daily e-mail to the shop. `due`: [(credits.view, « rappel » or « retard »)]."""
+    late, link = sum(1 for _, kind in due if kind == "retard"), f"{site_url()}/admin?tab=credits"
+    day = lambda d: "/".join(reversed(d.split("-")))  # noqa: E731
+    lines = [f"{v['number']} · {v['client_name']} · {v['client_phone']} : " + (
+        f"{_fmt(v['late_amount'])} en retard depuis le {day(v['late_since'])}" if kind == "retard" else f"{_fmt(v['next_due']['amount'])} avant le {day(v['next_due']['due'])}")
+        for v, kind in sorted(due, key=lambda x: -x[0]["late_amount"])]
+    title = f"Crédits clients : {late} en retard, {len(due) - late} échéance(s) proche(s)"
+    body = _page(title, "<ul>" + "".join(f"<li>{html.escape(x)}</li>" for x in lines) + "</ul>", link, "Ouvrir les crédits")
+    return _send_all([lambda to=to: send_email(to, title, body, "\n".join(lines) + f"\n\n{link}") for to in admin_emails()] if email_enabled() else [])
 
 
 def notify_low_stock(products: list) -> list[dict]:

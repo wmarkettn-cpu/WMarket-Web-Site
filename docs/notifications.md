@@ -23,6 +23,19 @@ Si Meta est momentanément indisponible, le message est renvoyé jusqu'à 4 fois
 n'y a pas de programme permanent sur Vercel : les renvois partent quand l'administration est ouverte, quand un message
 arrive, ou une fois par jour (`CRON_SECRET` doit être défini). Un refus définitif n'est jamais renvoyé.
 
+## Crédits clients
+
+| Événement | Boutique | Client |
+| --- | --- | --- |
+| Demande faite depuis le compte client | e-mail | - |
+| Crédit accordé ou refusé, paiement reçu, nouvelles dates | - | site, e-mail, WhatsApp |
+| Échéance proche ou en retard (une fois par jour) | e-mail récapitulatif | site, e-mail, WhatsApp |
+| Message écrit dans la fiche du crédit | - | site, e-mail |
+
+- Les notifications du site n'existent que pour les clients qui ont un compte.
+- WhatsApp a besoin des six nouveaux modèles `wmarket_credit_…` : envoie-les à Meta avec le bouton des modèles, puis attends leur accord.
+- Les délais des rappels se règlent dans **Admin > Crédits > Réglages**. Ils partent avec la tâche quotidienne (`CRON_SECRET` doit être défini).
+
 ## Répondre aux clients sur WhatsApp
 
 Les messages écrits par les clients au numéro d'envoi arrivent dans **Admin > WhatsApp**. Tu réponds depuis cette page, et le

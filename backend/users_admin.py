@@ -35,6 +35,7 @@ PERMISSION_LABELS = {
     "loyalty.manage": "Créer un compte fidélité, corriger des points",
     "products.manage": "Créer, modifier, importer et supprimer des produits",
     "promos.manage": "Codes promo",
+    "credits.manage": "Crédits clients : fiches, accords, paiements, relances, plafonds",
     "finance.view": "Prix d'achat, bons de commande, encaissements, dépenses et bénéfices",
     "expenses.approve": "Dépenses : valider ou refuser, régler le circuit de validation",
     "users.view": "Voir les utilisateurs, leurs commandes et leur historique",
@@ -49,7 +50,7 @@ PERMISSION_LABELS = {
 PERMISSIONS = {
     "superadmin": list(PERMISSION_LABELS),
     "admin": ["admin.access", "orders.manage", "shipping.manage", "stock.manage", "messages.manage", "reviews.manage",
-              "loyalty.view", "loyalty.manage", "products.manage", "promos.manage", "finance.view",
+              "loyalty.view", "loyalty.manage", "products.manage", "promos.manage", "credits.manage", "finance.view",
               "users.view", "users.manage_members"],
     "preparateur": ["admin.access", "orders.manage", "shipping.manage", "stock.manage"],
     "service_client": ["admin.access", "orders.manage", "messages.manage", "reviews.manage", "loyalty.view"],
@@ -65,6 +66,8 @@ AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.s
                  "stock.receive", "stock.adjust", "stock.inventory", "settlement.settings", "settlement.create", "settlement.delete",
                  "order.collected", "expense.create", "expense.update", "expense.decision", "expense.settings", "expense.delete", "promo.create", "promo.update", "promo.delete",
                  "category.create", "category.update", "category.delete",
+                 "credit.create", "credit.accept", "credit.refuse", "credit.plan", "credit.payment", "credit.payment_cancel", "credit.waive", "credit.cancel",
+                 "credit.file_delete", "credit.client", "credit.settings",
                  "whatsapp.command_denied", "whatsapp.delete")
 SEEN_EVERY = timedelta(minutes=10)
 SORTS = ("new", "old", "name", "orders", "spent", "active")

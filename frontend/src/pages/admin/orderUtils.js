@@ -1,4 +1,4 @@
-import { imgUrl, tnd, STATUS_LABELS, addressLine } from "@/lib/api";
+import { imgUrl, tnd, cashDue, STATUS_LABELS, addressLine } from "@/lib/api";
 
 // Normal path an order follows; "annulee" can be reached from any non-final step.
 export const FLOW = ["en_attente", "confirmee", "en_preparation", "expediee", "livree"];
@@ -19,9 +19,9 @@ export function waPhone(phone) {
 
 const WA_TEMPLATES = {
   en_attente: (o) => `Bonjour ${o.customer.full_name}, ici WMARKET 👋\nNous avons bien reçu ta commande ${o.number} (${tnd(o.total)}).\nPeux-tu nous confirmer la commande et l'adresse de livraison : ${addressLine(o.customer)} ?`,
-  confirmee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est confirmée ✅\nNous la préparons pour l'expédition. Total à payer à la livraison : ${tnd(o.total)}.`,
-  en_preparation: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est en cours de préparation 📦\nNous te prévenons dès qu'elle part. Total à payer à la livraison : ${tnd(o.total)}.`,
-  expediee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est en route 🚚\nLe livreur t'appellera avant de passer. Montant à préparer : ${tnd(o.total)}.`,
+  confirmee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est confirmée ✅\nNous la préparons pour l'expédition. Total à payer à la livraison : ${tnd(cashDue(o))}.`,
+  en_preparation: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est en cours de préparation 📦\nNous te prévenons dès qu'elle part. Total à payer à la livraison : ${tnd(cashDue(o))}.`,
+  expediee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est en route 🚚\nLe livreur t'appellera avant de passer. Montant à préparer : ${tnd(cashDue(o))}.`,
   livree: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} a été livrée. Merci pour ta confiance ! 🙏`,
   annulee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} a été annulée. N'hésite pas à nous écrire pour toute question.`,
 };
@@ -89,7 +89,7 @@ export function printSlips(orders) {
       <table><thead><tr><th></th><th>Article</th><th>Réf.</th><th>Qté</th><th>Prix</th></tr></thead><tbody>
       ${o.items.map((i) => `<tr><td><img src="${esc(absImg(i.image))}"></td><td>${esc(i.name)}${i.option ? ` · ${esc(i.option)}` : ""}<br><small>${esc(i.brand || "")}</small></td><td class="m">${esc(itemRef(i))}</td><td>${i.qty}</td><td class="r">${esc(tnd(i.price * i.qty))}</td></tr>`).join("")}
       </tbody></table>
-      <div class="tot"><div>Sous-total : ${esc(tnd(o.subtotal))}</div><div>Livraison : ${esc(tnd(o.delivery_fee))}</div>${o.loyalty_discount ? `<div>Réduction fidélité : −${esc(tnd(o.loyalty_discount))}</div>` : ""}${o.promo_discount ? `<div>Code promo ${esc(o.promo?.code)} : −${esc(tnd(o.promo_discount))}</div>` : ""}<div class="big">À encaisser : ${esc(tnd(o.total))}</div></div>
+      <div class="tot"><div>Sous-total : ${esc(tnd(o.subtotal))}</div><div>Livraison : ${esc(tnd(o.delivery_fee))}</div>${o.loyalty_discount ? `<div>Réduction fidélité : −${esc(tnd(o.loyalty_discount))}</div>` : ""}${o.promo_discount ? `<div>Code promo ${esc(o.promo?.code)} : −${esc(tnd(o.promo_discount))}</div>` : ""}${o.credit ? `<div>Payé à crédit (${esc(o.credit.number)}) : −${esc(tnd(o.credit.amount))}</div>` : ""}<div class="big">À encaisser : ${esc(tnd(cashDue(o)))}</div></div>
       <footer>Paiement à la livraison · Merci pour votre commande !</footer>
     </section>`).join("");
   const w = window.open("", "_blank");
