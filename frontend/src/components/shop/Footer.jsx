@@ -22,6 +22,7 @@ export default function Footer() {
             <ul>
               <li><Link to="/#categories">Catégories</Link></li>
               <li><Link to="/#catalogue">Catalogue</Link></li>
+              <li><Link to="/precommande">Commander depuis un lien</Link></li>
               <li><Link to="/compte">Mes commandes</Link></li>
               <li><a href="/confidentialite">Confidentialité</a></li>
               <li><a href="/conditions">Conditions d'utilisation</a></li>

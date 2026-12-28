@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { Bell, Star, Sparkles, CheckCheck, CreditCard } from "lucide-react";
+import { Bell, Star, Sparkles, CheckCheck, CreditCard, Tag } from "lucide-react";
 import { useAuthedApi, fmtDateTime } from "@/lib/api";
 
 const POLL_MS = 60_000;
@@ -12,7 +12,7 @@ export const refreshNotifications = () => window.dispatchEvent(new Event("wm-not
 const toasted = () => { try { return new Set(JSON.parse(sessionStorage.getItem(TOASTED_KEY) || "[]")); } catch { return new Set(); } };
 
 // Client notifications: « rate your order » once an order is delivered (one per order), and the new products
-// the shop announces from the product form
+// the shop announces from the product form, and the offers answering their quote requests
 export default function NotificationBell() {
   const api = useAuthedApi();
   const navigate = useNavigate();
@@ -76,14 +76,14 @@ export default function NotificationBell() {
           {data.items.length === 0 && <div className="meta notif-empty">Aucune notification pour l'instant.</div>}
           {data.items.map((n) => (
             <button key={n.id} role="menuitem" className={`notif-item ${n.open ? "unread" : ""}`} onClick={() => go(n)} data-testid={`notification-${n.order_number || n.product_id}`}>
-              {n.type === "new_product" ? <Sparkles size={16} className="notif-ico" /> : n.type === "credit" ? <CreditCard size={16} className="notif-ico" /> : <Star size={16} className="notif-ico" />}
+              {n.type === "new_product" ? <Sparkles size={16} className="notif-ico" /> : n.type === "offer" ? <Tag size={16} className="notif-ico" /> : n.type === "credit" ? <CreditCard size={16} className="notif-ico" /> : <Star size={16} className="notif-ico" />}
               <span className="min-w-0">
                 <b>{n.title}</b>
                 <span className="notif-msg">{n.done_at ? "Merci, ton avis a bien été envoyé." : n.message}</span>
                 <span className="meta">{fmtDateTime(n.created_at)}</span>
               </span>
               {n.open && n.type === "review_request" && <span className="notif-cta">Noter</span>}
-              {n.open && n.type === "new_product" && <span className="notif-cta">Voir</span>}
+              {n.open && n.type !== "review_request" && <span className="notif-cta">Voir</span>}
             </button>
           ))}
         </div>

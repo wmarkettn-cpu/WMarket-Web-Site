@@ -10,12 +10,13 @@ const BLANK = { full_name: "", phone: "", city: "Tunis", delegation: "", localit
 
 /**
  * An order entered by the admin for a client who has no account (phone, WhatsApp, shop counter).
+ * `preorder`: the request it answers, which fills the form; the order then goes to that client's account.
  * Prices, stock and delivery fee are those of the site: the server recomputes them.
  */
-export default function NewOrder({ onClose, onCreated }) {
+export default function NewOrder({ preorder, onClose, onCreated }) {
   const api = useAuthedApi();
-  const [customer, setCustomer] = useState(BLANK);
-  const [email, setEmail] = useState("");
+  const [customer, setCustomer] = useState({ ...BLANK, ...preorder?.customer });
+  const [email, setEmail] = useState(preorder?.email || "");
   const [adminNote, setAdminNote] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [notifyClient, setNotifyClient] = useState(true);
@@ -24,6 +25,14 @@ export default function NewOrder({ onClose, onCreated }) {
   const [results, setResults] = useState([]);
   const [lines, setLines] = useState([]); // { product, option, qty }
   const [busy, setBusy] = useState(false);
+
+  // The product of the pre-order, at today's price
+  useEffect(() => {
+    if (preorder?.kind !== "stock") return;
+    const [i] = preorder.items;
+    api("get", `/products/${i.product_id}`).then((p) => setLines([{ product: p, option: i.option, qty: i.qty }]))
+      .catch(() => toast.error("Article précommandé introuvable"));
+  }, [api, preorder]);
 
   // Product search among the products on sale (same list and prices as the shop)
   useEffect(() => {
@@ -62,7 +71,7 @@ export default function NewOrder({ onClose, onCreated }) {
     try {
       const order = await api("post", "/admin/orders", {
         items: lines.map((l) => ({ product_id: l.product.id, qty: l.qty, option: l.option })),
-        customer, email: email.trim(), confirm, notify: notifyClient, admin_note: adminNote, whatsapp_consent: consent,
+        customer, email: email.trim(), confirm, notify: notifyClient, admin_note: adminNote, whatsapp_consent: consent, preorder_id: preorder?.id,
       });
       notifFailures(order.notifications).forEach((m) => toast.error(m));
       toast.success(`Commande ${order.number} créée · ${tnd(order.total)}`);
@@ -75,11 +84,14 @@ export default function NewOrder({ onClose, onCreated }) {
     <div className="modal" onClick={onClose}>
       <form className="modal-box modal-wide" onClick={(e) => e.stopPropagation()} onSubmit={submit} data-testid="admin-new-order">
         <div className="modal-head">
-          <h3 className="display" style={{ fontSize: 20 }}>Nouvelle commande</h3>
+          <h3 className="display" style={{ fontSize: 20 }}>{preorder ? `Commande · précommande ${preorder.number}` : "Nouvelle commande"}</h3>
           <button type="button" className="icon-btn" onClick={onClose} title="Fermer"><X size={16} /></button>
         </div>
         <div style={{ padding: "18px 22px" }} className="grid gap-4">
-          <div className="od-note">Commande saisie pour un client sans compte (téléphone, WhatsApp, boutique). Elle n'est liée à aucun compte : pas de points fidélité ni d'espace client. Paiement à la livraison.</div>
+          <div className="od-note">{preorder ? (
+            <>La commande apparaîtra dans l'espace client de {preorder.customer.full_name}, avec ses points fidélité. Demande l'adresse de livraison.
+              {preorder.offer && <> Offre acceptée : <b>{tnd(preorder.offer.total)}</b>, livraison {tnd(preorder.offer.delivery_fee)} comprise. Vérifie que le total correspond.</>}</>
+          ) : <>Commande saisie pour un client sans compte (téléphone, WhatsApp, boutique). Elle n'est liée à aucun compte : pas de points fidélité ni d'espace client. Paiement à la livraison.</>}</div>
 
           {/* Articles */}
           <div className="od-box">
@@ -110,9 +122,10 @@ export default function NewOrder({ onClose, onCreated }) {
                   <div key={`${l.product.id}-${k}`} className="flex gap-3 items-center py-2 border-b border-[var(--ligne)]" data-testid={`admin-new-order-line-${k}`}>
                     <img src={imgUrl(l.product.images?.[0])} alt="" className="w-10 h-10 object-cover rounded-sm" />
                     <div className="flex-1 min-w-0 text-sm">{l.product.name}<div className="meta">{tnd(l.product.price)} · {l.product.stock} en stock</div></div>
-                    {l.product.options?.length > 0 && (
+                    {(l.product.options?.length > 0 || l.option) && (
                       <select className="input" style={{ width: 90, padding: "6px 8px" }} value={l.option} onChange={(e) => update(k, { option: e.target.value })} aria-label="Option">
-                        {l.product.options.map((o) => <option key={o}>{o}</option>)}
+                        {/* a pre-order may ask for a size the product does not list */}
+                        {[...new Set([...(l.product.options || []), l.option, ...(preorder?.items || []).filter((i) => i.product_id === l.product.id).map((i) => i.option)])].filter(Boolean).map((o) => <option key={o}>{o}</option>)}
                       </select>
                     )}
                     <div className="flex items-center gap-1">

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useUser } from "@clerk/react";
 import { toast } from "sonner";
-import { Pencil, X, Minus, Plus, Trash2, Check, Truck, ExternalLink, ChevronDown, ChevronUp, Package, MapPin, Heart, Award, CreditCard } from "lucide-react";
+import { Pencil, X, Minus, Plus, Trash2, Check, Truck, ExternalLink, ChevronDown, ChevronUp, Package, MapPin, Heart, Award, CreditCard, Clock } from "lucide-react";
 import { useAuthedApi, tnd, cashDue, imgUrl, deliveryFor, STATUS_LABELS, GOUVERNORATS, ORDER_FLOW, addressLine, fmtDate, fmtDateTime, pts } from "@/lib/api";
 import { useWishlist } from "@/context/WishlistContext";
 import { useMe } from "@/hooks/useMe";
@@ -11,6 +11,7 @@ import WishlistList from "@/components/account/WishlistList";
 import CreditList, { AskCredit } from "@/components/account/CreditList";
 import LoyaltyPanel from "@/components/account/LoyaltyPanel";
 import LocalityPicker from "@/components/shop/LocalityPicker";
+import PreorderList from "@/components/account/PreorderList";
 import OrderReview from "@/components/account/OrderReview";
 
 const errMsg = (err, fallback) => {
@@ -98,7 +99,7 @@ function OrderEditor({ order, onSaved, onClose }) {
   );
 }
 
-const ACTION_LABELS = { modifiee: "Commande modifiée par toi", annulee: "Commande annulée par toi" };
+const ACTION_LABELS = { modifiee: "Commande modifiée par toi", annulee: "Commande annulée par toi", creee_admin: "Commande créée par WMARKET" };
 
 // Order tracking: progress, status history and delivery details once the shop has entered them
 function OrderTracking({ order: o }) {
@@ -256,6 +257,7 @@ function Orders({ credits, onCredit }) {
 
 const TABS = [
   ["commandes", "Mes commandes", Package],
+  ["precommandes", "Mes précommandes", Clock],
   ["credits", "Mes crédits", CreditCard],
   ["adresses", "Mes adresses", MapPin],
   ["favoris", "Mes favoris", Heart],
@@ -292,6 +294,7 @@ export default function Account() {
         ))}
       </div>
       {tab === "commandes" && <Orders credits={credits} onCredit={putCredit} />}
+      {tab === "precommandes" && <PreorderList />}
       {tab === "credits" && <CreditList items={credits.items} onChange={putCredit} />}
       {tab === "adresses" && <AddressBook />}
       {tab === "favoris" && <WishlistList />}

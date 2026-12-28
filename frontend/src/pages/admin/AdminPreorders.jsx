@@ -1,0 +1,203 @@
+import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+import { Search, RefreshCw, X, Phone, MessageCircle, Send, ShoppingBag, Ban, RotateCcw, Check } from "lucide-react";
+import { useAuthedApi, apiError, tnd, fmtDate, fmtDateTime, todayTn, PREORDER_STATUS_LABELS, PREORDER_KIND_LABELS } from "@/lib/api";
+import { PreorderStatus, PreorderItems, OfferTotals } from "@/components/preorder/PreorderParts";
+import NewOrder from "@/pages/admin/NewOrder";
+import { timeAgo, waPhone } from "@/pages/admin/orderUtils";
+
+const REFRESH_MS = 60000;
+const OPEN = ["en_attente", "en_cours"];
+
+const StockNow = ({ p }) => {
+  if (p.kind !== "stock" || !OPEN.includes(p.status)) return null;
+  if (p.stock_now == null) return <span className="tag-note">Produit retiré de la vente</span>;
+  return p.stock_now > 0 ? <span className="tag-note admin" data-testid={`preorder-back-${p.number}`}>De nouveau en stock : {p.stock_now}</span> : <span className="tag-note">Épuisé</span>;
+};
+
+function OfferForm({ preorder: p, onSent }) {
+  const api = useAuthedApi();
+  const o = p.offer;
+  const [prices, setPrices] = useState(p.items.map((_, k) => o?.prices[k] ?? ""));
+  const [missing, setMissing] = useState(p.items.map((_, k) => !!o && o.prices[k] == null));
+  const [fee, setFee] = useState(o?.delivery_fee ?? 8);
+  const [eta, setEta] = useState(o?.eta || "");
+  const [message, setMessage] = useState(o?.message || "");
+  const [busy, setBusy] = useState(false);
+  const at = (list, k, v) => list.map((x, j) => (j === k ? v : x));
+  const total = p.items.reduce((s, i, k) => s + (missing[k] ? 0 : Number(prices[k] || 0) * i.qty), Number(fee || 0));
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const doc = await api("post", `/admin/preorders/${p.id}/offer`, { prices: prices.map((v, k) => (missing[k] ? null : Number(v))), delivery_fee: Number(fee || 0), eta, message });
+      toast.success("Offre envoyée au client");
+      if (doc.email === false) toast.error("L'e-mail n'est pas parti : le client verra l'offre dans son espace client");
+      onSent(doc);
+    } catch (err) { toast.error(apiError(err, "Envoi de l'offre impossible")); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <form className="od-box" onSubmit={submit} data-testid="preorder-offer-form">
+      {p.items.map((i, k) => (
+        <div key={k} className="flex gap-3 items-center flex-wrap mb-3">
+          <span className="flex-1 min-w-[160px] text-sm">{i.name}{i.option && ` · ${i.option}`} × {i.qty}</span>
+          <input className="input" style={{ width: 130 }} type="number" step="0.001" min="0.001" required={!missing[k]} disabled={missing[k]} placeholder="Prix unitaire" aria-label={`Prix unitaire de ${i.name}`}
+            value={missing[k] ? "" : prices[k]} onChange={(e) => setPrices(at(prices, k, e.target.value))} data-testid={`preorder-offer-price-${k}`} />
+          <label className="check"><input type="checkbox" checked={missing[k]} onChange={(e) => setMissing(at(missing, k, e.target.checked))} data-testid={`preorder-offer-missing-${k}`} /> Indisponible</label>
+        </div>
+      ))}
+      <div className="grid sm:grid-cols-2 gap-x-4">
+        <div className="field"><label htmlFor="offer-fee">Livraison (DT)</label><input id="offer-fee" className="input" type="number" step="0.001" min="0" value={fee} onChange={(e) => setFee(e.target.value)} data-testid="preorder-offer-fee" /></div>
+        <div className="field"><label htmlFor="offer-eta">Réception estimée</label><input id="offer-eta" className="input" type="date" required min={todayTn()} value={eta} onChange={(e) => setEta(e.target.value)} data-testid="preorder-offer-eta" /></div>
+      </div>
+      <div className="field"><label htmlFor="offer-message">Message au client (facultatif)</label><textarea id="offer-message" className="input" maxLength={1000} value={message} onChange={(e) => setMessage(e.target.value)} /></div>
+      <button className="btn btn-primary btn-sm" disabled={busy || missing.every(Boolean)} data-testid="preorder-offer-send"><Send size={13} /> {busy ? "Envoi…" : `${p.status === "offre" ? "Remplacer l'offre" : "Envoyer l'offre"} · ${tnd(total)}`}</button>
+    </form>
+  );
+}
+
+function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
+  const api = useAuthedApi();
+  const [note, setNote] = useState(p.admin_note || "");
+  const [busy, setBusy] = useState(false);
+  const c = p.customer;
+  const web = p.kind === "web";
+  const ready = web ? p.status === "acceptee" : OPEN.includes(p.status);
+  const short = !web && (p.stock_now ?? 0) < p.items[0].qty;
+
+  const patch = async (path, body, message) => {
+    setBusy(true);
+    try { onUpdated(await api("patch", `/admin/preorders/${p.id}/${path}`, body)); toast.success(message); }
+    catch (err) { toast.error(apiError(err, "Action impossible")); }
+    finally { setBusy(false); }
+  };
+  const status = (s) => {
+    if (s === "annulee" && !window.confirm(`Annuler la précommande ${p.number} ?`)) return;
+    patch("status", { status: s }, `${p.number} : ${PREORDER_STATUS_LABELS[s]}`);
+  };
+
+  return (
+    <div className="modal" onClick={onClose}>
+      <div className="modal-box modal-wide" role="dialog" aria-modal="true" aria-label={`Précommande ${p.number}`} onClick={(e) => e.stopPropagation()} data-testid="admin-preorder-detail">
+        <div className="modal-head">
+          <div><h3>Précommande {p.number}</h3><div className="meta mt-1">{PREORDER_KIND_LABELS[p.kind]} · {fmtDateTime(p.created_at)}</div></div>
+          <button className="icon-btn" onClick={onClose} title="Fermer" aria-label="Fermer" data-testid="admin-preorder-close"><X size={16} /></button>
+        </div>
+        <div style={{ padding: "18px 22px" }}>
+          <div className="flex gap-2 items-center flex-wrap">
+            <PreorderStatus status={p.status} testid="admin-preorder-status" />
+            <StockNow p={p} />
+            {["en_attente", "annulee", "refusee"].includes(p.status) && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => status("en_cours")} data-testid="admin-preorder-take">{p.status === "en_attente" ? <><Check size={13} /> Prendre en charge</> : <><RotateCcw size={13} /> Rouvrir</>}</button>}
+            {ready && <button className="btn btn-primary btn-sm" disabled={busy || short} title={short ? "Stock insuffisant pour créer la commande" : undefined} onClick={() => onOrder(p)} data-testid="admin-preorder-order"><ShoppingBag size={13} /> Créer la commande</button>}
+            {ready && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => status("terminee")} title="Traitée sans créer de commande" data-testid="admin-preorder-done">Marquer terminée</button>}
+            {!["annulee", "convertie", "terminee"].includes(p.status) && <button className="btn btn-ghost btn-sm danger" disabled={busy} onClick={() => status("annulee")} data-testid="admin-preorder-cancel"><Ban size={13} /> Annuler</button>}
+          </div>
+          {p.order && <div className="od-note mt-3">Commande créée : <b className="mono">{p.order.number}</b> (onglet Commandes)</div>}
+          {web && ready && <div className="od-note mt-3">Pour la livrer comme une commande, ajoute d'abord les articles reçus au catalogue, au prix de l'offre.</div>}
+
+          <h4 className="od-title">Client</h4>
+          <div className="od-box">
+            <b>{c.full_name}</b> · <span className="mono">{c.phone}</span> · {c.city}
+            <div className="meta mt-1">{p.email}</div>
+            {p.note && <div className="od-note mt-2 whitespace-pre-line">{p.note}</div>}
+            <div className="flex gap-2 mt-3">
+              <a className="btn btn-ghost btn-sm" href={`tel:${c.phone}`}><Phone size={13} /> Appeler</a>
+              <a className="btn btn-ghost btn-sm" href={`https://wa.me/${waPhone(c.phone)}?text=${encodeURIComponent(`Bonjour ${c.full_name}, ici WMARKET, au sujet de ta précommande ${p.number}.`)}`} target="_blank" rel="noreferrer"><MessageCircle size={13} /> WhatsApp</a>
+            </div>
+          </div>
+
+          <h4 className="od-title">{web ? "Articles demandés" : "Article précommandé"}</h4>
+          <div className="od-box">
+            <PreorderItems preorder={p} offer={p.offer} />
+            {p.offer ? <OfferTotals offer={p.offer} /> : !web && <div className="meta mt-2">Réf. {p.items[0].ref} · prix au moment de la demande</div>}
+          </div>
+
+          {web && ["en_attente", "en_cours", "offre", "refusee"].includes(p.status) && (
+            <><h4 className="od-title">{p.offer ? "Modifier l'offre" : "Répondre par une offre"}</h4><OfferForm key={p.offer?.id || "new"} preorder={p} onSent={onUpdated} /></>
+          )}
+
+          <h4 className="od-title">Note interne <span className="meta">(invisible pour le client)</span></h4>
+          <textarea className="input" rows={3} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} data-testid="admin-preorder-note" />
+          <button className="btn btn-ghost btn-sm mt-2" disabled={busy || note === (p.admin_note || "")} onClick={() => patch("note", { note }, "Note enregistrée")}>Enregistrer la note</button>
+
+          <h4 className="od-title">Historique</h4>
+          <ol className="timeline">
+            {[...p.history].reverse().map((h, k) => <li key={k}><PreorderStatus status={h.status} /> <span className="meta">{fmtDateTime(h.at)} · {h.by === "client" ? "client" : h.by}</span></li>)}
+          </ol>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Pre-orders, apart from the orders: out-of-stock products, and quotes on articles of other sites. */
+export default function AdminPreorders({ onTodo }) {
+  const api = useAuthedApi();
+  const [data, setData] = useState(null);
+  const [status, setStatus] = useState("");
+  const [kind, setKind] = useState("");
+  const [q, setQ] = useState("");
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(null);
+  const [ordering, setOrdering] = useState(null);
+
+  useEffect(() => { const t = setTimeout(() => setQuery(q), 300); return () => clearTimeout(t); }, [q]);
+  const refreshTodo = useCallback(() => { api("get", "/admin/preorders/todo").then((r) => onTodo(r.todo)).catch(() => {}); }, [api, onTodo]);
+  const load = useCallback((silent = false) => {
+    refreshTodo();
+    return api("get", "/admin/preorders", null, { params: { status, kind, q: query } })
+      .then(setData).catch((e) => { if (!silent) toast.error(apiError(e, "Chargement des précommandes impossible")); });
+  }, [api, status, kind, query, refreshTodo]);
+  useEffect(() => {
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(true); }, REFRESH_MS);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const updated = (doc) => { setOpen(doc); load(true); };
+  const total = data ? Object.values(data.counts).reduce((a, b) => a + b, 0) : 0;
+
+  return (
+    <div data-testid="admin-preorders">
+      <div className="orders-toolbar">
+        <div className="search orders-search"><Search size={15} /><input placeholder="N°, client, téléphone, article, réf, lien…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="admin-preorders-search" /></div>
+        <select className="input orders-select" value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Type de précommande" data-testid="admin-preorders-kind">
+          <option value="">Tous les types</option>
+          {Object.entries(PREORDER_KIND_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+        </select>
+        <button className="icon-btn" onClick={() => load()} title="Actualiser" aria-label="Actualiser"><RefreshCw size={15} /></button>
+      </div>
+      <div className="pills mb-4">
+        {["", ...Object.keys(PREORDER_STATUS_LABELS)].map((s) => (
+          <button key={s} className={`pill ${status === s ? "active" : ""}`} onClick={() => setStatus(s)} data-testid={`admin-preorders-filter-${s || "all"}`}>
+            {s ? PREORDER_STATUS_LABELS[s] : "Toutes"}{data && <span className="pill-count">{s ? data.counts[s] : total}</span>}
+          </button>
+        ))}
+      </div>
+      {!data && <div className="empty">Chargement…</div>}
+      {data?.items.length === 0 && <div className="empty">Aucune précommande.</div>}
+      <div className="grid gap-2">
+        {data?.items.map((p) => (
+          <button key={p.id} className="panel text-left" style={{ padding: "14px 16px" }} onClick={() => setOpen(p)} data-testid={`admin-preorder-${p.number}`}>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="mono y" style={{ fontWeight: 700 }}>{p.number}</span>
+              <PreorderStatus status={p.status} />
+              <span className="tag-note admin">{PREORDER_KIND_LABELS[p.kind]}</span>
+              <StockNow p={p} />
+              <span className="meta">{timeAgo(p.created_at)}</span>
+              {p.offer && !OPEN.includes(p.status) && <span className="meta">{tnd(p.offer.total)} · réception le {fmtDate(p.offer.eta)}</span>}
+              {p.order && <span className="meta">Commande {p.order.number}</span>}
+            </div>
+            <div className="text-sm mt-1"><b>{p.customer.full_name}</b> · <span className="mono">{p.customer.phone}</span> · <span className="meta">{p.customer.city}</span></div>
+            <div className="text-sm mt-1">{p.items.map((i) => `${i.name}${i.option ? ` · ${i.option}` : ""} × ${i.qty}`).join(", ")}</div>
+          </button>
+        ))}
+      </div>
+      {open && !ordering && <Detail key={open.id} preorder={open} onClose={() => setOpen(null)} onUpdated={updated} onOrder={setOrdering} />}
+      {ordering && <NewOrder preorder={ordering} onClose={() => setOrdering(null)} onCreated={() => { setOrdering(null); setOpen(null); load(true); }} />}
+    </div>
+  );
+}

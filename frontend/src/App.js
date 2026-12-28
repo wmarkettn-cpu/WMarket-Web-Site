@@ -15,6 +15,7 @@ import ProductPage from "@/pages/ProductPage";
 import Checkout from "@/pages/Checkout";
 import Account from "@/pages/Account";
 import Admin from "@/pages/Admin";
+import WebPreorder from "@/pages/WebPreorder";
 import { initAnalytics, trackPageView } from "@/lib/analytics";
 
 initAnalytics();
@@ -67,6 +68,7 @@ function App() {
               <Route path="/" element={<Home />} />
               <Route path="/produit/:id" element={<ProductPage />} />
               <Route path="/commande" element={<Protected><Checkout /></Protected>} />
+              <Route path="/precommande" element={<Protected><WebPreorder /></Protected>} />
               <Route path="/compte" element={<Protected><Account /></Protected>} />
               <Route path="/admin" element={<Admin />} />
               <Route path="/sign-in/*" element={<AuthPage><SignIn routing="path" path="/sign-in" signUpUrl="/sign-up" withSignUp /></AuthPage>} />

@@ -385,6 +385,46 @@ def notify_credits_due(due: list) -> list[dict]:
     return _send_all([lambda to=to: send_email(to, title, body, "\n".join(lines) + f"\n\n{link}") for to in admin_emails()] if email_enabled() else [])
 
 
+def _preorder_lines(p: dict) -> list[str]:
+    return [f"{i['name']}{' · ' + i['option'] if i.get('option') else ''} x{i['qty']}" for i in p["items"]]
+
+
+def notify_preorder(p: dict, what: str) -> list[dict]:
+    """E-mail to the shop: a pre-order arrived, or the client answered the offer."""
+    if not email_enabled():
+        return []
+    c, lines, link = p["customer"], _preorder_lines(p), f"{site_url()}/admin?tab=preorders"
+    who = f"{c['full_name']} · {c['phone']} · {c['city']}"
+    note = f"\nNote : {p['note']}" if p.get("note") else ""
+    body = (f'<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#111"><h2>{html.escape(what)} {p["number"]}</h2>'
+            f'<p>{html.escape(who)}</p><ul>{"".join(f"<li>{html.escape(x)}</li>" for x in lines)}</ul><p>{html.escape(note.strip())}</p>'
+            f'<p><a href="{html.escape(link)}" style="color:#111">Ouvrir les précommandes</a></p></div>')
+    text = f"{what} {p['number']}\n{who}\n" + "\n".join(f"- {x}" for x in lines) + f"{note}\n\n{link}"
+    return _send_all([lambda to=to: send_email(to, f"{what} {p['number']}", body, text) for to in admin_emails()])
+
+
+def notify_offer(p: dict) -> list[dict]:
+    """E-mail to the client: the shop's offer on their quote request."""
+    if not email_enabled() or not p.get("email"):
+        return []
+    o, name, link = p["offer"], p["customer"]["full_name"], f"{site_url()}/compte?tab=precommandes"
+    prices = ["indisponible" if price is None else _fmt(price * i["qty"]) for price, i in zip(o["prices"], p["items"])]
+    eta = "/".join(reversed(o["eta"].split("-")))
+    lines = list(zip(_preorder_lines(p), prices)) + [("Livraison", _fmt(o["delivery_fee"]) if o["delivery_fee"] else "Gratuite"), ("Total", _fmt(o["total"]))]
+    rows = "".join(f'<tr><td style="padding:6px 0">{html.escape(a)}</td><td style="text-align:right;white-space:nowrap">{b}</td></tr>' for a, b in lines)
+    body = (f'<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#111">'
+            f'<div style="background:#0a0a0a;color:#FFD300;padding:18px 22px;font-weight:bold;font-size:20px">WMARKET</div>'
+            f'<div style="padding:22px;border:1px solid #eee;border-top:0"><h2 style="margin:0 0 6px">Notre offre pour ta demande {p["number"]}</h2>'
+            f'<p>Bonjour {html.escape(name)},<br>Voici notre offre. Rien n\'est commandé tant que tu ne l\'as pas acceptée.</p>'
+            f'<table style="width:100%;border-collapse:collapse;font-size:14px">{rows}</table><p><b>Réception estimée :</b> {eta}</p>'
+            + (f'<p style="white-space:pre-line">{html.escape(o["message"])}</p>' if o["message"] else "")
+            + f'<p><a href="{link}" style="background:#FFD300;color:#111;padding:10px 16px;text-decoration:none;font-weight:bold;'
+            f'display:inline-block">Accepter ou refuser</a></p></div></div>')
+    text = (f"Bonjour {name},\n\nVoici notre offre pour ta demande {p['number']} :\n" + "\n".join(f"- {a} : {b}" for a, b in lines)
+            + f"\nRéception estimée : {eta}\n" + (f"\n{o['message']}\n" if o["message"] else "") + f"\nAccepter ou refuser : {link}\n\nWMARKET")
+    return [send_email(p["email"], f"Offre pour ta demande {p['number']} · {_fmt(o['total'])}", body, text)]
+
+
 def notify_low_stock(products: list) -> list[dict]:
     """Daily e-mail to the shop: the products that just went under their alert threshold."""
     n = len(products)

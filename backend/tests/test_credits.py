@@ -289,3 +289,18 @@ def test_order_messages_ask_for_what_is_paid_at_the_door():
     o = {**notify.sample_order(), "credit": {"id": "c", "number": "CR-00001", "amount": 100}}
     page = notify._wrap("T", "", o)
     assert "CR-00001" in page and "27 DT" in page.split("payer à la livraison")[1]
+
+
+def test_order_made_from_a_preorder_can_be_sold_on_credit(api):
+    p = api.product(stock=0)
+    pre = ok(api.as_(CLIENT).post("/api/preorders", json={"product_id": p["id"], "option": "M", "customer": {"full_name": "Hela", "phone": "22333444", "city": "Tunis"}}), 201)
+    api.set("products", {"id": p["id"]}, {"stock": 3})
+    o = ok(api.as_(ADMIN).post("/api/admin/orders", json={"items": [{"product_id": p["id"], "qty": 1}], "preorder_id": pre["id"], "notify": False,
+                                                          "customer": {"full_name": "Hela", "phone": "22333444", "city": "Tunis", "address": "5 rue X"}}), 201)
+    c = accept(api, new(api, o), amount=o["total"])
+    assert c["client"]["user_id"] == CLIENT["user_id"] and c["order"]["cash_due"] == 0
+    assert [x["number"] for x in ok(api.as_(CLIENT).get("/api/credits/me"))["items"]] == [c["number"]]
+    # Both features tell the client in the same bell, and each has its own counter for the shop
+    assert [n["type"] for n in ok(api.get("/api/v1/notifications"))["items"]] == ["credit"]
+    api.as_(ADMIN)
+    assert ok(api.get("/api/admin/credits/todo"))["todo"] == ok(api.get("/api/admin/preorders/todo"))["todo"] == 0

@@ -5,7 +5,7 @@ Types:
   shown and counted until then: reading it does not dismiss it, only the review does.
 - `new_product`, sent by the shop from the product form to every client to announce a product. It is
   counted until read, and removed once the product is no longer on sale.
-
+- `offer`, the shop's answer to a quote request (preorders.py). One per request: a new offer makes it unread again.
 - `credit`, the news of a client credit (credits.py). One per credit: the latest news replaces the one before.
 
 A notification is keyed by (user_id, type, order_id), unique: a review request is created once per order,
@@ -20,6 +20,7 @@ from pymongo.errors import BulkWriteError, DuplicateKeyError
 REVIEW_REQUEST = "review_request"
 NEW_PRODUCT = "new_product"
 CREDIT = "credit"
+OFFER = "offer"
 ANNOUNCE_BATCH = 500
 HIDDEN = {"_id": 0, "user_id": 0}
 MAX_LISTED = 30
@@ -90,6 +91,24 @@ async def add_credit(db, credit: dict, news: dict) -> None:
         "$set": {"title": news["title"], "message": news["text"][:300], "order_number": credit["number"], "link": "/compte?tab=credits",
                  "created_at": now_iso(), "read_at": None, "done_at": None},
         "$setOnInsert": {"id": str(uuid.uuid4())}}, upsert=True)
+
+
+def offer_key(preorder: dict) -> dict:
+    return {"user_id": preorder["user_id"], "type": OFFER, "order_id": f"devis:{preorder['id']}"}
+
+
+async def add_offer(db, preorder: dict) -> None:
+    key, eta = offer_key(preorder), "/".join(reversed(preorder["offer"]["eta"].split("-")))
+    await db.notifications.update_one(key, {
+        "$set": {"title": f"Offre reçue pour ta demande {preorder['number']}", "order_number": preorder["number"],
+                 "message": f"Total {preorder['offer']['total']:g} DT, réception estimée le {eta}. Accepte-la ou refuse-la.",
+                 "link": "/compte?tab=precommandes", "created_at": now_iso(), "read_at": None, "done_at": None},
+        "$setOnInsert": {"id": str(uuid.uuid4())}}, upsert=True)
+
+
+async def close_offer(db, preorder: dict) -> None:
+    """Answered, cancelled or taken back by the shop: nothing left to answer."""
+    await db.notifications.delete_one(offer_key(preorder))
 
 
 def product_key(product_id: str) -> str:

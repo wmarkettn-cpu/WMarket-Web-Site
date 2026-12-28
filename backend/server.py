@@ -36,7 +36,7 @@ try:
     from backend import product_import, notify, loyalty, reviews, notifications
     from backend import first_delivery as fd
     from backend import categories as shop_categories
-    from backend import settlements, finance, expenses, catalogue_stats, reorder, risk, promos
+    from backend import settlements, finance, expenses, catalogue_stats, reorder, risk, promos, preorders
     from backend import credits, credit_export
     from backend import import_products as product_imports
     from backend import stock, users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_commands, wa_inbox, product_vision
@@ -60,6 +60,7 @@ except ModuleNotFoundError:
     import promos
     import credits
     import credit_export
+    import preorders
     import stock
     import users_admin
     import rate_limit
@@ -225,6 +226,16 @@ INDEXES: dict[str, list[IndexModel]] = {
     "import_reports": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("at", DESCENDING)], name="at_desc"),
+    ],
+    # Requests for out-of-stock products and quotes on articles of other sites (preorders.py)
+    "preorders": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("number", ASCENDING)], name="number", unique=True),
+        IndexModel([("open_key", ASCENDING)], name="open_key", unique=True,
+                   partialFilterExpression={"open_key": {"$type": "string"}}),
+        IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created"),
+        IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
+        IndexModel([("created_at", DESCENDING)], name="created_desc"),
     ],
     "categories": [IndexModel([("slug", ASCENDING)], name="slug", unique=True)],
     "promo_codes": [
@@ -604,6 +615,7 @@ class AdminOrderIn(BaseModel):
     notify: bool = True  # tell the client (e-mail and WhatsApp, whichever is available)
     admin_note: str = Field(default="", max_length=2000)
     whatsapp_consent: Optional[bool] = None  # the client told the shop whether they accept WhatsApp messages
+    preorder_id: Optional[str] = Field(default=None, max_length=64)  # the pre-order it answers: the order goes to that client's account
 
 
 class StatusIn(BaseModel):
@@ -1071,9 +1083,23 @@ async def download(path: str):
 async def me(member: dict = Depends(load_member)):
     """Also answers for a suspended account, so the site can tell the client why nothing works."""
     return {"user_id": member["user_id"], "role": member["role"], "email": member.get("email", ""),
-            "name": member.get("name", ""), "permissions": users_admin.permissions_for(member["role"]),
+            "name": member.get("name", ""), "phone": member.get("phone", ""), "permissions": users_admin.permissions_for(member["role"]),
             "blocked": bool(member.get("blocked")), "blocked_reason": member.get("blocked_reason", ""),
             **(await mfa_status(member))}
+
+
+class PhoneIn(BaseModel):
+    phone: str = Field(max_length=20)  # empty = removed
+
+
+@api_router.put("/me/phone")
+async def set_my_phone(body: PhoneIn, member: dict = Depends(current_member)):
+    """The phone number of the client's profile (typed by them, not verified): it fills their orders and pre-orders."""
+    phone = body.phone.strip()
+    if phone and not (re.fullmatch(r"\+?[0-9\s]+", phone) and len(re.sub(r"\D", "", phone)) >= 8):
+        raise HTTPException(status_code=400, detail="Numéro de téléphone invalide")
+    await db.users.update_one({"user_id": member["user_id"]}, {"$set": {"phone": phone}})
+    return {"phone": phone}
 
 
 async def mfa_status(member: dict) -> dict:
@@ -1105,7 +1131,8 @@ async def priced_items(lines: List[OrderItemIn]):
 
 
 PROMO_CHECKS_PER_MINUTE = 10  # per client: a code cannot be guessed by trying them all
-CLIENT_HIDDEN = {"_id": 0, "costs": 0, "phone_key": 0, "cash_collected": 0, "admin_note": 0, "notifications": 0, "stock_taken": 0, "shipment": 0}
+CLIENT_HIDDEN = {"_id": 0, "costs": 0, "phone_key": 0, "cash_collected": 0, "admin_note": 0, "notifications": 0, "stock_taken": 0, "shipment": 0,
+                 "created_by": 0, "source": 0, "whatsapp_consent": 0}  # these name the staff member who entered the order
 
 
 async def checked_customer(c: CustomerIn) -> dict:
@@ -2111,36 +2138,205 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(orders_on
     """An order entered by the shop for a client who has no account (phone, WhatsApp, shop counter).
 
     It belongs to no user: no client space, no loyalty points, no review request. Prices, availability,
-    stock and delivery fee follow the same rules as an order placed on the site."""
+    stock and delivery fee follow the same rules as an order placed on the site.
+    Created from a pre-order (`preorder_id`), it belongs to the client who sent the request."""
+    pre = await preorders.get(db, body.preorder_id) if body.preorder_id else None
+    if pre:
+        preorders.check_convertible(pre, {i.product_id for i in body.items})
     items, subtotal = await priced_items(body.items)
     customer = await checked_customer(body.customer)
     by, created = _by(admin), now_iso()
     order = {
-        "id": str(uuid.uuid4()), "number": await new_order_number(), "user_id": None,
+        "id": str(uuid.uuid4()), "number": await new_order_number(), "user_id": pre["user_id"] if pre else None,
         "email": body.email.strip().lower(), "items": items, "customer": customer, **order_totals(subtotal, None),
         "loyalty": None, "phone_key": risk.phone_key(customer["phone"]), "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
         "history": [{"status": "en_attente", "at": created, "by": by, "action": "creee_admin"}],
         "admin_note": body.admin_note.strip(), "notifications": [], "stock_taken": False,
         "source": "admin", "created_by": by, **consent_record(body.whatsapp_consent, customer["phone"], "admin", by),
     }
-    if body.confirm:  # taken now, as a confirmation would (refused if the stock is short)
-        await _restock(order, -1, by)
-        order.update(status="confirmee", stock_taken=True, costs=await current_costs(order))
-        order["history"].append({"status": "confirmee", "at": created, "by": by})
+    if pre:  # claimed first: a double click cannot create two orders from the same request
+        order["preorder"] = {"id": pre["id"], "number": pre["number"]}
+        await preorders.change(db, pre, "convertie", by, {"order": {"id": order["id"], "number": order["number"]}})
     try:
+        if body.confirm:  # taken now, as a confirmation would (refused if the stock is short)
+            await _restock(order, -1, by)
+            order.update(status="confirmee", stock_taken=True)
+            order["costs"] = await current_costs(order)
+            order["history"].append({"status": "confirmee", "at": created, "by": by})
         await db.orders.insert_one(dict(order))
     except Exception:
-        if body.confirm:
+        if order["stock_taken"]:
             await _restock(order, +1, by, "Commande non enregistrée")
+        if pre:
+            await preorders.release(db, pre)
         raise
     await users_admin.log(db, admin, "order.create", order_client(order),
                           {"order_id": order["id"], "number": order["number"], "status": order["status"],
-                           "total": order["total"], "customer": customer["full_name"]})
+                           "total": order["total"], "customer": customer["full_name"], **({"preorder": pre["number"]} if pre else {})})
     if body.notify and notify.client_channels(order):
         sent = await run_notifications(notify.notify_client, order, order["status"])
         await db.orders.update_one({"id": order["id"]}, {"$push": {"notifications": {"$each": sent}}})
         order["notifications"] = sent
     return with_refs((await risk.attach(db, [order]))[0])
+
+
+# ---------- Pre-orders (preorders.py) ----------
+class PreorderContactIn(BaseModel):
+    full_name: str = Field(min_length=2, max_length=120)
+    phone: str = Field(pattern=r"^[0-9+\s]{8,20}$")
+    city: str = Field(max_length=40)  # the gouvernorat
+
+
+class PreorderIn(BaseModel):
+    """A product of the shop that is out of stock."""
+    product_id: str = Field(max_length=64)
+    option: str = Field(default="", max_length=80)  # typed freely: the size wanted may not be one of the product's
+    qty: int = Field(default=1, ge=1, le=50)
+    customer: PreorderContactIn
+    note: str = Field(default="", max_length=1000)
+
+
+class WebItemIn(BaseModel):
+    url: str = Field(max_length=2000, pattern=r"^[Hh][Tt][Tt][Pp][Ss]?://[^\s/]+\S*$")  # opened by the shop: http(s) only
+    name: str = Field(min_length=2, max_length=200)
+    option: str = Field(default="", max_length=120)  # size, colour...
+    qty: int = Field(default=1, ge=1, le=50)
+
+
+class WebPreorderIn(BaseModel):
+    """Articles of other sites: the shop answers with an offer."""
+    items: List[WebItemIn] = Field(min_length=1, max_length=10)
+    customer: PreorderContactIn
+    note: str = Field(default="", max_length=1000)
+
+
+class OfferAnswerIn(BaseModel):
+    offer_id: str = Field(max_length=64)  # the offer the client is looking at: a newer one refuses the answer
+    accept: bool
+
+
+class OfferIn(BaseModel):
+    prices: List[Optional[float]] = Field(min_length=1, max_length=10)  # unit price of each article, None = cannot be found
+    delivery_fee: float = Field(default=0, ge=0, le=10000)
+    eta: str = Field(pattern=DATE_RX)
+    message: str = Field(default="", max_length=1000)
+
+
+class PreorderStatusIn(BaseModel):
+    status: str = Field(max_length=20)
+
+
+def preorder_contact(c: PreorderContactIn) -> dict:
+    if c.city not in GOUVERNORATS:
+        raise HTTPException(status_code=400, detail="Gouvernorat invalide")
+    return {"full_name": c.full_name.strip(), "phone": c.phone.strip(), "city": c.city}
+
+
+async def log_preorder(admin: dict, action: str, p: dict, **extra) -> None:
+    await users_admin.log(db, admin, action, {"user_id": p["user_id"], "email": p["email"]},
+                          {"preorder_id": p["id"], "number": p["number"], **extra})
+
+
+@api_router.post("/preorders", status_code=201)
+async def create_preorder(body: PreorderIn, member: dict = Depends(current_member)):
+    await rate_limit.enforce(db, f"preorder:{member['user_id']}", preorders.PER_MINUTE)
+    p = await db.products.find_one({"id": body.product_id, **NOT_ARCHIVED}, {"_id": 0})
+    p = p and public_view(p)
+    if not p or not p["available"]:
+        raise HTTPException(status_code=400, detail="Ce produit n'est plus proposé à la vente")
+    if p["stock"] > 0:
+        raise HTTPException(status_code=409, detail="Ce produit est de nouveau en stock : tu peux le commander")
+    option = body.option.strip()
+    if p["options"] and not option:
+        raise HTTPException(status_code=400, detail="Indique la taille ou l'option souhaitée")
+    item = {"product_id": p["id"], "ref": p["sku"], "name": p["name"], "brand": p["brand"], "price": p["price"],
+            "image": (p["images"] or [""])[0], "option": option, "qty": body.qty}
+    doc = await preorders.create(db, "stock", member, [item], preorder_contact(body.customer), body.note)
+    await run_notifications(notify.notify_preorder, doc, "Nouvelle précommande")
+    return preorders.client_view(doc)
+
+
+@api_router.post("/preorders/web", status_code=201)
+async def create_web_preorder(body: WebPreorderIn, member: dict = Depends(current_member)):
+    await rate_limit.enforce(db, f"preorder:{member['user_id']}", preorders.PER_MINUTE)
+    items = [{**i.model_dump(), "name": i.name.strip(), "option": i.option.strip()} for i in body.items]
+    doc = await preorders.create(db, "web", member, items, preorder_contact(body.customer), body.note)
+    await run_notifications(notify.notify_preorder, doc, "Nouvelle demande de devis")
+    return preorders.client_view(doc)
+
+
+@api_router.get("/preorders/me")
+async def my_preorders(member: dict = Depends(current_member)):
+    docs = await db.preorders.find({"user_id": member["user_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return [preorders.client_view(d) for d in docs]
+
+
+@api_router.post("/preorders/{preorder_id}/answer")
+async def answer_offer(preorder_id: str, body: OfferAnswerIn, member: dict = Depends(current_member)):
+    doc = await preorders.get(db, preorder_id, member["user_id"])
+    if doc["status"] != "offre":
+        raise HTTPException(status_code=409, detail="Il n'y a pas d'offre en attente de ta réponse, recharge la page")
+    doc = await preorders.change(db, doc, "acceptee" if body.accept else "refusee", "client", offer_id=body.offer_id)
+    await notifications.close_offer(db, doc)
+    await run_notifications(notify.notify_preorder, doc, "Offre acceptée" if body.accept else "Offre refusée")
+    return preorders.client_view(doc)
+
+
+@api_router.post("/preorders/{preorder_id}/cancel")
+async def cancel_my_preorder(preorder_id: str, member: dict = Depends(current_member)):
+    doc = await preorders.get(db, preorder_id, member["user_id"])
+    if doc["status"] not in preorders.CANCELLABLE:
+        raise HTTPException(status_code=409, detail="Cette précommande ne peut plus être annulée ici : contacte-nous")
+    doc = await preorders.change(db, doc, "annulee", "client")
+    await notifications.close_offer(db, doc)
+    return preorders.client_view(doc)
+
+
+@api_router.get("/admin/preorders")
+async def admin_preorders(status: Literal[("", *preorders.STATUSES)] = "", kind: Literal[("", *preorders.KINDS)] = "",
+                          q: str = Query("", max_length=80), _: dict = Depends(orders_only)):
+    return await preorders.listing(db, status, kind, q)
+
+
+@api_router.get("/admin/preorders/todo")
+async def preorders_todo(_: dict = Depends(orders_only)):
+    """How many requests wait for the shop: new ones and accepted offers."""
+    return {"todo": await db.preorders.count_documents({"status": {"$in": list(preorders.TODO)}})}
+
+
+@api_router.patch("/admin/preorders/{preorder_id}/status")
+async def set_preorder_status(preorder_id: str, body: PreorderStatusIn, admin: dict = Depends(orders_only)):
+    before = await preorders.get(db, preorder_id)
+    doc = await preorders.set_status(db, before, body.status, _by(admin))
+    if doc["status"] != before["status"]:
+        await notifications.close_offer(db, doc)
+        await log_preorder(admin, "preorder.status", doc, **{"from": before["status"], "to": doc["status"]})
+    return (await preorders.with_stock(db, [doc]))[0]
+
+
+@api_router.patch("/admin/preorders/{preorder_id}/note")
+async def set_preorder_note(preorder_id: str, body: AdminNoteIn, admin: dict = Depends(orders_only)):
+    doc = await db.preorders.find_one_and_update({"id": preorder_id}, {"$set": {"admin_note": body.note.strip()}},
+                                                 projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Précommande introuvable")
+    await log_preorder(admin, "preorder.note", doc)
+    return (await preorders.with_stock(db, [doc]))[0]
+
+
+@api_router.post("/admin/preorders/{preorder_id}/offer")
+async def send_offer(preorder_id: str, body: OfferIn, admin: dict = Depends(orders_only)):
+    """Answers a quote request; sent again, it replaces the previous offer. `email`: whether the client got the e-mail
+    (None: e-mail is not set up). They also see the offer in their notifications and their account."""
+    if any(p is not None and not 0 < p <= 1_000_000 for p in body.prices):
+        raise HTTPException(status_code=400, detail="Un prix doit être supérieur à 0")
+    doc = await preorders.get(db, preorder_id)
+    offer = preorders.build_offer(doc, body.prices, body.delivery_fee, body.eta, body.message, _by(admin), today_tn())
+    doc = await preorders.change(db, doc, "offre", _by(admin), {"offer": offer})
+    await log_preorder(admin, "preorder.offer", doc, total=offer["total"], eta=offer["eta"])
+    await notifications.add_offer(db, doc)
+    sent = await run_notifications(notify.notify_offer, doc)
+    return {**doc, "email": all(r["ok"] for r in sent) if sent else None}
 
 
 @api_router.patch("/admin/orders/{order_id}/note")

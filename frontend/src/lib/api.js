@@ -61,6 +61,15 @@ export const LOYALTY_TX_LABELS = {
   reversal: "Points retirés (annulation)", return: "Points retirés (retour)", adjust: "Correction administrative",
 };
 
+// Pre-orders (backend/preorders.py): kept apart from the orders
+export const PREORDER_KIND_LABELS = { stock: "Article épuisé", web: "Devis sur lien" };
+export const PREORDER_STATUS_LABELS = {
+  en_attente: "À traiter", en_cours: "En cours", offre: "Offre envoyée", acceptee: "Offre acceptée", refusee: "Offre refusée",
+  convertie: "Commande créée", terminee: "Terminée", annulee: "Annulée",
+};
+// Same colours as the order statuses
+export const PREORDER_TONES = { en_attente: "en_attente", en_cours: "confirmee", offre: "expediee", acceptee: "livree", refusee: "annulee", convertie: "livree", terminee: "livree", annulee: "annulee" };
+
 // Order reviews (EPIC 06): every review is moderated before it is published
 export const REVIEW_STATUS_LABELS = { pending: "En attente", approved: "Publié", rejected: "Rejeté" };
 
@@ -106,6 +115,7 @@ export const AUDIT_LABELS = {
   "credit.create": "Demande de crédit saisie", "credit.accept": "Crédit accordé", "credit.refuse": "Crédit refusé", "credit.plan": "Échéancier modifié", "credit.payment": "Paiement d'un crédit",
   "credit.payment_cancel": "Paiement d'un crédit annulé", "credit.waive": "Remise sur un crédit", "credit.cancel": "Crédit annulé", "credit.file_delete": "Document d'un crédit retiré",
   "credit.client": "Fiche client (crédit)", "credit.settings": "Réglages des crédits",
+  "preorder.status": "Statut de précommande", "preorder.note": "Note de précommande", "preorder.offer": "Offre envoyée (devis)",
   "whatsapp.command_denied": "Commande WhatsApp refusée (numéro non autorisé)", "whatsapp.delete": "Conversation WhatsApp supprimée",
 };
 // Today in Tunisia (UTC+1 all year), as YYYY-MM-DD: same rule as the backend for promotion periods

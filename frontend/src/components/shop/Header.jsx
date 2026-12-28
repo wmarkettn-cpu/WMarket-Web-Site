@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Search, ShoppingCart, User, LayoutDashboard, Heart, BookOpen } from "lucide-react";
+import { Search, ShoppingCart, User, LayoutDashboard, Heart, BookOpen, Phone } from "lucide-react";
 import { Show, UserButton } from "@clerk/react";
 import { useCart } from "@/context/CartContext";
 import { useMe } from "@/hooks/useMe";
 import { can } from "@/lib/api";
 import { useWishlist } from "@/context/WishlistContext";
 import NotificationBell from "@/components/shop/NotificationBell";
+import PhoneForm from "@/components/account/PhoneForm";
 
 export const Logo = () => (
   <Link to="/" className="logo" data-testid="header-logo" aria-label="WMARKET - accueil">
@@ -20,6 +21,7 @@ const openGuide = (lang) => window.open(`/guides/guide-client-${lang}.pdf`, "_bl
 
 const NavLinks = () => (
   <>
+    <Link to="/precommande" data-testid="nav-preorder">Précommande</Link>
     <Link to="/#categories" data-testid="nav-categories">Catégories</Link>
     <Link to="/#catalogue" data-testid="nav-catalogue">Catalogue</Link>
     <Link to="/#contact" data-testid="nav-contact">Contact</Link>
@@ -71,6 +73,7 @@ export default function Header() {
                 <UserButton.Action label="manageAccount" />
                 <UserButton.Action label="signOut" />
               </UserButton.MenuItems>
+              <UserButton.UserProfilePage label="Téléphone" url="telephone" labelIcon={<Phone size={15} />}><PhoneForm /></UserButton.UserProfilePage>
             </UserButton>
           </Show>
           <button className="icon-btn" onClick={() => setOpen(true)} data-testid="header-cart-button" aria-label="Panier">

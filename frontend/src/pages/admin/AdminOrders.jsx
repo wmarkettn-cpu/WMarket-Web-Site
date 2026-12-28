@@ -219,7 +219,8 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
                 <span className="meta" title={new Date(o.created_at).toLocaleString("fr-TN")}>{timeAgo(o.created_at)}</span>
                 <RiskBadge risk={o.risk} />
                 {o.credit && <span className="tag-note" title={`${tnd(o.credit.amount)} payés plus tard`}>Crédit {o.credit.number}</span>}
-                {o.source === "admin" && <span className="tag-note admin" title={`Saisie par ${o.created_by || "l'admin"} · client sans compte`}>Saisie admin</span>}
+                {o.preorder && <span className="tag-note" title="Commande créée à partir d'une précommande">Précommande {o.preorder.number}</span>}
+                {o.source === "admin" && !o.preorder && <span className="tag-note admin" title={`Saisie par ${o.created_by || "l'admin"} · client sans compte`}>Saisie admin</span>}
                 {o.client_action && <span className="tag-note">{o.client_action === "annulee" ? "Annulée par le client" : "Modifiée par le client"}</span>}
                 {o.customer.note && <span className="tag-note" title={o.customer.note}>Note client</span>}
                 {o.admin_note && <span className="tag-note admin" title={o.admin_note}>Note interne</span>}
