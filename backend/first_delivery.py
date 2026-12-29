@@ -146,6 +146,8 @@ def phone_digits(phone: Any) -> str:
 def order_problems(order: dict, locality: Optional[dict]) -> list:
     """Why this order cannot be shipped yet (empty list = it can)."""
     c = order.get("customer") or {}
+    if (order.get("pickup_point") or {}).get("type") == "boutique":
+        return ["Le client vient chercher cette commande à la boutique"]
     problems = []
     if order.get("status") not in ("confirmee", "en_preparation"):
         problems.append("La commande doit être confirmée")

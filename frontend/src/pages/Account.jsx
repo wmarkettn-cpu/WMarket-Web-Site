@@ -32,7 +32,7 @@ function OrderEditor({ order, onSaved, onClose }) {
   const pickLocality = (l) => setForm({ ...form, locality_id: l ? l.locality_id : null, ...(l ? { delegation: l.delegation, locality: l.locality } : {}) });
   const setQty = (k, qty) => setItems(items.map((i, j) => (j === k ? { ...i, qty: Math.max(1, Math.min(50, qty)) } : i)));
   const subtotal = items.reduce((s, i) => s + i.price * i.qty, 0);
-  const delivery = deliveryFor(subtotal);
+  const delivery = deliveryFor(subtotal, order.pickup_point);
   const promo = order.promo; // same rule as the server (backend/promos.py)
   const promoOff = !promo ? 0 : Math.round(Math.min(subtotal, promo.max_discount || Infinity, promo.type === "percent" ? (subtotal * promo.value) / 100 : promo.value) * 1000) / 1000;
   const tooLow = promo && subtotal < (promo.min_subtotal || 0);
@@ -83,6 +83,7 @@ function OrderEditor({ order, onSaved, onClose }) {
       <div className="grid sm:grid-cols-2 gap-x-4 mt-4">
         <div className="field"><label>Nom complet</label><input className="input" required minLength={2} value={form.full_name} onChange={set("full_name")} /></div>
         <div className="field"><label>Téléphone</label><input className="input" required value={form.phone} onChange={set("phone")} /></div>
+        {order.pickup_point ? <div className="od-note sm:col-span-2 mb-3">{addressLine(order.customer)}</div> : <>
         <div className="field"><label>Gouvernorat</label>
           <select className="input" value={form.city} onChange={set("city")}>
             {!GOUVERNORATS.includes(form.city) && <option>{form.city}</option>}
@@ -93,7 +94,7 @@ function OrderEditor({ order, onSaved, onClose }) {
         <div className="field"><label>Délégation</label><input className="input" value={form.delegation || ""} onChange={set("delegation")} /></div>
         <div className="field"><label>Ville</label><input className="input" value={form.locality || ""} onChange={set("locality")} /></div>
         <div className="field"><label>Code postal</label><input className="input" pattern="\d{4}" maxLength={4} inputMode="numeric" title="4 chiffres" value={form.postal_code || ""} onChange={set("postal_code")} /></div>
-        <div className="field"><label>Adresse</label><input className="input" required minLength={4} value={form.address} onChange={set("address")} /></div>
+        <div className="field"><label>Adresse</label><input className="input" required minLength={4} value={form.address} onChange={set("address")} /></div></>}
       </div>
       <div className="field"><label>Note (facultatif)</label><input className="input" value={form.note} onChange={set("note")} /></div>
       <div className="flex gap-3 justify-end flex-wrap mt-2">
@@ -135,6 +136,8 @@ function OrderTracking({ order: o }) {
             {d.expected_date && <div>Livraison prévue le <b>{fmtDate(d.expected_date)}</b></div>}
             {d.note && <div className="meta">{d.note}</div>}
           </div>
+        ) : o.pickup_point ? (
+          <div className="meta mt-2">{[o.pickup_point.hours, o.pickup_point.phone].filter(Boolean).join(" · ")}</div>
         ) : (
           <div className="meta mt-2">Les informations du transporteur apparaîtront ici dès l'expédition.</div>
         )}
@@ -201,7 +204,7 @@ function OrderCard({ order: o, onChange, review, onReviewed, askReview, credits,
           {o.promo_discount > 0 && <div className="line"><span>Code promo · {o.promo?.code}</span><span className="y">−{tnd(o.promo_discount)}</span></div>}
           {o.admin_discount > 0 && <div className="line"><span>Remise WMARKET</span><span className="y">−{tnd(o.admin_discount)}</span></div>}
           {o.credit && <div className="line"><span>Payé à crédit · <Link className="y" to="/compte?tab=credits">{o.credit.number}</Link></span><span>−{tnd(o.credit.amount)}</span></div>}
-          <div className="line total"><span>Total · à payer à la livraison</span><b>{tnd(cashDue(o))}</b></div>
+          <div className="line total"><span>Total · à payer {o.pickup_point ? "au retrait" : "à la livraison"}</span><b>{tnd(cashDue(o))}</b></div>
           {o.status !== "annulee" && <CreditState c={lastAsk} />}
           {canAsk && <AskCredit order={o} offer={credits} onAsked={onCredit} />}
           {o.status !== "annulee" && o.loyalty_points > 0 && (

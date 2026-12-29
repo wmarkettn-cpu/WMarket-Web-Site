@@ -5,6 +5,7 @@ import { useAuthedApi } from "@/lib/api";
 import { CUSTOM_THEME, PRESETS, STYLES, contrast, isHex, resolveTheme } from "@/lib/themes";
 import { useTheme } from "@/context/ThemeContext";
 import AiSettings from "@/pages/admin/AiSettings";
+import PickupSettings from "@/pages/admin/PickupSettings";
 
 const ThemePreview = ({ resolved }) => {
   const { colors: c, style } = resolved;
@@ -193,6 +194,7 @@ const ThemeSection = () => {
 export default function SiteSettings() {
   return (
     <div data-testid="admin-settings">
+      <PickupSettings />
       <AiSettings />
       <ThemeSection />
     </div>

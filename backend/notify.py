@@ -55,6 +55,26 @@ STATUS_MESSAGES = {
     "annulee": "Ta commande a été annulée. Pour toute question, réponds simplement à ce message.",
 }
 
+# The client collects the order (pickup_points.py): {place} is the shop or the relay point
+PICKUP_MESSAGES = {
+    "confirmee": "Ta commande est confirmée ! Nous la préparons. Tu la retireras ici : {place}.",
+    "en_preparation": "Ta commande est en cours de préparation. Tu la retireras ici : {place}.",
+    "expediee": {"boutique": "Ta commande est prête ! Tu peux venir la retirer : {place}. Prépare le montant à payer au retrait.",
+                 "relais": "Ta commande part vers ton point relais : {place}. Prépare le montant à payer au retrait."},
+    "livree": "Ta commande t'a été remise. Merci pour ta confiance et à bientôt sur WMARKET !",
+}
+
+
+def status_message(order: dict, status: str) -> str:
+    point, text = order.get("pickup_point"), None
+    if point:
+        text = PICKUP_MESSAGES.get(status)
+        text = text[point["type"]] if isinstance(text, dict) else text
+    if not text:
+        return STATUS_MESSAGES.get(status, "")
+    place = ", ".join(filter(None, (point["name"], point["address"], point["city"], point.get("hours"), point.get("phone") and f"tél. {point['phone']}")))
+    return text.format(place=place)
+
 
 def _env(name: str) -> str:
     return os.environ.get(name, "").strip()
@@ -199,9 +219,9 @@ def _wrap(title: str, intro: str, order: dict, extra: str = "") -> str:
 <table style="width:100%;border-collapse:collapse;font-size:14px">{_items_html(order)}
 <tr><td></td><td style="padding:8px;color:#666">Livraison</td><td style="text-align:right">{_fmt(order['delivery_fee'])}</td></tr>
 {discount}
-<tr><td></td><td style="padding:8px;font-weight:bold">Total à payer à la livraison</td><td style="text-align:right;font-weight:bold">{_fmt(cash_due(order))}</td></tr>
+<tr><td></td><td style="padding:8px;font-weight:bold">Total à payer {"au retrait" if order.get("pickup_point") else "à la livraison"}</td><td style="text-align:right;font-weight:bold">{_fmt(cash_due(order))}</td></tr>
 </table>
-<p style="color:#444;font-size:14px;margin-top:16px"><b>Livraison :</b> {html.escape(c['full_name'])} · {html.escape(c['phone'])}<br>
+<p style="color:#444;font-size:14px;margin-top:16px"><b>{"Retrait" if order.get("pickup_point") else "Livraison"} :</b> {html.escape(c['full_name'])} · {html.escape(c['phone'])}<br>
 {html.escape(address_line(c))}</p>
 {extra}
 </div></div>"""
@@ -224,7 +244,7 @@ def _shop_jobs(order: dict, what: str, alert_text: str, subject: str, html_body:
     phones = whatsapp.alert_phones() if whatsapp.enabled() else []
     if phones:
         items = ", ".join(f"{i['name']}{' · ' + i['option'] if i.get('option') else ''} x{i['qty']} à {_fmt(i['price'])}" for i in order["items"])
-        total = f"{_fmt(cash_due(order))} dont livraison {_fmt(order['delivery_fee'])}, paiement à la livraison"
+        total = f"{_fmt(cash_due(order))} dont livraison {_fmt(order['delivery_fee'])}, paiement {'au retrait' if order.get('pickup_point') else 'à la livraison'}"
         # The whole message must stay under 1024 characters
         params = [order["number"], what, c["full_name"][:80], c["phone"], address_line(c)[:200], items, total]
         jobs += [lambda to=to: send_logged(to, whatsapp.SHOP_TEMPLATE, params, order=order, shop=True, about=whatsapp.phone_e164(c["phone"])) for to in phones]
@@ -265,7 +285,9 @@ def _when(order: dict) -> str:
 
 def _client_jobs(order: dict, status: str) -> list:
     send = {"email": lambda: notify_client_status(order, status), "whatsapp": lambda: _client_whatsapp(order, status)}
-    return [send[channel] for channel in client_channels(order)]
+    # The WhatsApp template of a shipped order, approved by Meta, says that a driver will call
+    skip = "whatsapp" if order.get("pickup_point") and status == "expediee" else ""
+    return [send[channel] for channel in client_channels(order) if channel != skip]
 
 
 def notify_client(order: dict, status: str) -> list[dict]:
@@ -289,7 +311,7 @@ def notify_new_order(order: dict) -> list[dict]:
 
 def notify_client_status(order: dict, status: str) -> dict:
     label = STATUS_LABELS.get(status, status)
-    msg = STATUS_MESSAGES.get(status, "")
+    msg = status_message(order, status)
     text = f"Bonjour {order['customer']['full_name']},\n\n{msg}\n\nCommande {order['number']} : {label}\n{_items_text(order)}\nTotal : {_fmt(order['total'])}\n\nWMARKET"
     return send_email(
         order.get("email", ""), f"Commande {order['number']} · {label}",

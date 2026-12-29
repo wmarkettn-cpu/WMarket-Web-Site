@@ -5,7 +5,7 @@ import { useAuthedApi, tnd, imgUrl, STATUS_LABELS, apiError, fdTone, can } from 
 import OrderDetail from "@/pages/admin/OrderDetail";
 import RiskBadge from "@/pages/admin/RiskBadge";
 import NewOrder from "@/pages/admin/NewOrder";
-import { NEXT_STEP, NEXT_LABEL, itemRef, waLink, timeAgo, exportCsv, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
+import { NEXT_STEP, nextLabel, itemRef, waLink, timeAgo, exportCsv, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
 
 const REFRESH_MS = 60000;
 const errMsg = (e) => e?.response?.data?.detail || "Action impossible";
@@ -229,7 +229,7 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
                 {o.shipment?.status === "sent" && <span className={`status ${fdTone(o.shipment.state_code)}`} title={`First Delivery · ${o.shipment.barcode}`}>FD · {o.shipment.state_label}</span>}
                 {["failed", "unknown"].includes(o.shipment?.status) && <span className="tag-note" title="Expédition First Delivery en échec">Expédition en échec</span>}
               </div>
-              <div className="text-sm mt-1"><b>{o.customer.full_name}</b> · <span className="mono">{o.customer.phone}</span> · <span className="meta">{o.customer.city}</span></div>
+              <div className="text-sm mt-1"><b>{o.customer.full_name}</b> · <span className="mono">{o.customer.phone}</span> · <span className="meta">{o.pickup_point ? (o.pickup_point.type === "boutique" ? "Retrait en boutique" : `Point relais ${o.pickup_point.name}, ${o.customer.city}`) : o.customer.city}</span></div>
             </div>
             <Thumbs items={o.items} />
             <div className="order-side" onClick={(e) => e.stopPropagation()}>
@@ -239,7 +239,7 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
                 <a className="icon-btn sm wa" href={waLink(o)} target="_blank" rel="noreferrer" title="Écrire sur WhatsApp"><MessageCircle size={14} /></a>
                 {NEXT_STEP[o.status] && (
                   <button className="btn btn-primary btn-sm" onClick={() => changeStatus(o, NEXT_STEP[o.status], notifyClient)} data-testid={`admin-order-next-${o.number}`}>
-                    <Check size={13} /> {NEXT_LABEL[o.status]}
+                    <Check size={13} /> {nextLabel(o)}
                   </button>
                 )}
               </div>

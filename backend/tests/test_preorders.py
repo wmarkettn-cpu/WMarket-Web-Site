@@ -188,3 +188,26 @@ def test_form_filled_from_a_link(api, monkeypatch):
     assert api.post("/api/preorders/web/read", json={"url": "ftp://x.tn/a"}).status_code == 422 and len(seen) == 2
     codes = [api.post("/api/preorders/web/read", json={"url": "https://x.tn/a"}).status_code for _ in range(server.link_reader.PER_MINUTE)]
     assert codes[-1] == 429
+
+
+def test_screenshot_route(api, monkeypatch):
+    seen = []
+
+    async def read_shot(data, ctype, provider):
+        seen.append(ctype)
+        if b"blurred" in data:
+            raise server.link_reader.LinkError("no article")
+        return {"name": "Basket"}
+    monkeypatch.setattr(server.link_reader, "read_shot", read_shot)
+    api.as_(CLIENT)
+
+    def send(data, name="a.png"):
+        return api.post("/api/preorders/web/read-shot", files={"file": (name, data, "image/png")})
+    png = b"\x89PNG\r\n\x1a\n"
+    assert ok(send(png)) == {"name": "Basket"} and seen == ["image/png"]
+    assert "capture" in ok(send(png + b"blurred"), 422)["detail"]
+    ok(send(b"<html>"), 400)  # its name and announced type are not trusted
+    ok(send(png + b"0" * server.product_vision.MAX_PHOTO_BYTES), 400)
+    assert len(seen) == 2
+    codes = [send(png).status_code for _ in range(server.link_reader.PER_MINUTE)]
+    assert codes[-1] == 429

@@ -139,3 +139,33 @@ def test_ai_failure_falls_back_on_the_page(monkeypatch):
         asyncio.run(lr.read(URL, "gemini"))
     monkeypatch.setattr(lr, "ask", lambda p, t: reading(page_ok=False))
     assert asyncio.run(lr.read(URL, "gemini"))["source"] == "link"
+
+
+PNG = (b"\x89PNG\r\n\x1a\nshot", "image/png")
+
+
+@pytest.mark.parametrize("provider", SHAPES)
+def test_a_screenshot_reaches_each_service(monkeypatch, provider):
+    sent = []
+    monkeypatch.setattr(lr.ai, "call_gemini", lambda b: sent.append(b) or SHAPES["gemini"])
+    monkeypatch.setattr(lr.ai, "call_bearer", lambda p, u, b: sent.append(b) or SHAPES[p])
+    lr.ask(provider, "la capture", PNG)
+    body = json.dumps(sent[0], ensure_ascii=False)
+    assert lr.base64.b64encode(PNG[0]).decode() in body and "capture d'écran" in body and "la capture" in body
+
+
+def test_screenshot_reading(monkeypatch):
+    monkeypatch.setattr(lr.ai, "has_key", lambda p: True)
+    monkeypatch.setattr(lr, "ask", lambda p, t, shot: reading())
+    r = asyncio.run(lr.read_shot(*PNG, "gemini"))
+    assert (r["source"], r["name"], r["choices"], r["price"], r["currency"]) == ("shot", "Basket Runner noire", ["42", "43"], 10, "USD")
+
+    def broken(*_):
+        raise lr.ai.VisionError(503, "quota")
+    for answer in (lambda *_: reading(page_ok=False), lambda *_: reading(name=""), broken):
+        monkeypatch.setattr(lr, "ask", answer)
+        with pytest.raises(lr.LinkError):
+            asyncio.run(lr.read_shot(*PNG, "gemini"))
+    monkeypatch.setattr(lr.ai, "has_key", lambda p: False)
+    with pytest.raises(lr.LinkError, match="no AI"):
+        asyncio.run(lr.read_shot(*PNG, "gemini"))

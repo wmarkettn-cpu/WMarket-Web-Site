@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { X, Phone, MessageCircle, Package, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2, CreditCard } from "lucide-react";
 import { useAuthedApi, tnd, cashDue, pts, imgUrl, STATUS_LABELS, CREDIT_STATUS_LABELS, addressLine, apiError, can } from "@/lib/api";
-import { FLOW, NEXT_STEP, NEXT_LABEL, itemRef, waLink, fmtDate, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
+import { FLOW, NEXT_STEP, nextLabel, itemRef, waLink, fmtDate, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
 import RiskBadge from "@/pages/admin/RiskBadge";
 import DiscountPanel from "@/pages/admin/DiscountPanel";
 import CollectPanel from "@/pages/admin/CollectPanel";
@@ -221,7 +221,7 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
 
           <div className="flex gap-2 flex-wrap mt-4">
             {NEXT_STEP[o.status] && (
-              <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => act(NEXT_STEP[o.status])} data-testid="admin-order-detail-next"><Check size={13} /> {NEXT_LABEL[o.status]}</button>
+              <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => act(NEXT_STEP[o.status])} data-testid="admin-order-detail-next"><Check size={13} /> {nextLabel(o)}</button>
             )}
             {o.status === "confirmee" && (
               <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => act("en_preparation")} data-testid="admin-order-detail-prepare"><Package size={13} /> En préparation</button>
@@ -247,6 +247,7 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
             <div><b>{c.full_name}</b></div>
             <div className="mono mt-1">{c.phone} <RiskBadge risk={o.risk} /></div>
             <div className="meta mt-1">{addressLine(c)}</div>
+            {o.pickup_point && (o.pickup_point.hours || o.pickup_point.phone) && <div className="meta">{[o.pickup_point.hours, o.pickup_point.phone].filter(Boolean).join(" · ")}</div>}
             {o.email && <div className="meta">{o.email}</div>}
             {o.whatsapp_consent && <div className="meta" data-testid="admin-order-consent">Suivi WhatsApp {o.whatsapp_consent.accepted ? "accepté" : "refusé"} le {fmtDate(o.whatsapp_consent.at)}{o.whatsapp_consent.source === "admin" ? ` · noté par ${o.whatsapp_consent.by}` : ""}</div>}
             {c.note && <div className="od-note mt-2"><b>Note du client :</b> {c.note}</div>}
@@ -291,7 +292,7 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
           </div>
           <div className="mt-2">
             <div className="line"><span>Sous-total</span><span>{tnd(o.subtotal)}</span></div>
-            <div className="line"><span>Livraison</span><span>{o.delivery_fee ? tnd(o.delivery_fee) : "Offerte"}</span></div>
+            <div className="line"><span>{o.pickup_point ? (o.pickup_point.type === "boutique" ? "Retrait en boutique" : `Point relais ${o.pickup_point.name}`) : "Livraison"}</span><span>{o.delivery_fee ? tnd(o.delivery_fee) : o.pickup_point ? "Gratuit" : "Offerte"}</span></div>
             {o.loyalty_discount > 0 && <div className="line"><span>Réduction fidélité · {pts(o.loyalty?.points_used)}</span><span>−{tnd(o.loyalty_discount)}</span></div>}
             {o.promo_discount > 0 && <div className="line"><span>Code promo · {o.promo?.code}</span><span>−{tnd(o.promo_discount)}</span></div>}
             {o.admin_discount > 0 && <div className="line"><span>Remise{o.admin_discount_rule?.type === "pourcent" && ` de ${o.admin_discount_rule.value} %`}</span><span data-testid="admin-order-discount">−{tnd(o.admin_discount)}</span></div>}
@@ -321,7 +322,7 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
           )}
 
           {/* Carrier: First Delivery shipment (its states are kept apart from the order status) */}
-          {can(me, "shipping.manage") && <><h4 className="od-title">Expédition First Delivery</h4>
+          {can(me, "shipping.manage") && o.pickup_point?.type !== "boutique" && <><h4 className="od-title">Expédition First Delivery</h4>
           <ShipmentPanel order={o} onUpdated={onUpdated} /></>}
 
           {/* Delivery details: shown to the client in their order tracking */}

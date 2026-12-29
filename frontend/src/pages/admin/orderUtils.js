@@ -4,6 +4,8 @@ import { imgUrl, tnd, cashDue, STATUS_LABELS, addressLine } from "@/lib/api";
 export const FLOW = ["en_attente", "confirmee", "en_preparation", "expediee", "livree"];
 export const NEXT_STEP = { en_attente: "confirmee", confirmee: "expediee", en_preparation: "expediee", expediee: "livree" };
 export const NEXT_LABEL = { en_attente: "Confirmer", confirmee: "Marquer expédiée", en_preparation: "Marquer expédiée", expediee: "Marquer livrée" };
+export const nextLabel = (o) => (o.pickup_point && NEXT_STEP[o.status] === "expediee" ? (o.pickup_point.type === "boutique" ? "Marquer prête au retrait" : "Envoyer au point relais")
+  : o.pickup_point && o.status === "expediee" ? "Marquer retirée" : NEXT_LABEL[o.status]);
 
 // Same rule as backend/server.py product_ref(): unique, stable reference per product
 export const productRef = (productId) => "P-" + String(productId || "").replace(/-/g, "").slice(0, 8).toUpperCase();
@@ -26,10 +28,19 @@ const WA_TEMPLATES = {
   annulee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} a été annulée. N'hésite pas à nous écrire pour toute question.`,
 };
 
+// The client collects the order at the shop or at a relay point
+const PICKUP_TEMPLATES = {
+  en_attente: (o) => `Bonjour ${o.customer.full_name}, ici WMARKET 👋\nNous avons bien reçu ta commande ${o.number} (${tnd(o.total)}).\nPeux-tu nous la confirmer ? ${addressLine(o.customer)}.`,
+  confirmee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est confirmée ✅\n${addressLine(o.customer)}.\nTotal à payer au retrait : ${tnd(cashDue(o))}.`,
+  en_preparation: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} est en cours de préparation 📦\n${addressLine(o.customer)}.\nTotal à payer au retrait : ${tnd(cashDue(o))}.`,
+  expediee: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} ${o.pickup_point.type === "boutique" ? "est prête, tu peux venir la retirer ✅" : "part vers ton point relais 🚚"}\n${[addressLine(o.customer), o.pickup_point.hours, o.pickup_point.phone].filter(Boolean).join(" · ")}\nMontant à préparer : ${tnd(cashDue(o))}.`,
+  livree: (o) => `Bonjour ${o.customer.full_name}, ta commande WMARKET ${o.number} t'a été remise. Merci pour ta confiance ! 🙏`,
+};
+
 export const itemsText = (o) => o.items.map((i) => `• ${i.name}${i.option ? ` (${i.option})` : ""} × ${i.qty} — réf. ${itemRef(i)}`).join("\n");
 
 export const waLink = (o, status = o.status, withItems = true) => {
-  const text = WA_TEMPLATES[status](o) + (withItems ? `\n\n${itemsText(o)}` : "");
+  const text = ((o.pickup_point && PICKUP_TEMPLATES[status]) || WA_TEMPLATES[status])(o) + (withItems ? `\n\n${itemsText(o)}` : "");
   return `https://wa.me/${waPhone(o.customer.phone)}?text=${encodeURIComponent(text)}`;
 };
 
@@ -83,14 +94,14 @@ export function printSlips(orders) {
   const pages = orders.map((o) => `
     <section>
       <header><div class="logo">WMARKET</div><div><b>${esc(o.number)}</b><br>${esc(fmtDate(o.created_at))}</div></header>
-      <h2>Bon de livraison</h2>
+      <h2>${o.pickup_point ? "Bon de retrait" : "Bon de livraison"}</h2>
       <div class="cust"><b>${esc(o.customer.full_name)}</b><br>Tél : ${esc(o.customer.phone)}<br>${esc(addressLine(o.customer))}
       ${o.customer.note ? `<br><i>Note : ${esc(o.customer.note)}</i>` : ""}</div>
       <table><thead><tr><th></th><th>Article</th><th>Réf.</th><th>Qté</th><th>Prix</th></tr></thead><tbody>
       ${o.items.map((i) => `<tr><td><img src="${esc(absImg(i.image))}"></td><td>${esc(i.name)}${i.option ? ` · ${esc(i.option)}` : ""}<br><small>${esc(i.brand || "")}</small></td><td class="m">${esc(itemRef(i))}</td><td>${i.qty}</td><td class="r">${esc(tnd(i.price * i.qty))}</td></tr>`).join("")}
       </tbody></table>
       <div class="tot"><div>Sous-total : ${esc(tnd(o.subtotal))}</div><div>Livraison : ${esc(tnd(o.delivery_fee))}</div>${o.loyalty_discount ? `<div>Réduction fidélité : −${esc(tnd(o.loyalty_discount))}</div>` : ""}${o.promo_discount ? `<div>Code promo ${esc(o.promo?.code)} : −${esc(tnd(o.promo_discount))}</div>` : ""}${o.admin_discount ? `<div>Remise : −${esc(tnd(o.admin_discount))}</div>` : ""}${o.credit ? `<div>Payé à crédit (${esc(o.credit.number)}) : −${esc(tnd(o.credit.amount))}</div>` : ""}<div class="big">À encaisser : ${esc(tnd(cashDue(o)))}</div></div>
-      <footer>Paiement à la livraison · Merci pour votre commande !</footer>
+      <footer>Paiement ${o.pickup_point ? "au retrait" : "à la livraison"} · Merci pour votre commande !</footer>
     </section>`).join("");
   const w = window.open("", "_blank");
   if (!w) return false;

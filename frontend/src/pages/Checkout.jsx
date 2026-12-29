@@ -5,7 +5,8 @@ import { toast } from "sonner";
 import SplitPicker, { splitsFor } from "@/components/account/SplitPicker";
 import { CheckCircle2, Banknote, Award, Tag, CreditCard } from "lucide-react";
 import { useCart } from "@/context/CartContext";
-import { useAuthedApi, tnd, pts, apiError, deliveryFor, GOUVERNORATS, imgUrl, addressLine, addressToCustomer, inAreas } from "@/lib/api";
+import { useAuthedApi, tnd, pts, apiError, GOUVERNORATS, imgUrl, addressLine, addressToCustomer, inAreas } from "@/lib/api";
+import DeliveryChoice, { useDelivery } from "@/components/shop/DeliveryChoice";
 import LocalityPicker from "@/components/shop/LocalityPicker";
 import { trackBeginCheckout, trackPurchase } from "@/lib/analytics";
 
@@ -51,14 +52,16 @@ export default function Checkout() {
     api("get", "/loyalty/me").then(setLoyalty).catch(() => {});
     api("get", "/credits/me").then((r) => setCredit(r)).catch(() => {});
   }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
-  const delivery = deliveryFor(subtotal);
+  const choice = useDelivery(form.city, subtotal);
+  const { fee: delivery, point } = choice;
+  const home = !point;
   // A tier is usable once the minimum is reached, with enough points, and when its value does not exceed the articles
   const usable = (t) => loyalty && loyalty.can_redeem && loyalty.balance >= t.points && t.value <= subtotal;
   const tier = loyalty?.tiers.find((t) => t.id === tierId && usable(t));
   const promoOk = promo && promo.subtotal === Math.round(subtotal * 1000) / 1000 ? promo : null; // the basket changed: check again
   const discount = tier ? tier.value : promoOk ? promoOk.discount : 0;
   const total = subtotal + delivery - discount;
-  const creditOpen = credit.open || inAreas(form, credit.areas);
+  const creditOpen = credit.open || inAreas(home ? form : choice.relay ? { ...choice.relay, city: choice.relay.gouvernorat } : {}, credit.areas);
   const asking = creditOpen && onCredit;
   const splits = splitsFor(total, credit.splits, credit.split_min);
   const chosenSplit = split === undefined || !splits.includes(split) ? (split === null ? null : splits[0] || null) : split;
@@ -79,9 +82,9 @@ export default function Checkout() {
     setLoading(true);
     try {
       const order = await api("post", "/orders", {
-        items: lines(), customer: form, promo_code: promoOk && !tier ? promoOk.code : null, loyalty_tier: tier ? tier.id : null, whatsapp_consent: whatsapp,
+        items: lines(), customer: form, ...choice.body, promo_code: promoOk && !tier ? promoOk.code : null, loyalty_tier: tier ? tier.id : null, whatsapp_consent: whatsapp,
         ...(asking ? { credit_request: creditNote, credit_split: chosenSplit } : {}) });
-      if (!picked && saveAddress && form.delegation && form.locality && /^\d{4}$/.test(form.postal_code)) {
+      if (home && !picked && saveAddress && form.delegation && form.locality && /^\d{4}$/.test(form.postal_code)) {
         const { note, city, ...rest } = form;
         api("post", "/addresses", { ...rest, gouvernorat: city }).catch(() => toast.error("Commande envoyée, mais l'adresse n'a pas pu être enregistrée"));
       }
@@ -90,6 +93,7 @@ export default function Checkout() {
       setDone(order);
     } catch (err) {
       if (err.response?.status === 403 && asking) { setCredit({ open: false, areas: [] }); setOnCredit(false); } // taken off the list in the meantime
+      if (err.response?.status === 409 && !home) choice.reload(); // the place is no longer offered
       toast.error(err.response?.data?.detail?.toString() || "Erreur lors de la commande");
     } finally { setLoading(false); }
   };
@@ -101,7 +105,8 @@ export default function Checkout() {
         <span className="eyebrow">Commande reçue</span>
         <h1 className="section-title" style={{ marginTop: 12 }}>Merci {done.customer.full_name.split(" ")[0]} !</h1>
         <p className="text-[color:var(--texte-2)]">Ta commande <b className="y mono" data-testid="order-success-number">{done.number}</b> d'un total de <b>{tnd(done.total)}</b> est en attente de confirmation. Nous t'appelons au {done.customer.phone}.</p>
-        {done.credit_request && <p className="od-note mt-4" data-testid="order-success-credit">Ta demande de crédit <b>{done.credit_request}</b> est envoyée. WMARKET l'étudie et te répond ; sans accord, la commande se paie à la livraison.</p>}
+        {done.pickup_point && <p className="od-note mt-4" data-testid="order-success-pickup">{[addressLine(done.customer), done.pickup_point.hours, done.pickup_point.phone].filter(Boolean).join(" · ")}. Attends notre message avant de venir.</p>}
+        {done.credit_request && <p className="od-note mt-4" data-testid="order-success-credit">Ta demande de crédit <b>{done.credit_request}</b> est envoyée. WMARKET l'étudie et te répond ; sans accord, la commande se paie {done.pickup_point ? "au retrait" : "à la livraison"}.</p>}
         {done.credit_request === null && <p className="od-note mt-4">La commande est bien passée, mais la demande de crédit n'a pas pu être envoyée : refais-la depuis « Mes commandes ».</p>}
         {done.loyalty_points > 0 && <p className="meta mt-3"><Award size={13} className="inline y" /> {pts(done.loyalty_points)} fidélité à gagner à la livraison.</p>}
         <div className="flex gap-3 justify-center mt-8 flex-wrap">
@@ -144,6 +149,8 @@ export default function Checkout() {
               {GOUVERNORATS.map((g) => <option key={g}>{g}</option>)}
             </select>
           </Field>
+          <DeliveryChoice choice={choice} testid="checkout-delivery" />
+          {home && <>
           <LocalityPicker gouvernorat={form.city} value={form.locality_id} onChange={pickLocality} required testid="checkout-locality" />
           <div className="grid sm:grid-cols-3 gap-x-4">
             <Field label="Délégation"><input className="input" value={form.delegation} onChange={set("delegation")} placeholder="La Soukra" data-testid="checkout-delegation-input" /></Field>
@@ -155,6 +162,7 @@ export default function Checkout() {
             <label className="check mb-4"><input type="checkbox" checked={saveAddress} onChange={(e) => setSaveAddress(e.target.checked)} data-testid="checkout-save-address" />
               Enregistrer cette adresse dans mon espace client <span className="meta">(délégation, ville et code postal requis)</span></label>
           )}
+          </>}
           <Field label="Note (optionnel)"><textarea className="input" value={form.note} onChange={set("note")} data-testid="checkout-note-input" /></Field>
           {loyalty && loyalty.tiers.length > 0 && (
             <div className="field" data-testid="checkout-loyalty">
@@ -193,7 +201,7 @@ export default function Checkout() {
               <label>Paiement</label>
               <div className="grid sm:grid-cols-2 gap-2">
                 <button type="button" aria-pressed={!onCredit} className={`address-pick ${!onCredit ? "active" : ""}`} onClick={() => setOnCredit(false)} data-testid="checkout-pay-cash">
-                  <b><Banknote size={14} className="inline y" /> À la livraison</b><div className="meta">En espèces au livreur</div>
+                  <b><Banknote size={14} className="inline y" /> {home ? "À la livraison" : "Au retrait"}</b><div className="meta">{home ? "En espèces au livreur" : "En espèces"}</div>
                 </button>
                 <button type="button" aria-pressed={onCredit} className={`address-pick ${onCredit ? "active" : ""}`} onClick={() => setOnCredit(true)} data-testid="checkout-pay-credit">
                   <b><CreditCard size={14} className="inline y" /> {splits.length ? "En plusieurs fois" : "Demander un crédit"}</b><div className="meta">Sous réserve d'accord de WMARKET</div>
@@ -206,7 +214,7 @@ export default function Checkout() {
               </div>}
             </div>
           )}
-          <div className="flex items-center gap-2 meta mb-5"><Banknote size={15} className="y" /> {asking ? "WMARKET étudie ta demande après la commande. Sans accord, tu paies en espèces au livreur." : "Tu paies en espèces au livreur à la réception."}</div>
+          <div className="flex items-center gap-2 meta mb-5"><Banknote size={15} className="y" /> {asking ? `WMARKET étudie ta demande après la commande. Sans accord, tu paies en espèces ${home ? "au livreur" : "au retrait"}.` : home ? "Tu paies en espèces au livreur à la réception." : "Tu paies en espèces en retirant ta commande."}</div>
           <button className="btn btn-primary w-full" disabled={loading} data-testid="checkout-submit-button">{loading ? "Envoi…" : `Confirmer · ${tnd(total)}`}</button>
         </form>
         <div className="panel h-fit" data-testid="checkout-summary">
@@ -220,7 +228,7 @@ export default function Checkout() {
           ))}
           <div className="mt-4">
             <div className="line"><span>Sous-total</span><span>{tnd(subtotal)}</span></div>
-            <div className="line"><span>Livraison</span><span>{delivery === 0 ? "Gratuite" : tnd(delivery)}</span></div>
+            <div className="line"><span>{choice.label}</span><span>{delivery === 0 ? (choice.point ? "Gratuit" : "Gratuite") : tnd(delivery)}</span></div>
             {tier && <div className="line"><span>Réduction fidélité · {pts(tier.points)}</span><span className="y" data-testid="checkout-loyalty-discount">−{tnd(discount)}</span></div>}
             {!tier && promoOk && <div className="line"><span>Code promo · {promoOk.code}</span><span className="y" data-testid="checkout-promo-discount">−{tnd(discount)}</span></div>}
             <div className="line total"><span>Total</span><b data-testid="checkout-total">{tnd(total)}</b></div>

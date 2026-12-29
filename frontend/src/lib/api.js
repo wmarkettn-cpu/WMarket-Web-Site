@@ -127,7 +127,8 @@ export const todayTn = () => new Date(Date.now() + 3600e3).toISOString().slice(0
 
 export const DELIVERY_FEE = 8;
 export const FREE_DELIVERY_FROM = 500;
-export const deliveryFor = (subtotal) => (subtotal === 0 || subtotal >= FREE_DELIVERY_FROM ? 0 : DELIVERY_FEE);
+/** `point`: the shop or the relay point where the client collects the order, with its own fee. */
+export const deliveryFor = (subtotal, point) => (subtotal === 0 || subtotal >= FREE_DELIVERY_FROM ? 0 : point ? point.fee : DELIVERY_FEE);
 
 export function useAuthedApi() {
   const { getToken } = useAuth();

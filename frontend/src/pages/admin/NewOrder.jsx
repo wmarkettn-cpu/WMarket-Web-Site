@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { X, Search, Plus, Minus, Trash2, ShoppingBag } from "lucide-react";
-import { useAuthedApi, tnd, imgUrl, deliveryFor, GOUVERNORATS, apiError } from "@/lib/api";
+import { useAuthedApi, tnd, imgUrl, GOUVERNORATS, apiError } from "@/lib/api";
+import DeliveryChoice, { useDelivery } from "@/components/shop/DeliveryChoice";
 import LocalityPicker from "@/components/shop/LocalityPicker";
 import { notifFailures } from "@/pages/admin/orderUtils";
 
@@ -60,7 +61,8 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
   const remove = (k) => setLines(lines.filter((_, j) => j !== k));
 
   const subtotal = lines.reduce((s, l) => s + l.product.price * l.qty, 0);
-  const delivery = deliveryFor(subtotal);
+  const choice = useDelivery(customer.city, subtotal);
+  const { way, fee: delivery } = choice;
   const total = subtotal + delivery;
 
   const submit = async (e) => {
@@ -71,7 +73,7 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
     try {
       const order = await api("post", "/admin/orders", {
         items: lines.map((l) => ({ product_id: l.product.id, qty: l.qty, option: l.option })),
-        customer, email: email.trim(), confirm, notify: notifyClient, admin_note: adminNote, whatsapp_consent: consent, preorder_id: preorder?.id,
+        customer, ...choice.body, email: email.trim(), confirm, notify: notifyClient, admin_note: adminNote, whatsapp_consent: consent, preorder_id: preorder?.id,
       });
       notifFailures(order.notifications).forEach((m) => toast.error(m));
       toast.success(`Commande ${order.number} créée · ${tnd(order.total)}`);
@@ -91,7 +93,7 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
           <div className="od-note">{preorder ? (
             <>La commande apparaîtra dans l'espace client de {preorder.customer.full_name}, avec ses points fidélité. Demande l'adresse de livraison.
               {preorder.offer && <> Offre acceptée : <b>{tnd(preorder.offer.total)}</b>, livraison {tnd(preorder.offer.delivery_fee)} comprise. Vérifie que le total correspond.</>}</>
-          ) : <>Commande saisie pour un client sans compte (téléphone, WhatsApp, boutique). Elle n'est liée à aucun compte : pas de points fidélité ni d'espace client. Paiement à la livraison.</>}</div>
+          ) : <>Commande saisie pour un client sans compte (téléphone, WhatsApp, boutique). Elle n'est liée à aucun compte : pas de points fidélité ni d'espace client. Paiement à la livraison ou au retrait.</>}</div>
 
           {/* Articles */}
           <div className="od-box">
@@ -139,7 +141,7 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
                 ))}
                 <div className="mt-3">
                   <div className="line"><span>Sous-total</span><span>{tnd(subtotal)}</span></div>
-                  <div className="line"><span>Livraison</span><span>{delivery === 0 ? "Gratuite" : tnd(delivery)}</span></div>
+                  <div className="line"><span>{choice.label}</span><span>{delivery === 0 ? (choice.point ? "Gratuit" : "Gratuite") : tnd(delivery)}</span></div>
                   <div className="line total"><span>Total à encaisser</span><b data-testid="admin-new-order-total">{tnd(total)}</b></div>
                 </div>
               </div>
@@ -161,6 +163,9 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
                 {GOUVERNORATS.map((g) => <option key={g}>{g}</option>)}
               </select>
             </Field>
+            <DeliveryChoice choice={choice} testid="admin-new-order-delivery" />
+            {!choice.relays.length && <p className="meta mb-3">Aucun point relais dans le gouvernorat {customer.city}.</p>}
+            {way === "domicile" && <>
             <LocalityPicker gouvernorat={customer.city} value={customer.locality_id} onChange={pickLocality} testid="admin-new-order-locality" />
             <div className="grid sm:grid-cols-3 gap-x-4">
               <Field label="Délégation"><input className="input" value={customer.delegation} onChange={set("delegation")} /></Field>
@@ -168,6 +173,7 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
               <Field label="Code postal"><input className="input" value={customer.postal_code} onChange={set("postal_code")} pattern="\d{4}" maxLength={4} inputMode="numeric" title="4 chiffres" /></Field>
             </div>
             <Field label="Adresse détaillée *"><input className="input" required minLength={4} value={customer.address} onChange={set("address")} placeholder="Rue, numéro, immeuble, étage…" data-testid="admin-new-order-address" /></Field>
+            </>}
             <Field label="Note du client (visible sur le bon de livraison)"><textarea className="input" value={customer.note} onChange={set("note")} /></Field>
             <Field label="Note interne (admin uniquement)"><textarea className="input" maxLength={2000} value={adminNote} onChange={(e) => setAdminNote(e.target.value)} /></Field>
           </div>

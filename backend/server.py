@@ -36,7 +36,7 @@ try:
     from backend import product_import, notify, loyalty, reviews, notifications
     from backend import first_delivery as fd
     from backend import categories as shop_categories
-    from backend import settlements, finance, expenses, catalogue_stats, reorder, risk, promos, preorders
+    from backend import settlements, finance, expenses, catalogue_stats, reorder, risk, promos, preorders, pickup_points
     from backend import credits, credit_export, credit_import, account_summary, link_reader
     from backend import discounts
     from backend import import_products as product_imports
@@ -66,6 +66,7 @@ except ModuleNotFoundError:
     import link_reader
     import discounts
     import preorders
+    import pickup_points
     import stock
     import users_admin
     import rate_limit
@@ -242,6 +243,7 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created"),
         IndexModel([("created_at", DESCENDING)], name="created_desc"),
     ],
+    "relay_points": [IndexModel([("id", ASCENDING)], name="id", unique=True)],
     "categories": [IndexModel([("slug", ASCENDING)], name="slug", unique=True)],
     "promo_codes": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
@@ -605,9 +607,18 @@ class DeliveryIn(BaseModel):
     note: str = Field(default="", max_length=500)  # shown to the client
 
 
-class OrderIn(BaseModel):
+class OrderCustomerIn(CustomerIn):
+    address: str = ""  # only needed for a delivery at home (checked_customer)
+
+
+class DeliveryChoiceIn(BaseModel):
+    delivery: Literal["domicile", "boutique", "relais"] = "domicile"
+    relay_id: Optional[str] = Field(default=None, max_length=64)  # with « relais »
+
+
+class OrderIn(DeliveryChoiceIn):
     items: List[OrderItemIn] = Field(min_length=1)
-    customer: CustomerIn
+    customer: OrderCustomerIn
     loyalty_tier: Optional[str] = Field(default=None, max_length=40)  # points converted into a discount
     promo_code: Optional[str] = Field(default=None, max_length=40)  # not with a loyalty discount
     whatsapp_consent: Optional[bool] = None  # the checkout box; None = not asked (order edited later)
@@ -615,10 +626,10 @@ class OrderIn(BaseModel):
     credit_split: Optional[int] = Field(default=None, ge=2, le=4)  # with credit_request: in this many payments
 
 
-class AdminOrderIn(BaseModel):
+class AdminOrderIn(DeliveryChoiceIn):
     """An order the shop enters for a client who has no account (phone, WhatsApp, shop counter...)."""
     items: List[OrderItemIn] = Field(min_length=1, max_length=50)
-    customer: CustomerIn
+    customer: OrderCustomerIn
     email: str = Field(default="", max_length=200, pattern=r"^(|[^@\s]+@[^@\s]+\.[^@\s]+)$")  # optional
     confirm: bool = False  # created directly as « confirmée » (stock taken now)
     notify: bool = True  # tell the client (e-mail and WhatsApp, whichever is available)
@@ -720,8 +731,9 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def delivery_for(subtotal: float) -> float:
-    return 0.0 if subtotal >= FREE_DELIVERY_FROM else DELIVERY_FEE
+def delivery_for(subtotal: float, point: Optional[dict] = None) -> float:
+    """`point`: where the client collects the order (pickup_points.py), with its own fee; free above the same amount."""
+    return 0.0 if subtotal >= FREE_DELIVERY_FROM else point["fee"] if point else DELIVERY_FEE
 
 # ---------- Products: rules shared by the shop and the back-office ----------
 PRODUCT_DEFAULTS = {"sku": "", "name_ar": "", "brand": "", "subcategory": "", "promo_price": None, "promo_start": None,
@@ -1155,9 +1167,14 @@ CLIENT_HIDDEN = {"_id": 0, "costs": 0, "phone_key": 0, "cash_collected": 0, "adm
                  "created_by": 0, "source": 0, "discount_log": 0, "discount_documents": 0, "whatsapp_consent": 0}  # these name the staff member who entered the order
 
 
-async def checked_customer(c: CustomerIn) -> dict:
-    """The order's customer block; a First Delivery locality must exist and be in the chosen gouvernorat."""
+async def checked_customer(c: CustomerIn, point: Optional[dict] = None) -> dict:
+    """The order's customer block; a First Delivery locality must exist and be in the chosen gouvernorat.
+    `point`: where the client collects the order, which takes the place of the address."""
     d = c.model_dump()
+    if point:
+        return pickup_points.on_customer(d, point)
+    if len(d["address"].strip()) < 4:
+        raise HTTPException(status_code=400, detail="Indique l'adresse de livraison")
     d["locality_id"] = await fd.check_locality(db, d.get("locality_id"), d["city"])
     return d
 
@@ -1171,9 +1188,10 @@ def client_view(order: dict) -> dict:
     return o
 
 
-def order_totals(subtotal: float, redeem: Optional[dict], promo: Optional[dict] = None, rule: Optional[dict] = None) -> dict:
+def order_totals(subtotal: float, redeem: Optional[dict], promo: Optional[dict] = None, rule: Optional[dict] = None,
+                 point: Optional[dict] = None) -> dict:
     """Amounts of an order: free delivery is decided on the articles, before any discount. `rule`: the shop's own (discounts.py)."""
-    delivery = delivery_for(subtotal)
+    delivery = delivery_for(subtotal, point)
     discount = (redeem or {}).get("discount", 0)
     if discount > subtotal:
         raise HTTPException(status_code=400, detail="La réduction fidélité dépasse le montant des articles")
@@ -1227,10 +1245,12 @@ async def check_promo(body: PromoCheckIn, member: dict = Depends(current_member)
 
 @api_router.post("/orders")
 async def create_order(body: OrderIn, member: dict = Depends(current_member)):
-    if body.credit_request is not None and not await credits.may_ask(db, member["user_id"], body.customer.model_dump()):
+    point = await pickup_points.choose(db, body.delivery, body.relay_id, body.customer.city)
+    customer = await checked_customer(body.customer, point)
+    # On the place the order really goes to: collecting it at the shop is not being delivered in an open area
+    if body.credit_request is not None and not await credits.may_ask(db, member["user_id"], customer):
         raise HTTPException(status_code=403, detail=credits.NOT_ALLOWED)
     items, subtotal = await priced_items(body.items)
-    customer = await checked_customer(body.customer)
     await loyalty.ensure_account(db, member["user_id"], member.get("email", ""), body.customer.full_name)
     redeem, min_balance, promo = None, 0, None
     if body.promo_code and body.promo_code.strip():
@@ -1240,14 +1260,14 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
     if body.loyalty_tier:
         settings = await loyalty.load_settings(db)
         redeem, min_balance = loyalty.redemption(settings["tiers"], body.loyalty_tier, subtotal), settings["min_balance"]
-    totals = order_totals(subtotal, redeem, promo)
+    totals = order_totals(subtotal, redeem, promo, point=point)
     if body.credit_request is not None and body.credit_split:
         await credits.check_split(db, body.credit_split, totals["total"])
     number = await new_order_number()
     created = now_iso()
     order = {
         "id": str(uuid.uuid4()), "number": number, "user_id": member["user_id"],
-        "email": member.get("email", ""), "items": items, "customer": customer, **totals,
+        "email": member.get("email", ""), "items": items, "customer": customer, **totals, "pickup_point": point,
         "loyalty": redeem, "promo": promo, "phone_key": risk.phone_key(customer["phone"]), "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
         "history": [{"status": "en_attente", "at": created, "by": "client"}],
         "admin_note": "", "notifications": [], "stock_taken": False,
@@ -1333,10 +1353,11 @@ async def update_my_order(order_id: str, body: OrderIn, member: dict = Depends(c
     # The points discount or the promo code chosen at checkout is kept (it cannot be changed here)
     promo = current.get("promo") and promos.snapshot(current["promo"], subtotal)
     rule = current.get("admin_discount_rule")  # the shop's discount follows the new articles
-    totals = order_totals(subtotal, current.get("loyalty"), promo, rule)
+    point = current.get("pickup_point")  # chosen with the shop: it cannot be changed here
+    totals = order_totals(subtotal, current.get("loyalty"), promo, rule, point)
     log = rule and totals["admin_discount"] != current["admin_discount"] and discounts.entry(
         "recalculee", rule, totals["admin_discount"], current["total"], totals["total"], "client", "Commande modifiée par le client")
-    return await _client_change(current, {"items": items, "customer": await checked_customer(body.customer), "promo": promo,
+    return await _client_change(current, {"items": items, "customer": await checked_customer(body.customer, point), "promo": promo,
                                           "phone_key": risk.phone_key(body.customer.phone), **totals,
                                           **consent_record(body.whatsapp_consent, body.customer.phone, "checkout", "client")}, "modifiee", log)
 
@@ -2183,12 +2204,13 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(orders_on
     pre = await preorders.get(db, body.preorder_id) if body.preorder_id else None
     if pre:
         preorders.check_convertible(pre, {i.product_id for i in body.items})
+    point = await pickup_points.choose(db, body.delivery, body.relay_id, body.customer.city)
     items, subtotal = await priced_items(body.items)
-    customer = await checked_customer(body.customer)
+    customer = await checked_customer(body.customer, point)
     by, created = _by(admin), now_iso()
     order = {
         "id": str(uuid.uuid4()), "number": await new_order_number(), "user_id": pre["user_id"] if pre else None,
-        "email": body.email.strip().lower(), "items": items, "customer": customer, **order_totals(subtotal, None),
+        "email": body.email.strip().lower(), "items": items, "customer": customer, **order_totals(subtotal, None, point=point), "pickup_point": point,
         "loyalty": None, "phone_key": risk.phone_key(customer["phone"]), "payment": "cash_on_delivery", "status": "en_attente", "created_at": created,
         "history": [{"status": "en_attente", "at": created, "by": by, "action": "creee_admin"}],
         "admin_note": body.admin_note.strip(), "notifications": [], "stock_taken": False,
@@ -2218,6 +2240,85 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(orders_on
         await db.orders.update_one({"id": order["id"]}, {"$push": {"notifications": {"$each": sent}}})
         order["notifications"] = sent
     return with_refs((await risk.attach(db, [order]))[0])
+
+
+# ---------- Collected at the shop or at a relay point (pickup_points.py) ----------
+class PickupShopIn(BaseModel):
+    enabled: bool
+    address: str = Field(min_length=4, max_length=200)
+    gouvernorat: str
+    phone: str = Field(default="", max_length=30)
+    hours: str = Field(default="", max_length=200)
+
+
+class RelayPointIn(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    gouvernorat: str
+    address: str = Field(min_length=4, max_length=200)
+    fee: float = Field(ge=0, le=1000)
+    phone: str = Field(default="", max_length=30)
+    hours: str = Field(default="", max_length=200)
+    delegation: str = Field(default="", max_length=80)
+    locality: str = Field(default="", max_length=80)
+    locality_id: Optional[int] = Field(default=None, ge=1)  # First Delivery locality: the carrier can then bring the parcel there
+    active: bool = True
+
+
+pickup_settings_only = require_permission("settings.manage")
+
+
+async def pickup_fields(body: BaseModel) -> dict:
+    values = {k: v.strip() if isinstance(v, str) else v for k, v in body.model_dump().items()}
+    if values["gouvernorat"] not in GOUVERNORATS:
+        raise HTTPException(status_code=400, detail="Gouvernorat invalide")
+    if len(values["address"]) < 4 or len(values.get("name", "ok")) < 2:
+        raise HTTPException(status_code=400, detail="Indique le nom et l'adresse")
+    if "fee" in values:
+        values["fee"] = settlements.money(values["fee"])
+        values["locality_id"] = await fd.check_locality(db, values["locality_id"], values["gouvernorat"])
+    return values
+
+
+async def pickup_saved(admin: dict, label: str) -> dict:
+    await users_admin.log(db, admin, "settings.update", details={"label": label})
+    return await pickup_points.overview(db)
+
+
+@api_router.get("/pickup-points")
+async def offered_pickup_points():
+    """For the order forms: the shop, if clients can collect there, and the relay points in use."""
+    return await pickup_points.offered(db)
+
+
+@api_router.get("/admin/orders/pickup-points")
+async def get_pickup_points(_: dict = Depends(orders_only)):
+    return await pickup_points.overview(db)
+
+
+@api_router.put("/admin/settings/pickup/shop")
+async def save_pickup_shop(body: PickupShopIn, admin: dict = Depends(pickup_settings_only)):
+    await pickup_points.save_shop(db, await pickup_fields(body))
+    return await pickup_saved(admin, f"Retrait en boutique {'activé' if body.enabled else 'désactivé'}")
+
+
+@api_router.post("/admin/settings/pickup/relays", status_code=201)
+async def add_relay_point(body: RelayPointIn, admin: dict = Depends(pickup_settings_only)):
+    values = await pickup_fields(body)
+    await pickup_points.save_relay(db, values)
+    return await pickup_saved(admin, f"Point relais ajouté : {values['name']} ({values['gouvernorat']}, {values['fee']:g} DT)")
+
+
+@api_router.put("/admin/settings/pickup/relays/{relay_id}")
+async def update_relay_point(relay_id: str, body: RelayPointIn, admin: dict = Depends(pickup_settings_only)):
+    values = await pickup_fields(body)
+    await pickup_points.save_relay(db, values, relay_id)
+    return await pickup_saved(admin, f"Point relais modifié : {values['name']} ({values['gouvernorat']}, {values['fee']:g} DT)")
+
+
+@api_router.delete("/admin/settings/pickup/relays/{relay_id}")
+async def delete_relay_point(relay_id: str, admin: dict = Depends(pickup_settings_only)):
+    r = await pickup_points.delete_relay(db, relay_id)
+    return await pickup_saved(admin, f"Point relais supprimé : {r['name']} ({r['gouvernorat']})")
 
 
 # ---------- Discount given by the shop (discounts.py) ----------
@@ -2364,11 +2465,30 @@ async def create_web_preorder(body: WebPreorderIn, member: dict = Depends(curren
     return preorders.client_view(doc)
 
 
+async def limit_readings(member: dict) -> None:
+    """Links and screenshots count together: they share the AI's quota."""
+    await rate_limit.enforce(db, f"link:{member['user_id']}", link_reader.PER_MINUTE)
+    await rate_limit.enforce(db, f"link-day:{member['user_id']}", link_reader.PER_DAY, 86400)
+
+
+@api_router.post("/preorders/web/read-shot")
+async def read_web_shot(file: UploadFile = File(...), member: dict = Depends(current_member)):
+    """Same as read_web_link, from a screenshot of the article. The picture is not kept."""
+    await limit_readings(member)
+    data = await file.read(product_vision.MAX_PHOTO_BYTES + 1)
+    ctype = sniff_image(data)
+    if ctype not in product_vision.PHOTO_TYPES or len(data) > product_vision.MAX_PHOTO_BYTES:
+        raise HTTPException(status_code=400, detail="Capture trop lourde ou format non pris en charge (JPEG, PNG ou WebP)")
+    try:
+        return await link_reader.read_shot(data, ctype, await ai_provider())
+    except link_reader.LinkError:
+        raise HTTPException(status_code=422, detail=link_reader.UNREADABLE_SHOT)
+
+
 @api_router.post("/preorders/web/read")
 async def read_web_link(body: WebLinkIn, member: dict = Depends(current_member)):
     """Proposes the name and the choices of an article from its link. Saves nothing."""
-    await rate_limit.enforce(db, f"link:{member['user_id']}", link_reader.PER_MINUTE)
-    await rate_limit.enforce(db, f"link-day:{member['user_id']}", link_reader.PER_DAY, 86400)
+    await limit_readings(member)
     try:
         return await link_reader.read(body.url, await ai_provider())
     except link_reader.LinkError:
@@ -3922,7 +4042,7 @@ async def carrier_localities(gouvernorat: Optional[str] = None, q: Optional[str]
 
 async def _to_ship(limit: int = 200) -> list:
     """FD-US-033: confirmed orders with no shipment at the carrier yet, and why each one can or cannot be sent."""
-    query = {"status": {"$in": ["confirmee", "en_preparation"]}, "$or": [{"shipment": None}, {"shipment.status": {"$in": ["failed", "unknown", "cancelled"]}}]}
+    query = {"status": {"$in": ["confirmee", "en_preparation"]}, "pickup_point.type": {"$ne": "boutique"}, "$or": [{"shipment": None}, {"shipment.status": {"$in": ["failed", "unknown", "cancelled"]}}]}
     orders = await db.orders.find(query, {"_id": 0, "id": 1, "number": 1, "customer": 1, "total": 1, "status": 1, "items": 1,
                                           "created_at": 1, "shipment": 1, "credit": 1}).sort("created_at", 1).to_list(limit)
     ids = {o["customer"].get("locality_id") for o in orders if o.get("customer", {}).get("locality_id")}

@@ -33,7 +33,7 @@ export default function CollectPanel({ order: o, notify, onUpdated }) {
   if (o.status === "annulee" || cashDue(o) <= 0 || withCarrier(o.shipment)) return null;
   const deliver = o.status !== "livree";
   const due = Math.round((cashDue(o) - (f?.pickup ? o.delivery_fee : 0)) * 1000) / 1000;
-  if (!f) return <button className="btn btn-ghost btn-sm mt-2" onClick={() => setF({ method: "especes", date: todayTn(), note: "", pickup: deliver && o.delivery_fee > 0 })} data-testid="admin-order-collect-open"><Banknote size={13} /> Encaisser sans livraison</button>;
+  if (!f) return <button className="btn btn-ghost btn-sm mt-2" onClick={() => setF({ method: "especes", date: todayTn(), note: "", pickup: deliver && o.delivery_fee > 0 && !o.pickup_point })} data-testid="admin-order-collect-open"><Banknote size={13} /> Encaisser sans livraison</button>;
   return (
     <form className="od-box mt-3" data-testid="admin-order-collect-form"
       onSubmit={(e) => { e.preventDefault(); send({ ...f, collected: true, deliver, notify: deliver && notify }, `${o.number} : ${tnd(due)} encaissés`); }}>
