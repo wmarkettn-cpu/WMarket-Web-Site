@@ -11,7 +11,7 @@ const ACTIONS = {
   demande: "Demande créée", acceptation: "Crédit accepté", refus: "Demande refusée", echeancier: "Échéancier modifié", paiement: "Paiement reçu", paiement_annule: "Paiement annulé",
   import: "Repris du fichier Excel", solde: "Crédit soldé", remise: "Remise accordée", annulation: "Crédit annulé", document_ajoute: "Document ajouté", document_retire: "Document retiré",
 };
-const MESSAGE_KINDS = { acceptation: "Accord", refus: "Refus", paiement: "Paiement reçu", echeancier: "Nouvelles dates", rappel: "Rappel", retard: "Retard", libre: "Message" };
+const MESSAGE_KINDS = { acceptation: "Accord", refus: "Refus", paiement: "Paiement reçu", echeancier: "Nouvelles dates", rappel: "Rappel", retard: "Retard", bilan: "Bilan des crédits", libre: "Message" };
 
 export const saveBlob = (blob, name) => {
   const a = document.createElement("a");
@@ -110,6 +110,20 @@ function WaiveForm({ c, act }) {
   );
 }
 
+/** Messages already sent, newest first, with what became of each. */
+export const SentMessages = ({ list }) => (
+  <ul className="timeline mt-3">
+    {[...list].reverse().map((m, k) => (
+      <li key={k}><b>{MESSAGE_KINDS[m.kind] || m.kind}</b> <span className="meta">{fmtDateTime(m.at)} · {m.by}</span>
+        <div className="text-sm" style={{ whiteSpace: "pre-line" }}>{m.text}</div>
+        {m.site && <span className="notif-chip ok">Site</span>}{" "}
+        {m.sent.map((n, i) => <span key={i} className={`notif-chip ${n.ok ? "ok" : "ko"}`} title={n.error}>{n.channel === "whatsapp" ? "WhatsApp" : "E-mail"} {n.ok ? "envoyé" : "échec"}</span>)}
+        {!m.site && !m.sent.length && <span className="meta">Aucun canal disponible : le client n'a rien reçu.</span>}
+      </li>
+    ))}
+  </ul>
+);
+
 function Messages({ c, act }) {
   const [text, setText] = useState("");
   const due = c.late_amount || c.next_due?.amount;
@@ -126,16 +140,7 @@ function Messages({ c, act }) {
         </div>
         <p className="meta mt-2">« Envoyer » passe par l'e-mail{c.user_id ? " et les notifications du site" : ""}. Le rappel part aussi sur WhatsApp, une fois son modèle approuvé par Meta.</p>
       </div>
-      <ul className="timeline mt-3">
-        {[...c.messages].reverse().map((m, k) => (
-          <li key={k}><b>{MESSAGE_KINDS[m.kind] || m.kind}</b> <span className="meta">{fmtDateTime(m.at)} · {m.by}</span>
-            <div className="text-sm" style={{ whiteSpace: "pre-line" }}>{m.text}</div>
-            {m.site && <span className="notif-chip ok">Site</span>}{" "}
-            {m.sent.map((n, i) => <span key={i} className={`notif-chip ${n.ok ? "ok" : "ko"}`} title={n.error}>{n.channel === "whatsapp" ? "WhatsApp" : "E-mail"} {n.ok ? "envoyé" : "échec"}</span>)}
-            {!m.site && !m.sent.length && <span className="meta">Aucun canal disponible : le client n'a rien reçu.</span>}
-          </li>
-        ))}
-      </ul>
+      <SentMessages list={c.messages} />
     </>
   );
 }

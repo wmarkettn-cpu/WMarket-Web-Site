@@ -285,7 +285,7 @@ async def clients(db, q: str, today: str, allowed: bool = False) -> List[dict]:
         flt = {"$or": [{"name": rx}, {"phone": rx}, {"email": rx}, *([{"phone_key": k}] if (k := phone_key(q)) else [])]}
     if allowed:
         flt["allowed"] = True
-    found = await db.credit_clients.find(flt, {"_id": 0}).sort("created_at", -1).to_list(500)
+    found = await db.credit_clients.find(flt, {"_id": 0, "messages": 0}).sort("created_at", -1).to_list(500)
     cfg, by_client = await load_settings(db), {}
     async for c in db.credits.find({"client_id": {"$in": [x["id"] for x in found]}, "status": {"$in": list(LIVE)}}, {"_id": 0, "history": 0}):
         by_client.setdefault(c["client_id"], []).append(view(c, today))
@@ -693,8 +693,47 @@ async def todo(db, today: str) -> int:
 
 async def detail(db, c: dict, today: str) -> dict:
     client = await get_client(db, c["client_id"])
+    client.pop("messages", None)
     order = await db.orders.find_one({"id": c["order_id"]}, {**ORDER_FIELDS, "items": 1})
     return {**view(c, today), "client": {**client, **await standing(db, client)}, "order": order and {**order, "cash_due": cash_due(order)}}
+
+
+# ---------- Message about all the credits of a client ----------
+def summary(client: dict, rows: List[dict]) -> Optional[dict]:
+    """Same shape as message(): where the client stands, all credits together. None when they owe nothing."""
+    mine = sorted((v for v in rows if v["status"] == "active" and v["balance"] > 0), key=lambda v: v["created_at"])
+    if not mine:
+        return None
+    total, late = dt(money(sum(v["balance"] for v in mine))), money(sum(v["late_amount"] for v in mine))
+    count = f"{len(mine)} crédit{'s' if len(mine) > 1 else ''}"
+    if late:
+        point = f"{dt(late)} en retard depuis le {fr(min(v['late_since'] for v in mine if v['late_amount']))}"
+    elif coming := [v["next_due"] for v in mine if v["next_due"]]:
+        day = min(n["due"] for n in coming)
+        point = f"prochain paiement de {dt(money(sum(n['amount'] for n in coming if n['due'] == day)))} au plus tard le {fr(day)}"
+    else:
+        point = "tu paies librement, à ton rythme"
+
+    def line(v: dict) -> str:
+        n = v["next_due"]
+        when = (f", dont {dt(v['late_amount'])} en retard depuis le {fr(v['late_since'])}" if v["late_amount"]
+                else f", prochain paiement de {dt(n['amount'])} au plus tard le {fr(n['due'])}" if n else "")
+        return f"- {v['number']}{f' ({subject(v)})' if subject(v) else ''} : reste {dt(v['balance'])}{when}"
+    text = "\n".join([f"Reste à payer au total : {total} ({count}).", f"{point[0].upper()}{point[1:]}.", "", *map(line, mine), "",
+                      "Contacte-nous si tu as une question ou une difficulté."])
+    return {"title": "Le point sur tes crédits WMARKET", "text": text, "template": "wmarket_credit_bilan",
+            "params": [client["name"], count, total, point]}
+
+
+async def last_contact(db, client: dict) -> dict:
+    """The latest order of this client: its e-mail, and whether they accept WhatsApp messages."""
+    ids = [i for i in await db.credits.distinct("order_id", {"client_id": client["id"]}) if i]
+    who = [{"id": {"$in": ids}}, *([{"user_id": client["user_id"]}] if client.get("user_id") else [])]
+    return await db.orders.find_one({"$or": who}, {"_id": 0, "email": 1, "whatsapp_consent": 1}, sort=[("created_at", -1)]) or {}
+
+
+async def add_client_message(db, client_id: str, entry: dict) -> None:
+    await db.credit_clients.update_one({"id": client_id}, {"$push": {"messages": {"$each": [entry], "$slice": -100}}})
 
 
 # ---------- Reminders ----------

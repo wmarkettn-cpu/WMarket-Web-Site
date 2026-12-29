@@ -6,7 +6,8 @@ Types:
 - `new_product`, sent by the shop from the product form to every client to announce a product. It is
   counted until read, and removed once the product is no longer on sale.
 - `offer`, the shop's answer to a quote request (preorders.py). One per request: a new offer makes it unread again.
-- `credit`, the news of a client credit (credits.py). One per credit: the latest news replaces the one before.
+- `credit`, the news of a client credit (credits.py). One per credit, and one per client for all their
+  credits together: the latest news replaces the one before.
 
 A notification is keyed by (user_id, type, order_id), unique: a review request is created once per order,
 a product announcement once per product and client (its key `order_id` is « produit:<product id> »),
@@ -86,9 +87,18 @@ async def prune_review_requests(db, user_id: str) -> None:
 
 
 async def add_credit(db, credit: dict, news: dict) -> None:
-    key = {"user_id": credit["user_id"], "type": CREDIT, "order_id": f"credit:{credit['id']}"}
+    await _credit_news(db, credit["user_id"], f"credit:{credit['id']}", credit["number"], news)
+
+
+async def add_credit_client(db, client: dict, news: dict) -> None:
+    """News about all the credits of a client: one per client, apart from those of each credit."""
+    await _credit_news(db, client["user_id"], f"credit-client:{client['id']}", "", news)
+
+
+async def _credit_news(db, user_id: str, about: str, number: str, news: dict) -> None:
+    key = {"user_id": user_id, "type": CREDIT, "order_id": about}
     await db.notifications.update_one(key, {
-        "$set": {"title": news["title"], "message": news["text"][:300], "order_number": credit["number"], "link": "/compte?tab=credits",
+        "$set": {"title": news["title"], "message": news["text"][:300], "order_number": number, "link": "/compte?tab=credits",
                  "created_at": now_iso(), "read_at": None, "done_at": None},
         "$setOnInsert": {"id": str(uuid.uuid4())}}, upsert=True)
 

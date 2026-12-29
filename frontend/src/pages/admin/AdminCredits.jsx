@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Download, FileText, Plus, Search, Trash2, Upload, X } from "lucide-react";
+import { Download, FileText, MessageCircle, Plus, Search, Send, Trash2, Upload, X } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useAuthedApi, can, apiError, fmtDate, tnd, todayTn, CREDIT_STATUS_LABELS, CREDIT_TONES, STATUS_LABELS } from "@/lib/api";
-import CreditDetail, { CREDITS_URL as URL, saveBlob } from "@/pages/admin/CreditDetail";
+import CreditDetail, { CREDITS_URL as URL, SentMessages, saveBlob } from "@/pages/admin/CreditDetail";
 import CreditImport from "@/pages/admin/CreditImport";
 import { tick } from "@/pages/admin/PeriodPicker";
+import { notifFailures, notifSentVia, waPhone } from "@/pages/admin/orderUtils";
 
 const NO_CLIENT = { name: "", phone: "", email: "", address: "", note: "", user_id: null, limit: null, blocked: false, allowed: false };
 const AGES = { "1-30": "1 à 30 jours", "31-60": "31 à 60 jours", "61-90": "61 à 90 jours", "90+": "Plus de 90 jours" };
@@ -158,6 +159,50 @@ function ClientForm({ client, onClose, onSaved }) {
   );
 }
 
+const CHANNELS = [["site", "Notification sur le site"], ["email", "E-mail"], ["whatsapp", "WhatsApp"]];
+
+/** One message about all the credits of the client, by every channel or only some. */
+function ClientNotice({ c, onSent }) {
+  const api = useAuthedApi();
+  const [kind, setKind] = useState(c.summary ? "bilan" : "libre");
+  const [text, setText] = useState("");
+  const [off, setOff] = useState([]); // channels the shop unticked
+  const [busy, setBusy] = useState(false);
+  const problem = (k) => c.reach.problems[k] || (k === "whatsapp" && kind === "libre" && !c.reach.chat ? "message libre possible seulement si le client a écrit dans les dernières 24 h" : "");
+  const channels = CHANNELS.map(([k]) => k).filter((k) => !problem(k) && !off.includes(k));
+  const body = kind === "bilan" ? c.summary : text.trim();
+  const send = async () => {
+    setBusy(true);
+    try {
+      const n = await api("post", `${URL}/clients/${c.id}/message`, { kind, text, channels });
+      const last = n.messages[n.messages.length - 1];
+      notifFailures(last.sent).forEach((m) => toast.error(m));
+      const via = [last.site && "le site", notifSentVia(last.sent)].filter(Boolean).join(", ");
+      if (via) { toast.success(`Client prévenu par ${via}`); setText(""); }
+      onSent(n);
+    } catch (e) { toast.error(apiError(e)); } finally { setBusy(false); }
+  };
+  return (
+    <div className="od-box mb-4" data-testid="credit-client-notice">
+      <h4 className="display mb-2" style={{ fontSize: 16 }}>Notifier le client</h4>
+      <div className="flex gap-2 flex-wrap mb-3">
+        {[["bilan", "Bilan de ses crédits"], ["libre", "Message libre"]].map(([k, l]) => <button key={k} type="button" disabled={k === "bilan" && !c.summary} className={`pill pill-sm ${kind === k ? "active" : ""}`} onClick={() => setKind(k)} data-testid={`credit-notice-${k}`}>{l}</button>)}
+      </div>
+      {kind === "bilan" ? <div className="od-note mb-3" style={{ whiteSpace: "pre-line", maxHeight: 220, overflowY: "auto" }} data-testid="credit-notice-preview">{c.summary}</div>
+        : <textarea className="input mb-3" rows={3} maxLength={1000} value={text} onChange={(e) => setText(e.target.value)} placeholder="Écrire au client…" aria-label="Message au client" data-testid="credit-notice-text" />}
+      {CHANNELS.map(([k, l]) => (
+        <div key={k} className="mb-2"><label className="check"><input type="checkbox" checked={channels.includes(k)} disabled={!!problem(k)} onChange={(e) => setOff(e.target.checked ? off.filter((x) => x !== k) : [...off, k])} data-testid={`credit-notice-channel-${k}`} />
+          <span>{l}{problem(k) && <span className="meta"> ({problem(k)})</span>}</span></label></div>
+      ))}
+      <div className="flex gap-2 flex-wrap mt-2">
+        <button type="button" className="btn btn-primary btn-sm" disabled={busy || !body || !channels.length} onClick={send} data-testid="credit-notice-send"><Send size={13} /> {busy ? "Envoi…" : "Envoyer"}</button>
+        {body && <a className="btn btn-sm btn-wa" href={`https://wa.me/${waPhone(c.phone)}?text=${encodeURIComponent(`Bonjour ${c.name},\n\n${body}\n\nWMARKET`)}`} target="_blank" rel="noreferrer" data-testid="credit-notice-wa"><MessageCircle size={13} /> Ouvrir dans WhatsApp</a>}
+      </div>
+      {c.messages.length > 0 && <details className="mt-3"><summary className="meta" style={{ cursor: "pointer" }}>Messages envoyés ({c.messages.length})</summary><SentMessages list={c.messages} /></details>}
+    </div>
+  );
+}
+
 function ClientFile({ id, onClose, onOpen, onEdit, onGone }) {
   const api = useAuthedApi();
   const [c, setC] = useState(null);
@@ -184,6 +229,7 @@ function ClientFile({ id, onClose, onOpen, onEdit, onGone }) {
         <button className="btn btn-ghost btn-sm" onClick={statement}><FileText size={13} /> Relevé (PDF)</button>
         {!c.credits.length && <button className="btn btn-ghost btn-sm danger" onClick={remove}><Trash2 size={13} /> Supprimer</button>}
       </div>
+      <ClientNotice c={c} onSent={setC} />
       {c.credits.map((x) => <div className="line items-center" key={x.id}><button className="mono y" onClick={() => onOpen(x.id)}>{x.number}</button><span className={`status ${CREDIT_TONES[x.status]}`}>{CREDIT_STATUS_LABELS[x.status]}</span><span className="mono">{tnd(x.balance)} <span className="meta">sur {tnd(x.amount)}</span></span></div>)}
       {!c.credits.length && <div className="meta">Aucun crédit.</div>}
     </Modal>

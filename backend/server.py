@@ -3241,6 +3241,12 @@ class CreditMessageIn(BaseModel):
     text: str = Field(default="", max_length=1000)
 
 
+class CreditClientMessageIn(BaseModel):
+    kind: Literal["bilan", "libre"]
+    channels: List[Literal["site", "email", "whatsapp"]] = Field(min_length=1, max_length=3)
+    text: str = Field(default="", max_length=1000)
+
+
 class CreditRequestIn(BaseModel):
     message: str = Field(default="", max_length=500)
     split: Optional[int] = Field(default=None, ge=2, le=4)  # in this many payments; None = as the message says
@@ -3350,8 +3356,72 @@ async def add_credit_client(body: CreditClientIn, admin: dict = Depends(credits_
 
 @api_router.get(f"{CREDITS}/clients/{{client_id}}")
 async def credit_client(client_id: str, _: dict = Depends(credits_only)):
+    return await credit_client_file(client_id)
+
+
+async def credit_client_reach(c: dict) -> dict:
+    """How the client can be written to. `problems`: why a channel cannot be used. `chat`: they wrote on WhatsApp less than
+    24 hours ago, so any text may be sent there; otherwise only the approved template."""
+    order = await credits.last_contact(db, c)
+    email, phone = c["email"] or order.get("email", ""), whatsapp.phone_e164(c["phone"])
+    chat = await wa_inbox.conversation(db, phone) if phone else None
+    problems = {
+        "site": "" if c.get("user_id") else "pas de compte sur le site",
+        "email": "aucune adresse e-mail sur la fiche" if not email else "" if notify.email_enabled() else "e-mail non configuré",
+        "whatsapp": ("numéro de téléphone invalide" if not phone else "ce client a refusé les messages WhatsApp" if not notify.whatsapp_accepted(order)
+                     else "" if whatsapp.enabled() else "envoi automatique non configuré")}
+    return {"email": email, "problems": problems, "chat": chat if chat and wa_inbox.open_until(chat) else None}
+
+
+async def credit_client_file(client_id: str) -> dict:
     c = await credits.get_client(db, client_id)
-    return {**c, **await credits.standing(db, c), "credits": [credits.light(v) for v in await credits.find(db, today_tn(), client_id=client_id)]}
+    rows = await credits.find(db, today_tn(), client_id=client_id)
+    reach, m = await credit_client_reach(c), credits.summary(c, rows)
+    return {**c, **await credits.standing(db, c), "credits": [credits.light(v) for v in rows], "messages": c.get("messages", []),
+            "summary": m and m["text"], "reach": {**reach, "chat": bool(reach["chat"])}}
+
+
+@api_router.post(f"{CREDITS}/clients/{{client_id}}/message")
+async def message_credit_client(client_id: str, body: CreditClientMessageIn, admin: dict = Depends(credits_only)):
+    """One message about all the credits of a client, on the channels the shop picked."""
+    c, text = await credits.get_client(db, client_id), body.text.strip()
+    if body.kind == "bilan":
+        m = credits.summary(c, await credits.find(db, today_tn(), client_id=client_id))
+        if not m:
+            raise HTTPException(status_code=409, detail="Ce client ne doit rien : écris un message libre")
+    elif not text:
+        raise HTTPException(status_code=400, detail="Écris le message")
+    else:
+        m = {"title": "Message au sujet de tes crédits WMARKET", "text": text, "template": "", "params": []}
+    reach = await credit_client_reach(c)
+    names = {"site": "Site", "email": "E-mail", "whatsapp": "WhatsApp"}
+    blocked = [f"{names[k]} : {reach['problems'][k]}" for k in names if k in body.channels and reach["problems"][k]]
+    if "whatsapp" in body.channels and not reach["problems"]["whatsapp"] and not reach["chat"] and not m["template"]:
+        blocked.append(f"WhatsApp : {whatsapp.ERRORS[131047]}")
+    if blocked:  # before anything leaves: no half-sent message
+        raise HTTPException(status_code=409, detail=" · ".join(blocked))
+    site, sent = "site" in body.channels, []
+    if site:
+        await notifications.add_credit_client(db, c, m)
+    chat = reach["chat"] if "whatsapp" in body.channels else None
+    contact = {"name": c["name"], "phone": c["phone"] if "whatsapp" in body.channels else "",
+               "email": reach["email"] if "email" in body.channels else "", "account": bool(c.get("user_id"))}
+    if contact["email"] or (contact["phone"] and not chat):
+        sent = await run_notifications(notify.notify_credit, contact, {**m, "template": "" if chat else m["template"]}, {})
+    if chat:
+        full = f"Bonjour {c['name']},\n\n{m['text']}\n\nWMARKET"
+        message_id, error = await run_in_threadpool(whatsapp.send_text, chat, full)
+        sent.append({"channel": "whatsapp", "to": whatsapp.phone_e164(c["phone"]), "ok": not error, **({"error": error} if error else {}), "at": now_iso()})
+        try:
+            await wa_inbox.note_health(db, error)
+            if not error:
+                await wa_inbox.record_sent(db, chat, message_id, full, _by(admin), c["name"])
+        except Exception as exc:  # the message left: never invite the shop to send it again
+            logger.error("WhatsApp message not stored: %s", exc)
+    await credits.add_client_message(db, client_id, {"at": now_iso(), "by": _by(admin), "kind": body.kind, "text": m["text"], "site": site, "sent": sent})
+    await users_admin.log(db, admin, "credit.client_message", {"user_id": c["user_id"], "email": c["email"]},
+                          {"label": c["name"], "channels": body.channels})
+    return await credit_client_file(client_id)
 
 
 @api_router.put(f"{CREDITS}/clients/{{client_id}}")

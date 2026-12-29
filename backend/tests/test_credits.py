@@ -264,6 +264,67 @@ def test_late_figures_reminders_and_message(api, monkeypatch):
     assert api.run(server.send_credit_reminders) == {"due": 1, "sent": 0}  # the shop still knows
 
 
+REAL_SEND = server.run_notifications  # the api fixture replaces it: nothing leaves during the tests
+
+
+def test_one_message_for_all_the_credits_of_a_client(api, monkeypatch):
+    mails, templates, texts = [], [], []
+    a = accept(api, new(api), mode="echeancier", installments=rows((10, 54), (40, 54)))
+    b = accept(api, new(api))
+    backdate(api, a, (-5, 54), (2, 54))
+    u = f"{URL}/clients/{a['client_id']}"
+    assert b["client_id"] == a["client_id"]
+    monkeypatch.setattr(server, "run_notifications", REAL_SEND)
+    monkeypatch.setattr(notify, "email_enabled", lambda: True)
+    monkeypatch.setattr(notify, "send_email", lambda to, *x: mails.append((to, x)) or {"channel": "email", "to": to, "ok": True})
+    monkeypatch.setattr(server.whatsapp, "enabled", lambda: True)
+    monkeypatch.setattr(server.whatsapp, "send_template", lambda to, name, params: templates.append((name, params)) or {"channel": "whatsapp", "to": to, "ok": True, "message_id": "m1"})
+    monkeypatch.setattr(server.whatsapp, "send_text", lambda contact, text: texts.append(text) or ("m2", ""))
+    ok(api.put(u, json={"name": "Hela", "phone": "22333444", "email": "hela@x.tn"}))
+    f = ok(api.get(u))
+    assert "216 DT (2 crédits)" in f["summary"] and "54 DT en retard" in f["summary"] and a["number"] in f["summary"] and b["number"] in f["summary"]
+    assert f["reach"]["problems"]["email"] == f["reach"]["problems"]["whatsapp"] == "" and not f["reach"]["chat"]
+
+    def send(code=200, **body):
+        return ok(api.post(f"{u}/message", json=body), code)
+    # Every channel: the template, because the client has not written lately
+    f = send(kind="bilan", channels=["email", "whatsapp"])
+    last = f["messages"][-1]
+    assert (last["kind"], [(s["channel"], s["ok"]) for s in last["sent"]]) == ("bilan", [("email", True), ("whatsapp", True)])
+    assert mails[0][0] == "hela@x.tn" and templates[0][0] == "wmarket_credit_bilan" and templates[0][1][1:3] == ["2 crédits", "216 DT"]
+    assert len(templates[0][1]) == len(server.whatsapp.TEMPLATES["wmarket_credit_bilan"]["sample"])
+    # One channel only
+    send(kind="bilan", channels=["email"])
+    assert (len(mails), len(templates)) == (2, 1)
+    # Nothing leaves when one of the channels cannot be used
+    send(409, kind="libre", text="Passe nous voir", channels=["email", "whatsapp"])
+    send(409, kind="bilan", channels=["email", "site"])
+    send(400, kind="libre", text=" ", channels=["email"])
+    send(422, kind="bilan", channels=[])
+    assert (len(mails), len(templates), len(texts)) == (2, 1, 0)
+
+    async def wrote():
+        await server.db.wa_contacts.update_one({"phone": "21622333444"}, {"$set": {"last_inbound_at": server.now_iso()}})
+    api.run(wrote)
+    assert send(kind="libre", text="Passe nous voir", channels=["whatsapp"])["messages"][-1]["sent"][0]["ok"] and "Passe nous voir" in texts[0]
+    # With an account: also on the site
+    api.set("credit_clients", {"id": a["client_id"]}, {"user_id": CLIENT["user_id"]})
+    assert send(kind="bilan", channels=["site"])["messages"][-1]["site"]
+
+    async def bell():
+        return await server.db.notifications.find_one({"user_id": CLIENT["user_id"], "order_id": f"credit-client:{a['client_id']}"})
+    assert "216 DT" in api.run(bell)["message"]
+    assert "messages" not in ok(api.get(f"{URL}/clients"))[0]
+    # Refused WhatsApp on the latest order; owes nothing
+    api.set("orders", {"id": b["order_id"]}, {"whatsapp_consent": {"accepted": False}, "created_at": "2999-01-01"})
+    send(409, kind="bilan", channels=["whatsapp"])
+    for c in (a, b):
+        api.set("credits", {"id": c["id"]}, {"status": "soldee", "balance": 0})
+    assert ok(api.get(u))["summary"] is None
+    send(409, kind="bilan", channels=["email"])
+    assert api.as_(PREP).post(f"{u}/message", json={"kind": "bilan", "channels": ["email"]}).status_code == 403
+
+
 def test_files_and_pdfs(api):
     c = accept(api, new(api, full_name="هالة الطرابلسي"), mode="echeancier", installments=rows((10, 54), (40, 54)))
     c = pay(api, c, 20, reference="=1+1")

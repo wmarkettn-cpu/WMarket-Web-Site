@@ -62,7 +62,7 @@ def test_phone(raw, expected):
 
 def test_templates_follow_meta_rules():
     assert {whatsapp.client_template(s) for s in [*notify.STATUS_LABELS, "modifiee"]} | {whatsapp.SHOP_TEMPLATE, whatsapp.QUESTION_TEMPLATE, whatsapp.MESSAGE_TEMPLATE} | {
-        f"wmarket_credit_{kind}" for kind in credits.MESSAGES} == set(whatsapp.TEMPLATES)
+        f"wmarket_credit_{kind}" for kind in [*credits.MESSAGES, "bilan"]} == set(whatsapp.TEMPLATES)
     for name, t in whatsapp.TEMPLATES.items():
         numbers = [int(n) for n in re.findall(r"\{\{(\d+)\}\}", t["text"])]
         assert numbers == list(range(1, len(t["sample"]) + 1)), name

@@ -80,6 +80,10 @@ TEMPLATES: dict[str, dict] = {
         "text": "Bonjour {{1}}, un paiement de ton crédit WMARKET n° {{2}} est en attente : {{3}}, prévu le {{4}}.\n"
                 "Contacte notre boutique si tu as une difficulté.",
         "sample": ["Hela Trabelsi", "CR-00012", "100 DT", "05/02/2027"]},
+    "wmarket_credit_bilan": {  # all the credits of a client together
+        "text": "Bonjour {{1}}, voici le point sur tes crédits WMARKET ({{2}} en cours).\nReste à payer au total : {{3}}.\nÀ retenir : {{4}}.\n"
+                "Pour toute question, contacte notre boutique.",
+        "sample": ["Hela Trabelsi", "2 crédits", "300 DT", "prochain paiement de 100 DT au plus tard le 05/02/2027"]},
     # To the shop: order number, what happened, client, phone, address, items, total
     "wmarket_alerte_boutique": {
         "text": "Alerte boutique WMARKET : commande {{1}} {{2}}.\nClient : {{3}}\nTéléphone : {{4}}\nAdresse : {{5}}\n"
