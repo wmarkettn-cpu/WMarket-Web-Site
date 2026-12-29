@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Download, FileText, Plus, Search, Trash2, X } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { useAuthedApi, apiError, fmtDate, tnd, todayTn, CREDIT_STATUS_LABELS, CREDIT_TONES, STATUS_LABELS } from "@/lib/api";
+import { useAuthedApi, can, apiError, fmtDate, tnd, todayTn, CREDIT_STATUS_LABELS, CREDIT_TONES, STATUS_LABELS } from "@/lib/api";
 import CreditDetail, { CREDITS_URL as URL, saveBlob } from "@/pages/admin/CreditDetail";
 import { tick } from "@/pages/admin/PeriodPicker";
 
@@ -324,7 +324,7 @@ function Settings({ settings, onSaved }) {
 const VIEWS = [["credits", "Crédits"], ["clients", "Fiches clients"], ["allowed", "Clients autorisés"], ["stats", "Statistiques"], ["settings", "Réglages"]];
 
 /** Admin > Crédits. `openId`: a credit opened from its order. */
-export default function AdminCredits({ openId = "", onTodo }) {
+export default function AdminCredits({ me, openId = "", onTodo }) {
   const api = useAuthedApi();
   const [view, setView] = useState("credits");
   const [status, setStatus] = useState("");
@@ -379,7 +379,7 @@ export default function AdminCredits({ openId = "", onTodo }) {
       {view === "stats" && <Stats s={s} onClient={openClient} />}
       {view === "settings" && <Settings settings={data.settings} onSaved={changed} />}
       {creating && <NewCredit onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); changed(); openCredit(id); }} />}
-      {open && <CreditDetail key={open} id={open} onClose={close} onChanged={changed} onClient={openClient} />}
+      {open && <CreditDetail key={open} id={open} onClose={close} onChanged={changed} onClient={openClient} canDelete={can(me, "credits.delete")} />}
       {file && <ClientFile key={file} id={file} onClose={() => setFile("")} onOpen={openCredit} onEdit={edit} onGone={() => { setFile(""); changed(); }} />}
       {form && <ClientForm client={form.client} onClose={() => setForm(null)} onSaved={(id) => { setForm(null); changed(); setFile(id); }} />}
     </div>

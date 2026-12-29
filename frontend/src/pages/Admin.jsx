@@ -119,7 +119,7 @@ const Panel = () => {
           {shown === "preorders" && <AdminPreorders onTodo={setPreorders} />}
           {shown === "messages" && <AdminWhatsapp key={chat} me={me} initial={chat} onUnread={setUnread} />}
           {shown === "shipping" && <AdminShipping me={me} />}
-          {shown === "credits" && <AdminCredits key={credit} openId={credit} onTodo={setCreditTodo} />}
+          {shown === "credits" && <AdminCredits key={credit} me={me} openId={credit} onTodo={setCreditTodo} />}
           {shown === "finance" && <AdminFinance />}
           {shown === "promos" && <AdminPromos />}
           {shown === "loyalty" && <AdminLoyalty me={me} />}

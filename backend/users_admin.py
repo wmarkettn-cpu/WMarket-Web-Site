@@ -47,6 +47,7 @@ PERMISSION_LABELS = {
     "loyalty.settings": "Règles du programme de fidélité (paliers, seuil)",
     "carrier.config": "Configuration du transporteur (token, options)",
     "orders.delete": "Supprimer définitivement une commande et ses dépendances",
+    "credits.delete": "Supprimer définitivement un crédit et ses paiements",
 }
 PERMISSIONS = {
     "superadmin": list(PERMISSION_LABELS),
@@ -67,7 +68,7 @@ AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.s
                  "stock.receive", "stock.adjust", "stock.inventory", "settlement.settings", "settlement.create", "settlement.delete",
                  "order.collected", "order.discount", "expense.create", "expense.update", "expense.decision", "expense.settings", "expense.delete", "promo.create", "promo.update", "promo.delete",
                  "category.create", "category.update", "category.delete",
-                 "credit.create", "credit.accept", "credit.refuse", "credit.plan", "credit.payment", "credit.payment_cancel", "credit.waive", "credit.cancel",
+                 "credit.create", "credit.accept", "credit.refuse", "credit.plan", "credit.payment", "credit.payment_cancel", "credit.waive", "credit.cancel", "credit.delete",
                  "credit.file_delete", "credit.client", "credit.settings",
                  "preorder.status", "preorder.note", "preorder.offer",
                  "whatsapp.command_denied", "whatsapp.delete")

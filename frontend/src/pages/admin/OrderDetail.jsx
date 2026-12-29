@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { X, Phone, MessageCircle, Package, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2, CreditCard } from "lucide-react";
-import { useAuthedApi, tnd, cashDue, pts, imgUrl, STATUS_LABELS, addressLine, apiError, can } from "@/lib/api";
+import { useAuthedApi, tnd, cashDue, pts, imgUrl, STATUS_LABELS, CREDIT_STATUS_LABELS, addressLine, apiError, can } from "@/lib/api";
 import { FLOW, NEXT_STEP, NEXT_LABEL, itemRef, waLink, fmtDate, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
 import RiskBadge from "@/pages/admin/RiskBadge";
 import DiscountPanel from "@/pages/admin/DiscountPanel";
@@ -82,7 +82,11 @@ function DeleteOrder({ order: o, onClose, onDeleted }) {
     ["Points utilisés rendus au client", p.loyalty_redeemed ? `${p.loyalty_redeemed} pts` : "—"],
     ["Lignes d'historique fidélité", p.loyalty_transactions],
     ["Avis client", p.reviews], ["Notifications client", p.notifications], ["Expéditions (locales)", p.shipments],
+    ...p.credits.map((c) => [`Crédit ${c.number}`, [CREDIT_STATUS_LABELS[c.status], c.amount > 0 && tnd(c.amount), c.paid > 0 && `payé ${tnd(c.paid)}`].filter(Boolean).join(" · ")]),
+    ["Encaissement", p.cash_collected !== null ? tnd(p.cash_collected) : "—"],
+    ["Colis retirés des versements reçus", p.settled_parcels || "—"],
   ] : [];
+  const paid = p && (p.credits.some((c) => c.paid > 0) || p.cash_collected > 0 || p.settled_parcels > 0);
   return (
     <div className="modal" onClick={onClose} style={{ zIndex: 70 }}>
       <form className="modal-box" onClick={(e) => e.stopPropagation()} onSubmit={submit} data-testid="admin-order-delete">
@@ -99,6 +103,7 @@ function DeleteOrder({ order: o, onClose, onDeleted }) {
                 <div className="line"><span>Statut · total</span><span>{STATUS_LABELS[p.status]} · {tnd(p.total)}</span></div>
                 {lines.map(([k, v]) => <div className="line" key={k}><span>{k}</span><span>{v}</span></div>)}
               </div>
+              {paid && <div className="od-note" data-testid="admin-order-delete-paid">De l'argent a déjà été reçu pour cette commande : ces paiements seront effacés des crédits et des encaissements. Rien n'est remboursé au client.</div>}
               {live && (
                 <label className="check od-note" style={{ display: "flex" }}>
                   <input type="checkbox" checked={form.force} onChange={(e) => setForm({ ...form, force: e.target.checked })} data-testid="admin-order-delete-force" />

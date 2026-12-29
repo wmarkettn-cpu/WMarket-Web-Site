@@ -184,6 +184,31 @@ async def delete(db, settlement_id: str) -> Optional[dict]:
     return doc
 
 
+async def remove_parcels(db, shipments: List[dict]) -> float:
+    """Orders deleted for good: their parcels leave their settlement, and what was received for them with it, so that the gap
+    of the others does not move. A settlement left without parcels is deleted. Returns the money taken off."""
+    removed = 0.0
+    for s in shipments:
+        while s.get("settlement_id"):
+            doc = await db.settlements.find_one({"id": s["settlement_id"], "parcels.id": s["id"]}, {"_id": 0})
+            if not doc:
+                break
+            gone = next(p for p in doc["parcels"] if p["id"] == s["id"])
+            left = [p for p in doc["parcels"] if p["id"] != s["id"]]
+            net, same = money(gone["amount"] - gone["fee"]), {"id": doc["id"], "count": doc["count"], "amount": doc["amount"], "parcels.id": s["id"]}
+            if left:
+                collected, fees = money(sum(p["amount"] for p in left)), money(sum(p["fee"] for p in left))
+                done = (await db.settlements.update_one(same, {"$set": {
+                    "parcels": left, "count": len(left), "collected": collected, "fees": fees, "expected": money(collected - fees),
+                    "amount": money(doc["amount"] - net)}})).modified_count
+            else:
+                net, done = doc["amount"], (await db.settlements.delete_one(same)).deleted_count
+            if done:  # else another parcel left it in the meantime: read it again
+                removed += net
+                break
+    return money(removed)
+
+
 async def fees_by_shipment(db, shipments: List[dict], cfg: Dict) -> Dict[str, float]:
     """{shipment id: fee}: the one kept with its settlement, or today's rate while it is not settled."""
     ids = list({s["settlement_id"] for s in shipments if s.get("settlement_id")})

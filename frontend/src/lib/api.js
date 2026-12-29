@@ -117,7 +117,7 @@ export const AUDIT_LABELS = {
   "settlement.settings": "Frais du transporteur", "settlement.create": "Versement enregistré", "settlement.delete": "Versement supprimé", "order.discount": "Remise sur une commande", "order.collected": "Encaissement en main propre",
   "expense.create": "Dépense ajoutée", "expense.update": "Dépense modifiée", "expense.decision": "Dépense validée ou refusée", "expense.settings": "Circuit de validation des dépenses", "expense.delete": "Dépense supprimée", "category.create": "Catégorie créée", "category.update": "Catégorie modifiée", "category.delete": "Catégorie supprimée", "promo.create": "Code promo créé", "promo.update": "Code promo modifié", "promo.delete": "Code promo supprimé", "auth.mfa_denied": "Accès refusé (2FA manquante)",
   "credit.create": "Demande de crédit saisie", "credit.accept": "Crédit accordé", "credit.refuse": "Crédit refusé", "credit.plan": "Échéancier modifié", "credit.payment": "Paiement d'un crédit",
-  "credit.payment_cancel": "Paiement d'un crédit annulé", "credit.waive": "Remise sur un crédit", "credit.cancel": "Crédit annulé", "credit.file_delete": "Document d'un crédit retiré",
+  "credit.payment_cancel": "Paiement d'un crédit annulé", "credit.waive": "Remise sur un crédit", "credit.cancel": "Crédit annulé", "credit.delete": "Crédit supprimé", "credit.file_delete": "Document d'un crédit retiré",
   "credit.client": "Fiche client (crédit)", "credit.settings": "Réglages des crédits",
   "preorder.status": "Statut de précommande", "preorder.note": "Note de précommande", "preorder.offer": "Offre envoyée (devis)",
   "whatsapp.command_denied": "Commande WhatsApp refusée (numéro non autorisé)", "whatsapp.delete": "Conversation WhatsApp supprimée",

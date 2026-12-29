@@ -2,11 +2,12 @@
 from concurrent.futures import ThreadPoolExecutor
 
 try:
-    from backend import settlements
-    from backend.tests.mongo_api import CUSTOMER, api, ok  # noqa: F401
+    from backend import server, settlements
+    from backend.tests.mongo_api import ADMIN, BOSS, CUSTOMER, api, ok  # noqa: F401
 except ModuleNotFoundError:
+    import server
     import settlements
-    from mongo_api import CUSTOMER, api, ok  # noqa: F401
+    from mongo_api import ADMIN, BOSS, CUSTOMER, api, ok  # noqa: F401
 
 
 URL = "/api/admin/finance/settlements"
@@ -137,3 +138,43 @@ def test_nothing_before_the_start_date(api):
     ok(api.put(f"{URL}/settings", json={**CFG, "start_date": "2025-06-01"}))
     assert not ok(api.get(URL))["parcels"]
     assert api.put(f"{URL}/settings", json={**CFG, "start_date": "2025-02-31"}).status_code == 400
+
+
+def test_deleting_an_order_erases_its_money(api):
+    p = api.product(stock=20)
+    a, b, c = (api.order((p["id"], n)) for n in (1, 2, 1))
+    pa, pb = api.parcel(a, 2), api.parcel(b, 2)
+    ok(api.put(f"{URL}/settings", json=CFG))
+    due = a["total"] + b["total"] - 14
+    s = ok(api.post(URL, json=body(pa, pb, amount=due - 2)), 201)
+    ok(api.post(f"/api/admin/finance/orders/{c['id']}/collected", json={"collected": True, "deliver": True}))
+
+    def erase(o):
+        url = f"/api/admin/orders/{o['id']}"
+        seen = ok(api.as_(BOSS).get(f"{url}/delete-preview"))
+        ok(api.request("DELETE", url, json={"reason": "essai", "force": True}))
+        api.as_(ADMIN)
+        return seen
+    seen = erase(c)
+    assert (seen["cash_collected"], seen["settled_parcels"]) == (c["total"], 0) and not ok(api.get(URL))["collected"]
+    assert erase(a)["settled_parcels"] == 1
+    left = ok(api.get(f"{URL}/{s['id']}"))
+    assert [x["id"] for x in left["parcels"]] == [pb["id"]]
+    assert (left["count"], left["expected"], left["amount"], left["gap"]) == (1, b["total"] - 7, b["total"] - 9, -2)
+    erase(b)
+    view = ok(api.get(URL))
+    assert not view["settlements"] and not view["parcels"]
+
+
+def test_a_preorder_forgets_a_deleted_order(api):
+    o = api.order((api.product()["id"], 1))
+
+    async def link():
+        await server.db.preorders.insert_one({"id": "pre1", "number": "P1", "status": "convertie", "order": {"id": o["id"], "number": o["number"]}})
+        await server.db.orders.update_one({"id": o["id"]}, {"$set": {"preorder": {"id": "pre1", "number": "P1"}}})
+
+    async def read():
+        return await server.db.preorders.find_one({"id": "pre1"}, {"_id": 0, "order": 1})
+    api.run(link)
+    ok(api.as_(BOSS).request("DELETE", f"/api/admin/orders/{o['id']}", json={"reason": "essai"}))
+    assert api.run(read) == {"order": None}

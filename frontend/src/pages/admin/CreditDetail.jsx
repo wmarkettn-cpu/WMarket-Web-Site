@@ -57,13 +57,16 @@ function Decision({ c, act }) {
   );
 }
 
-function PaymentForm({ c, act }) {
-  const first = c.late_amount || c.next_due?.amount || c.balance;
+/** `all`: everything that is left, at once. */
+function PaymentForm({ c, act, all = false }) {
+  const first = all ? c.balance : c.late_amount || c.next_due?.amount || c.balance;
   const [f, setF] = useState({ amount: first, date: todayTn(), method: "especes", reference: "", note: "" });
   const [tell, setTell] = useState(true);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const settles = milli(f.amount) === milli(c.balance);
   return (
-    <form className="od-box mb-3" onSubmit={(e) => { e.preventDefault(); act("payments", { ...f, amount: Number(f.amount), notify: tell }, "Paiement enregistré"); }} data-testid="credit-payment-form">
+    <form className="od-box mb-3" onSubmit={(e) => { e.preventDefault(); act("payments", { ...f, amount: Number(f.amount), notify: tell }, settles ? "Crédit soldé" : "Paiement enregistré"); }} data-testid="credit-payment-form">
+      {all && <p className="meta mb-3">Encaisse tout le reste d'un coup : toutes les échéances sont payées et le crédit est soldé.</p>}
       <div className="grid sm:grid-cols-2 gap-x-3">
         <div className="field"><label htmlFor="pay-amount">Montant reçu (DT)</label><input id="pay-amount" className="input" type="number" min={0.001} max={c.balance} step="0.001" required value={f.amount} onChange={set("amount")} data-testid="credit-payment-amount" /></div>
         <div className="field"><label htmlFor="pay-date">Date</label><input id="pay-date" className="input" type="date" required max={todayTn()} value={f.date} onChange={set("date")} /></div>
@@ -72,7 +75,7 @@ function PaymentForm({ c, act }) {
         <div className="field sm:col-span-2"><label htmlFor="pay-note">Note interne</label><input id="pay-note" className="input" maxLength={300} value={f.note} onChange={set("note")} /></div>
       </div>
       <Tell value={tell} onChange={setTell} />
-      <button className="btn btn-primary btn-sm" data-testid="credit-payment-save"><Check size={13} /> Enregistrer le paiement</button>
+      <button className="btn btn-primary btn-sm" data-testid="credit-payment-save"><Check size={13} /> {settles ? `Encaisser ${tnd(c.balance)} et solder` : "Enregistrer le paiement"}</button>
     </form>
   );
 }
@@ -138,11 +141,11 @@ function Messages({ c, act }) {
 }
 
 /** One credit, from the request to the last payment. */
-export default function CreditDetail({ id, onClose, onChanged, onClient }) {
+export default function CreditDetail({ id, onClose, onChanged, onClient, canDelete = false }) {
   const api = useAuthedApi();
   const [c, setC] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState(""); // payments | plan | waive
+  const [panel, setPanel] = useState(""); // payments | all | plan | waive
   const [kind, setKind] = useState("facture");
   const url = `${CREDITS_URL}/${id}`;
   const load = useCallback(() => api("get", url).then(setC).catch((e) => { toast.error(apiError(e)); onClose(); }), [api, url]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -178,6 +181,21 @@ export default function CreditDetail({ id, onClose, onChanged, onClient }) {
     if (reason.trim().length < 3) { toast.error("Indique un motif"); return; }
     act(action, { reason: reason.slice(0, 300) }, done);
   };
+  const erase = async () => {
+    const reason = window.prompt(`Supprimer définitivement le crédit ${c.number} ?${c.paid > 0 ? ` Ses paiements (${tnd(c.paid)}) seront effacés aussi, sans remboursement.` : ""}${c.order?.credit ? " La commande reste, avec son total à encaisser." : ""} Motif :`);
+    if (reason === null) return;
+    if (reason.trim().length < 3) { toast.error("Indique un motif"); return; }
+    setBusy(true);
+    try {
+      await api("delete", url, { rev: c.rev, reason: reason.trim().slice(0, 300) });
+      toast.success(`Crédit ${c.number} supprimé`);
+      onChanged(); onClose();
+    } catch (e) {
+      toast.error(apiError(e));
+      if (e?.response?.status === 409) load();
+      setBusy(false);
+    }
+  };
   const file = async (path, name) => { try { saveBlob(await api("get", `${url}/${path}`, undefined, { responseType: "blob" }), name); } catch { toast.error("Document indisponible"); } };
   const send = (e) => {
     const x = e.target.files[0];
@@ -196,7 +214,10 @@ export default function CreditDetail({ id, onClose, onChanged, onClient }) {
       <aside className="drawer order-drawer" data-testid="credit-detail">
         <div className="drawer-head">
           <div><h3 className="mono y">{c?.number || "…"}</h3>{c && <div className="meta">Commande {c.order_number} · {fmtDate(c.created_at)}</div>}</div>
-          <button className="icon-btn" onClick={onClose} title="Fermer"><X size={16} /></button>
+          <div className="flex gap-2">
+            {canDelete && c && <button className="icon-btn" disabled={busy} onClick={erase} title="Supprimer le crédit (super admin)" data-testid="credit-delete"><Trash2 size={16} /></button>}
+            <button className="icon-btn" onClick={onClose} title="Fermer"><X size={16} /></button>
+          </div>
         </div>
         {!c ? <div className="drawer-body meta">Chargement…</div> : (
           <div className="drawer-body" style={busy ? { opacity: 0.6, pointerEvents: "none" } : undefined}>
@@ -234,12 +255,13 @@ export default function CreditDetail({ id, onClose, onChanged, onClient }) {
 
             {c.status === "active" && <>
               <div className="flex gap-2 flex-wrap mt-4 mb-3">
-                {[["payments", "Enregistrer un paiement", Plus], ["plan", "Changer les dates", CalendarClock], ["waive", "Remise", Percent]].map(([k, l, Icon]) => (
+                {[["payments", "Enregistrer un paiement", Plus], ["all", `Tout encaisser (${tnd(c.balance)})`, Check], ["plan", "Changer les dates", CalendarClock], ["waive", "Remise", Percent]].map(([k, l, Icon]) => (
                   <button key={k} className={`btn btn-sm ${k === "payments" ? "btn-primary" : "btn-ghost"}`} aria-expanded={panel === k} onClick={() => setPanel(panel === k ? "" : k)} data-testid={`credit-open-${k}`}><Icon size={13} /> {l}</button>
                 ))}
                 {!c.paid && <button className="btn btn-ghost btn-sm danger" onClick={() => ask("cancel", "Annuler ce crédit ? La commande redevient payable à la livraison. Motif :", "Crédit annulé")}><Ban size={13} /> Annuler le crédit</button>}
               </div>
               {panel === "payments" && <PaymentForm key={c.rev} c={c} act={act} />}
+              {panel === "all" && <PaymentForm key={`all-${c.rev}`} c={c} act={act} all />}
               {panel === "plan" && <ReplanForm key={c.rev} c={c} act={act} />}
               {panel === "waive" && <WaiveForm key={c.rev} c={c} act={act} />}
             </>}

@@ -7,13 +7,13 @@ import pytest
 
 try:
     from backend import credits, first_delivery, notify, server
-    from backend.tests.mongo_api import ADMIN, CLIENT, CLIENT2, PREP, api, ok  # noqa: F401
+    from backend.tests.mongo_api import ADMIN, BOSS, CLIENT, CLIENT2, PREP, api, ok  # noqa: F401
 except ModuleNotFoundError:
     import credits
     import first_delivery
     import notify
     import server
-    from mongo_api import ADMIN, CLIENT, CLIENT2, PREP, api, ok  # noqa: F401
+    from mongo_api import ADMIN, BOSS, CLIENT, CLIENT2, PREP, api, ok  # noqa: F401
 
 URL = "/api/admin/credits"
 SETTINGS = {"open_areas": ["Kelibia"], "default_limit": None, "auto_reminders": True, "remind_before": 3, "remind_every": 7}
@@ -405,3 +405,73 @@ def test_payment_in_several_times(api):
     assert api.post("/api/orders", json={**body, "credit_request": "", "credit_split": 2}).status_code == 400
     assert len(ok(api.get("/api/orders/me"))) == count
     assert ok(api.post("/api/orders", json={**body, "credit_request": ""}))["credit_request"]
+
+
+def count(api, collection, flt):
+    async def n():
+        return await server.db[collection].count_documents(flt)
+    return api.run(n)
+
+
+def erase(api, o):
+    return ok(api.as_(BOSS).request("DELETE", f"/api/admin/orders/{o['id']}", json={"reason": "essai"}))
+
+
+def test_deleting_an_order_erases_its_credits_even_paid(api):
+    p = api.product(stock=10)
+    o, other = api.order((p["id"], 1)), api.order((p["id"], 1))
+    do(api, new(api, o), "refuse", reason="Incomplet")
+    c = pay(api, accept(api, new(api, o)), 10)
+    kept = accept(api, new(api, other))
+    ok(api.post(f"{URL}/{c['id']}/files", files={"file": ("a.pdf", b"%PDF-1.4 x", "application/pdf")}, data={"kind": "facture"}))
+
+    async def news():
+        for x in (c, kept):
+            await server.db.notifications.insert_one({"id": x["id"], "user_id": "u1", "type": "credit", "order_id": f"credit:{x['id']}"})
+    api.run(news)
+    assert count(api, "credit_files.files", {}) == 1
+    seen = ok(api.as_(BOSS).get(f"/api/admin/orders/{o['id']}/delete-preview"))
+    assert sorted((x["status"], x["paid"]) for x in seen["credits"]) == [("active", 10), ("refusee", 0)]
+    assert erase(api, o)["deleted"]["credits"] == 2
+    assert [x["id"] for x in ok(api.as_(ADMIN).get(URL))["items"]] == [kept["id"]]
+    assert count(api, "credits", {}) == 1 and count(api, "notifications", {}) == 1
+    assert count(api, "credit_files.files", {}) == 0 and count(api, "credit_files.chunks", {}) == 0
+
+
+def test_deleting_a_credit_keeps_its_order(api):
+    o = api.order((api.product()["id"], 1))
+    c = pay(api, accept(api, new(api, o)), 10)
+    body = {"rev": c["rev"], "reason": "Erreur"}
+
+    def delete(code, **kw):
+        return ok(api.request("DELETE", f"{URL}/{c['id']}", json={**body, **kw}), code)
+    delete(403)  # an admin cannot
+    api.as_(BOSS)
+    delete(422, reason="")
+    delete(409, rev=c["rev"] - 1)  # changed in the meantime
+    sent = api.parcel(o, 1, payload={"Produit": {"prix": 0}})
+    assert "transporteur" in delete(409)["detail"]  # it would be delivered without asking for the money
+    api.set("shipments", {"id": sent["id"]}, {"status": "cancelled"})
+    assert delete(200)["number"] == c["number"]
+    delete(404)
+    assert count(api, "credits", {}) == 0 and count(api, "orders", {"id": o["id"], "credit": {"$exists": False}}) == 1
+    assert count(api, "admin_audit", {"action": "credit.delete", "details.paid": 10}) == 1
+    assert new(api, o)["status"] == "demande"  # the order may have another one
+
+
+def test_deleting_a_credit_whose_order_is_gone(api):
+    o = api.order((api.product()["id"], 1))
+    c = accept(api, new(api, o))
+
+    async def lose():
+        await server.db.orders.delete_one({"id": o["id"]})
+    api.run(lose)
+    ok(api.as_(BOSS).request("DELETE", f"{URL}/{c['id']}", json={"rev": c["rev"], "reason": "reste"}))
+    assert count(api, "credits", {}) == 0
+
+
+def test_everything_left_paid_at_once(api):
+    c = accept(api, new(api), mode="echeancier", installments=rows((10, 36), (40, 36), (70, 36)))
+    c = pay(api, c, 20)
+    c = pay(api, c, c["balance"], method="carte")
+    assert (c["status"], c["paid"], c["balance"]) == ("soldee", 108, 0) and {r["status"] for r in c["rows"]} == {"payee"}

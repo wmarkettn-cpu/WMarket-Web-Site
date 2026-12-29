@@ -7,7 +7,8 @@
 - A credit always comes from an order, one at a time per order (`active_order_id`). It starts as a request (« demande »);
   `split`: the client asked for 2, 3 or 4 payments, among what the settings offer; the team sets the real dates.
   Once accepted, `orders.credit` holds the part of the order that is not collected at delivery (settlements.cash_due).
-- balance = amount − waived − paid, kept on the document. Payments are never deleted: a mistake is cancelled, with its reason.
+- balance = amount − waived − paid, kept on the document. A payment is never deleted alone: a mistake is cancelled, with its
+  reason. Only deleting a credit, or its order, for good erases them (delete, delete_for_order).
 - `installments` cover what was left when the plan was made: `plan_base` is what had been paid before it. Payments settle
   the oldest instalment first, so what is late is always computed, never stored.
 - Every change goes through save(): it is refused if the credit moved since it was read (`rev`). A double click cannot
@@ -321,19 +322,41 @@ async def check_parcels(db, order: dict) -> None:
 
 
 async def hold(db, order_id: str) -> str:
-    """Why an order cannot be cancelled or deleted: the client has already paid part of its credit."""
+    """Why an order cannot be cancelled: the client has already paid part of its credit."""
     c = await db.credits.find_one({"active_order_id": order_id, "paid": {"$gt": 0}}, {"_id": 0, "number": 1, "paid": 1})
     return (f"Le client a déjà payé {dt(c['paid'])} sur le crédit {c['number']} : rembourse-le et annule ces paiements dans « Crédits » d'abord") if c else ""
 
 
 async def close_for_order(db, order_id: str, by: str, reason: str) -> None:
-    """The order was cancelled or deleted: its credit, never paid, goes with it."""
+    """The order was cancelled: its credit, never paid, goes with it."""
     c = await db.credits.find_one_and_update(
         {"active_order_id": order_id, "paid": 0},
         {"$set": {"status": "annulee", "balance": 0, "updated_at": now_iso()}, "$unset": {"active_order_id": ""}, "$inc": {"rev": 1},
          "$push": {"history": event(by, "annulation", note=reason)}})
     if c:
         await db.orders.update_one({"id": order_id, "credit.id": c["id"]}, {"$unset": {"credit": ""}})
+
+
+async def of_order(db, order_id: str) -> List[dict]:
+    """Every credit of an order, the refused and cancelled ones included."""
+    return await db.credits.find({"order_id": order_id}, {"_id": 0, "id": 1, "number": 1, "status": 1, "amount": 1, "paid": 1, "documents": 1}).to_list(100)
+
+
+async def delete_for_order(db, order_id: str) -> List[dict]:
+    """The order is deleted for good: its credits go with it, with their payments, documents and notifications."""
+    gone = await of_order(db, order_id)
+    if gone:
+        await db.credits.delete_many({"order_id": order_id})
+        await _forget(db, gone)
+    return gone
+
+
+async def _forget(db, gone: List[dict]) -> None:
+    """What deleted credits leave behind: their documents, and the news on the client's account."""
+    await db.notifications.delete_many({"order_id": {"$in": [f"credit:{c['id']}" for c in gone]}})
+    for c in gone:
+        for a in c.get("documents") or []:
+            await _drop(db, a["id"])
 
 
 # ---------- Life of a credit ----------
@@ -523,6 +546,19 @@ async def cancel(db, credit_id: str, rev: int, reason: str, by: str) -> dict:
     out = await save(db, c, {"status": "annulee", "balance": 0}, event(by, "annulation", note=reason), unset=("active_order_id",))
     await db.orders.update_one({"id": c["order_id"], "credit.id": c["id"]}, {"$unset": {"credit": ""}})
     return out
+
+
+async def delete(db, credit_id: str, rev: int) -> dict:
+    """Erased for good, payments included. What it covered is due with the order again."""
+    c = await current(db, credit_id, rev, *STATUSES)
+    order = await db.orders.find_one({"id": c["order_id"], "credit.id": credit_id}, ORDER_FIELDS)
+    if order and order["status"] != "livree":  # once delivered, the carrier has nothing left to collect
+        await check_parcels(db, {**order, "credit": None})
+    if not await db.credits.find_one_and_delete({"id": credit_id, "rev": rev}):
+        raise CreditError(409, CHANGED)
+    await db.orders.update_one({"id": c["order_id"], "credit.id": credit_id}, {"$unset": {"credit": ""}})
+    await _forget(db, [c])
+    return c
 
 
 # ---------- Documents (private: never served by the public /api/files) ----------

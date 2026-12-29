@@ -3330,6 +3330,14 @@ async def cancel_credit(credit_id: str, body: CreditReasonIn, admin: dict = Depe
     return await credit_done(admin, "credit.cancel", c, reason=body.reason.strip())
 
 
+@api_router.delete(f"{CREDITS}/{{credit_id}}", dependencies=SENSITIVE)
+async def delete_credit(credit_id: str, body: CreditReasonIn, admin: dict = Depends(require_permission("credits.delete"))):
+    """Deletes a credit for good, whatever its state; the log keeps the amounts erased."""
+    c = await credits.delete(db, credit_id, body.rev)
+    await log_credit(admin, "credit.delete", c, reason=body.reason.strip(), status=c["status"], amount=c["amount"], paid=c["paid"])
+    return {"ok": True, "number": c["number"]}
+
+
 @api_router.post(f"{CREDITS}/{{credit_id}}/message")
 async def message_credit(credit_id: str, body: CreditMessageIn, admin: dict = Depends(credits_only)):
     c = await credits.get(db, credit_id)
@@ -3429,7 +3437,8 @@ async def order_dependencies(order: dict) -> dict:
     acc = await db.loyalty_accounts.find_one({"user_id": uid}, {"_id": 0, f"orders.{oid}": 1}) if uid else None
     points = ((acc or {}).get("orders") or {}).get(oid) or {}
     shipments = await db.shipments.find({"order_id": oid}, {"_id": 0, "id": 1, "status": 1, "barcode": 1,
-                                                            "active_order_id": 1}).to_list(100)
+                                                            "active_order_id": 1, "settlement_id": 1}).to_list(100)
+    owed, cash = await credits.of_order(db, oid), order.get("cash_collected")
     return {
         "order_id": oid, "number": order.get("number", ""), "status": order["status"], "total": order.get("total", 0),
         "email": order.get("email", ""), "user_id": uid,
@@ -3439,6 +3448,10 @@ async def order_dependencies(order: dict) -> dict:
         "reviews": await db.order_reviews.count_documents({"order_id": oid}),
         "notifications": await db.notifications.count_documents({"order_id": oid}),
         "shipments": len(shipments),
+        "credits": [{k: c.get(k) for k in ("number", "status", "amount", "paid")} for c in owed],
+        # The first collections by hand kept no amount
+        "cash_collected": cash.get("amount", settlements.cash_due(order)) if cash else None,
+        "settled_parcels": sum(1 for s in shipments if s.get("settlement_id")),
         "live_shipments": [{"id": s["id"], "barcode": s.get("barcode"), "status": s["status"]} for s in shipments
                            if s.get("active_order_id") and s["status"] in LIVE_SHIPMENT],
     }
@@ -3455,7 +3468,8 @@ async def order_delete_preview(order_id: str, _: dict = Depends(require_permissi
 @api_router.delete("/admin/orders/{order_id}", dependencies=SENSITIVE)
 async def delete_order(order_id: str, body: OrderDeleteIn, admin: dict = Depends(require_permission("orders.delete"))):
     """Deletes an order for good, with its dependencies: stock it holds put back, loyalty points it earned or used
-    undone and its loyalty lines removed, its review, its notifications and its shipments. The action is logged."""
+    undone and its loyalty lines removed, its review, its notifications, its shipments, its credits (even paid) and the
+    money collected for it. The action is logged, with the amounts erased."""
     order = await db.orders.find_one({"id": order_id}, {"_id": 0})
     if not order:
         raise HTTPException(status_code=404, detail="Commande introuvable")
@@ -3464,15 +3478,16 @@ async def delete_order(order_id: str, body: OrderDeleteIn, admin: dict = Depends
         codes = ", ".join(s["barcode"] or s["status"] for s in deps["live_shipments"])
         raise HTTPException(status_code=409, detail=f"Expédition encore active chez le transporteur ({codes}) : "
                                                     "annule-la d'abord, ou force la suppression")
-    if reason := await credits.hold(db, order_id):
-        raise HTTPException(status_code=409, detail=reason)
     # Removed first and atomically: a second click or a concurrent call cannot undo the stock or the points twice
     order = await db.orders.find_one_and_delete({"id": order_id}, projection={"_id": 0})
     if not order:
         raise HTTPException(status_code=404, detail="Commande déjà supprimée")
     by, uid, warnings = _by(admin), order.get("user_id"), []
     await promos.give_back(db, order.get("promo"), order_id, uid)
-    await credits.close_for_order(db, order_id, by, "Commande supprimée")
+    erased = await credits.delete_for_order(db, order_id)
+    settled = await settlements.remove_parcels(db, await db.shipments.find({"order_id": order_id}, {"_id": 0, "id": 1, "settlement_id": 1}).to_list(100))
+    if order.get("preorder"):  # the client's request stays, without a link to an order that no longer exists
+        await db.preorders.update_one({"id": order["preorder"]["id"], "order.id": order_id}, {"$set": {"order": None}})
     await discounts.drop_documents(db, order)
     restocked = body.restock and _holds_stock(order)
     if restocked:
@@ -3491,12 +3506,15 @@ async def delete_order(order_id: str, body: OrderDeleteIn, admin: dict = Depends
         "reviews": (await db.order_reviews.delete_many({"order_id": order_id})).deleted_count,
         "notifications": (await db.notifications.delete_many({"order_id": order_id})).deleted_count,
         "shipments": (await db.shipments.delete_many({"order_id": order_id})).deleted_count,
+        "credits": len(erased),
     }
+    money = {"credits": [{k: c.get(k) for k in ("number", "amount", "paid")} for c in erased],
+             "cash_collected": deps["cash_collected"], "settled": settled}
     await users_admin.log(db, admin, "order.delete", {"user_id": uid, "email": order.get("email", "")}, {
         "number": order.get("number"), "status": order["status"], "total": order.get("total", 0),
         "reason": body.reason.strip(), "restocked_units": deps["stock_units"] if restocked else 0,
         "loyalty_earned": deps["loyalty_earned"], "loyalty_redeemed": deps["loyalty_redeemed"],
-        "forced": bool(deps["live_shipments"]), "deleted": deleted, "warnings": warnings})
+        "forced": bool(deps["live_shipments"]), "deleted": deleted, "money": money, "warnings": warnings})
     return {"ok": True, "number": order.get("number"), "restocked_units": deps["stock_units"] if restocked else 0,
             "deleted": deleted, "warnings": warnings}
 
