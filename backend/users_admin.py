@@ -70,7 +70,7 @@ AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.s
                  "category.create", "category.update", "category.delete",
                  "credit.client_message", "credit.create", "credit.accept", "credit.refuse", "credit.plan", "credit.payment", "credit.payment_cancel", "credit.waive", "credit.cancel", "credit.delete",
                  "credit.file_delete", "credit.client", "credit.settings", "credit.import",
-                 "preorder.status", "preorder.note", "preorder.offer",
+                 "preorder.create", "preorder.status", "preorder.note", "preorder.offer",
                  "whatsapp.command_denied", "whatsapp.delete")
 SEEN_EVERY = timedelta(minutes=10)
 SORTS = ("new", "old", "name", "orders", "spent", "active")

@@ -121,7 +121,7 @@ export const AUDIT_LABELS = {
   "credit.create": "Demande de crédit saisie", "credit.accept": "Crédit accordé", "credit.refuse": "Crédit refusé", "credit.plan": "Échéancier modifié", "credit.payment": "Paiement d'un crédit",
   "credit.payment_cancel": "Paiement d'un crédit annulé", "credit.waive": "Remise sur un crédit", "credit.cancel": "Crédit annulé", "credit.delete": "Crédit supprimé", "credit.file_delete": "Document d'un crédit retiré",
   "credit.client": "Fiche client (crédit)", "credit.client_message": "Message à un client (crédits)", "credit.settings": "Réglages des crédits", "credit.import": "Crédits importés d'un fichier",
-  "preorder.status": "Statut de précommande", "preorder.note": "Note de précommande", "preorder.offer": "Offre envoyée (devis)",
+  "preorder.create": "Précommande saisie par l'admin", "preorder.status": "Statut de précommande", "preorder.note": "Note de précommande", "preorder.offer": "Offre envoyée (devis)",
   "whatsapp.command_denied": "Commande WhatsApp refusée (numéro non autorisé)", "whatsapp.delete": "Conversation WhatsApp supprimée",
 };
 // Today in Tunisia (UTC+1 all year), as YYYY-MM-DD: same rule as the backend for promotion periods

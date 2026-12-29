@@ -5,6 +5,9 @@ Two kinds:
 - `web`: one or more articles found on other sites, given by their links. The shop answers with an offer (price of each
   article, delivery, estimated date), which the client accepts or refuses.
 
+The shop can also enter one for a client (`user_id`: their account, None without one). A client without an account
+cannot answer an offer online: the shop records the answer they gave.
+
 A pre-order never touches the stock, the revenue or the loyalty points: only the order created from it does (`convertie`).
 Every status change is conditional on the status that was read, so two people cannot answer the same request differently.
 """
@@ -36,7 +39,8 @@ def now_iso() -> str:
 
 def open_key(doc: dict) -> str:
     item = doc["items"][0]
-    return f"{doc['user_id']}:{item['product_id']}:{item['option'].lower()}"
+    who = doc["user_id"] or "tel:" + re.sub(r"\D", "", doc["customer"]["phone"])[-8:]
+    return f"{who}:{item['product_id']}:{item['option'].lower()}"
 
 
 def client_view(doc: dict) -> dict:
@@ -55,18 +59,22 @@ async def new_number(db) -> str:
     return number
 
 
-async def create(db, kind: str, member: dict, items: List[dict], customer: dict, note: str) -> dict:
+async def create(db, kind: str, member: dict, items: List[dict], customer: dict, note: str,
+                 by: str = "client", admin_note: str = "") -> dict:
+    """`by`: the member of the team who enters it for the client; a sold-out product is then already being dealt with."""
     at = now_iso()
-    doc = {"id": str(uuid.uuid4()), "number": await new_number(db), "kind": kind, "status": "en_attente",
+    status = "en_cours" if by != "client" and kind == "stock" else "en_attente"
+    doc = {"id": str(uuid.uuid4()), "number": await new_number(db), "kind": kind, "status": status,
            "user_id": member["user_id"], "email": member.get("email", ""), "items": items, "customer": customer,
-           "note": note.strip(), "admin_note": "", "offer": None, "order": None, "created_at": at, "updated_at": at,
-           "history": [{"status": "en_attente", "at": at, "by": "client"}]}
+           "note": note.strip(), "admin_note": admin_note.strip(), "offer": None, "order": None, "created_at": at, "updated_at": at,
+           "history": [{"status": status, "at": at, "by": by}]}
     if kind == "stock":
         doc["open_key"] = open_key(doc)
     try:
         await db.preorders.insert_one(dict(doc))
     except DuplicateKeyError:
-        raise HTTPException(status_code=409, detail="Tu as déjà une précommande en cours pour cet article")
+        raise HTTPException(status_code=409, detail="Tu as déjà une précommande en cours pour cet article" if by == "client"
+                            else "Ce client a déjà une précommande en cours pour cet article")
     return doc
 
 

@@ -158,6 +158,76 @@ def test_refused_offer_can_be_followed_by_another(api):
     offer(api, stock, 400)
 
 
+def enter(api, code=201, **kw):
+    return ok(api.as_(ADMIN).post("/api/admin/preorders", json={"customer": CONTACT, **kw}), code)
+
+
+def account(api, who, **kw):
+    async def insert():
+        await server.db.users.insert_one({**who, **kw})
+    api.run(insert)
+
+
+def test_shop_enters_a_preorder_for_an_account(api):
+    account(api, CLIENT, name="Hela Ben", phone="22333444")
+    account(api, CLIENT2, name="Hela Bloquée", blocked=True)
+    p = api.product(stock=0, options=["40"])
+    who = {"product_id": p["id"], "option": "40", "user_id": CLIENT["user_id"]}
+    assert api.as_(CLIENT).post("/api/admin/preorders", json={"customer": CONTACT, **who}).status_code == 403
+    assert api.get("/api/admin/preorders/clients", params={"q": "hela"}).status_code == 403
+    found = ok(api.as_(PREP).get("/api/admin/preorders/clients", params={"q": "hela"}))
+    assert [c["user_id"] for c in found] == [CLIENT["user_id"]] and set(found[0]) == {"user_id", "email", "name", "phone", "city"}
+    enter(api, 404, **{**who, "user_id": "nobody"}), enter(api, 400, **{**who, "option": ""})
+    enter(api, 400), enter(api, 400, **who, items=[LINK])  # one kind or the other
+    d = enter(api, **who, admin_note="appel du matin", email="other@x.tn")
+    assert d["status"] == "en_cours" and d["email"] == CLIENT["email"] and d["history"][0]["by"] == ADMIN["email"]
+    enter(api, 409, **who), ask(api, p, 409, option="40")
+    mine = ok(api.as_(CLIENT).get("/api/preorders/me"))
+    assert [m["number"] for m in mine] == [d["number"]] and "appel" not in str(mine) and ADMIN["email"] not in str(mine)
+
+
+def test_shop_enters_a_preorder_without_account(api):
+    p = api.product(stock=2)  # in stock, but not enough
+    d = enter(api, product_id=p["id"], qty=3)
+    assert d["user_id"] is None and d["stock_now"] == 2
+    enter(api, 409, product_id=p["id"], customer={**CONTACT, "phone": "+216 22333444"})  # same client
+    enter(api, product_id=p["id"], customer={**CONTACT, "phone": "55 333 444"})
+    api.set("products", {"id": p["id"]}, {"stock": 3})
+    o = order(api, d, (p["id"], 3), confirm=True)
+    assert o["user_id"] is None and o["preorder"]["number"] == d["number"] and api.stock(p["id"]) == 0
+
+
+def test_answer_of_a_client_without_account(api):
+    enter(api, 422, items=[{**LINK, "url": "javascript:alert(1)"}])
+    w = enter(api, items=[{"name": "Lampe vue en photo"}])
+    assert w["kind"] == "web" and w["status"] == "en_attente"
+    o = offer(api, w)
+
+    async def news():
+        return await server.db.notifications.count_documents({})
+    assert api.run(news) == 0
+
+    def reply(x, accept, code=200):
+        return ok(api.as_(ADMIN).post(f"/api/admin/preorders/{x['id']}/answer", json={"offer_id": x["offer"]["id"], "accept": accept}), code)
+    assert reply(o, False)["status"] == "refusee"
+    o2 = offer(api, w, prices=[40])
+    reply(o, True, 409)  # the previous offer
+    assert reply(o2, True)["status"] == "acceptee"
+    reply(o2, True, 409)
+    reply(offer(api, quote(api)), True, 409)  # this one has an account
+
+
+def test_offer_email_without_account(monkeypatch):
+    sent = []
+    monkeypatch.setattr(notify, "email_enabled", lambda: True)
+    monkeypatch.setattr(notify, "send_email", lambda *a: sent.append(a) or {"channel": "email", "to": a[0], "ok": True})
+    doc = {"number": "PC-1", "email": "c@x.tn", "user_id": None, "customer": CONTACT, "items": [LINK],
+           "offer": {"prices": [50], "delivery_fee": 0, "total": 100, "eta": "2099-05-20", "message": ""}}
+    notify.notify_offer(doc), notify.notify_offer({**doc, "user_id": "u1"})
+    assert "/compte" not in sent[0][2] + sent[0][3] and "WhatsApp" in sent[0][3]
+    assert "/compte" in sent[1][2] and "/compte" in sent[1][3]
+
+
 def test_emails(monkeypatch):
     sent = []
     monkeypatch.setattr(notify, "email_enabled", lambda: True)

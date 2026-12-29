@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Search, RefreshCw, X, Phone, MessageCircle, Send, ShoppingBag, Ban, RotateCcw, Check } from "lucide-react";
+import { Search, RefreshCw, X, Phone, MessageCircle, Send, ShoppingBag, Ban, RotateCcw, Check, Plus } from "lucide-react";
 import { useAuthedApi, apiError, tnd, fmtDate, fmtDateTime, todayTn, PREORDER_STATUS_LABELS, PREORDER_KIND_LABELS } from "@/lib/api";
 import { PreorderStatus, PreorderItems, OfferTotals } from "@/components/preorder/PreorderParts";
 import NewOrder from "@/pages/admin/NewOrder";
+import NewPreorder from "@/pages/admin/NewPreorder";
 import { timeAgo, waPhone } from "@/pages/admin/orderUtils";
 
 const REFRESH_MS = 60000;
@@ -12,7 +13,7 @@ const OPEN = ["en_attente", "en_cours"];
 const StockNow = ({ p }) => {
   if (p.kind !== "stock" || !OPEN.includes(p.status)) return null;
   if (p.stock_now == null) return <span className="tag-note">Produit retiré de la vente</span>;
-  return p.stock_now > 0 ? <span className="tag-note admin" data-testid={`preorder-back-${p.number}`}>De nouveau en stock : {p.stock_now}</span> : <span className="tag-note">Épuisé</span>;
+  return p.stock_now > 0 ? <span className="tag-note admin" data-testid={`preorder-back-${p.number}`}>En stock : {p.stock_now}</span> : <span className="tag-note">Épuisé</span>;
 };
 
 function OfferForm({ preorder: p, onSent }) {
@@ -32,8 +33,9 @@ function OfferForm({ preorder: p, onSent }) {
     setBusy(true);
     try {
       const doc = await api("post", `/admin/preorders/${p.id}/offer`, { prices: prices.map((v, k) => (missing[k] ? null : Number(v))), delivery_fee: Number(fee || 0), eta, message });
-      toast.success("Offre envoyée au client");
-      if (doc.email === false) toast.error("L'e-mail n'est pas parti : le client verra l'offre dans son espace client");
+      if (p.user_id || doc.email) toast.success("Offre envoyée au client");
+      else toast.success("Offre enregistrée : transmets-la au client avec le bouton WhatsApp");
+      if (doc.email === false) toast.error(p.user_id ? "L'e-mail n'est pas parti : le client verra l'offre dans son espace client" : "L'e-mail n'est pas parti : préviens le client toi-même");
       onSent(doc);
     } catch (err) { toast.error(apiError(err, "Envoi de l'offre impossible")); }
     finally { setBusy(false); }
@@ -54,10 +56,12 @@ function OfferForm({ preorder: p, onSent }) {
         <div className="field"><label htmlFor="offer-eta">Réception estimée</label><input id="offer-eta" className="input" type="date" required min={todayTn()} value={eta} onChange={(e) => setEta(e.target.value)} data-testid="preorder-offer-eta" /></div>
       </div>
       <div className="field"><label htmlFor="offer-message">Message au client (facultatif)</label><textarea id="offer-message" className="input" maxLength={1000} value={message} onChange={(e) => setMessage(e.target.value)} /></div>
-      <button className="btn btn-primary btn-sm" disabled={busy || missing.every(Boolean)} data-testid="preorder-offer-send"><Send size={13} /> {busy ? "Envoi…" : `${p.status === "offre" ? "Remplacer l'offre" : "Envoyer l'offre"} · ${tnd(total)}`}</button>
+      <button className="btn btn-primary btn-sm" disabled={busy || missing.every(Boolean)} data-testid="preorder-offer-send"><Send size={13} /> {busy ? "Envoi…" : `${p.status === "offre" ? "Remplacer l'offre" : p.user_id || p.email ? "Envoyer l'offre" : "Enregistrer l'offre"} · ${tnd(total)}`}</button>
     </form>
   );
 }
+
+const offerText = ({ offer: o, items }) => ` Notre offre :\n${items.map((i, k) => `- ${i.name}${i.option ? ` (${i.option})` : ""} x${i.qty} : ${o.prices[k] == null ? "indisponible" : tnd(o.prices[k] * i.qty)}`).join("\n")}\nLivraison : ${o.delivery_fee ? tnd(o.delivery_fee) : "gratuite"}\nTotal : ${tnd(o.total)}\nRéception estimée : ${fmtDate(o.eta)}${o.message ? `\n${o.message}` : ""}\nEst-ce que tu l'acceptes ?`;
 
 function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
   const api = useAuthedApi();
@@ -68,9 +72,11 @@ function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
   const ready = web ? p.status === "acceptee" : OPEN.includes(p.status);
   const short = !web && (p.stock_now ?? 0) < p.items[0].qty;
 
-  const patch = async (path, body, message) => {
+  const toAnswer = p.status === "offre" && !p.user_id; // no account: the client answers the shop
+
+  const patch = async (path, body, message, method = "patch") => {
     setBusy(true);
-    try { onUpdated(await api("patch", `/admin/preorders/${p.id}/${path}`, body)); toast.success(message); }
+    try { onUpdated(await api(method, `/admin/preorders/${p.id}/${path}`, body)); toast.success(message); }
     catch (err) { toast.error(apiError(err, "Action impossible")); }
     finally { setBusy(false); }
   };
@@ -78,6 +84,8 @@ function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
     if (s === "annulee" && !window.confirm(`Annuler la précommande ${p.number} ?`)) return;
     patch("status", { status: s }, `${p.number} : ${PREORDER_STATUS_LABELS[s]}`);
   };
+
+  const answer = (accept) => patch("answer", { offer_id: p.offer.id, accept }, accept ? "Offre acceptée" : "Offre refusée", "post");
 
   return (
     <div className="modal" onClick={onClose}>
@@ -95,17 +103,25 @@ function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
             {ready && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => status("terminee")} title="Traitée sans créer de commande" data-testid="admin-preorder-done">Marquer terminée</button>}
             {!["annulee", "convertie", "terminee"].includes(p.status) && <button className="btn btn-ghost btn-sm danger" disabled={busy} onClick={() => status("annulee")} data-testid="admin-preorder-cancel"><Ban size={13} /> Annuler</button>}
           </div>
+          {toAnswer && (
+            <div className="od-note mt-3">Ce client n'a pas de compte : envoie-lui l'offre, puis note ici sa réponse.
+              <div className="flex gap-2 mt-2 flex-wrap">
+                <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => answer(true)} data-testid="admin-preorder-accept"><Check size={13} /> Le client accepte</button>
+                <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => answer(false)} data-testid="admin-preorder-refuse"><X size={13} /> Le client refuse</button>
+              </div>
+            </div>
+          )}
           {p.order && <div className="od-note mt-3">Commande créée : <b className="mono">{p.order.number}</b> (onglet Commandes)</div>}
           {web && ready && <div className="od-note mt-3">Pour la livrer comme une commande, ajoute d'abord les articles reçus au catalogue, au prix de l'offre.</div>}
 
           <h4 className="od-title">Client</h4>
           <div className="od-box">
             <b>{c.full_name}</b> · <span className="mono">{c.phone}</span> · {c.city}
-            <div className="meta mt-1">{p.email}</div>
+            <div className="meta mt-1">{[p.email, !p.user_id && "Sans compte"].filter(Boolean).join(" · ")}</div>
             {p.note && <div className="od-note mt-2 whitespace-pre-line">{p.note}</div>}
             <div className="flex gap-2 mt-3">
               <a className="btn btn-ghost btn-sm" href={`tel:${c.phone}`}><Phone size={13} /> Appeler</a>
-              <a className="btn btn-ghost btn-sm" href={`https://wa.me/${waPhone(c.phone)}?text=${encodeURIComponent(`Bonjour ${c.full_name}, ici WMARKET, au sujet de ta précommande ${p.number}.`)}`} target="_blank" rel="noreferrer"><MessageCircle size={13} /> WhatsApp</a>
+              <a className="btn btn-ghost btn-sm" href={`https://wa.me/${waPhone(c.phone)}?text=${encodeURIComponent(`Bonjour ${c.full_name}, ici WMARKET, au sujet de ta précommande ${p.number}.${toAnswer ? offerText(p) : ""}`)}`} target="_blank" rel="noreferrer"><MessageCircle size={13} /> WhatsApp</a>
             </div>
           </div>
 
@@ -143,6 +159,7 @@ export default function AdminPreorders({ onTodo }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(null);
   const [ordering, setOrdering] = useState(null);
+  const [adding, setAdding] = useState(false);
 
   useEffect(() => { const t = setTimeout(() => setQuery(q), 300); return () => clearTimeout(t); }, [q]);
   const refreshTodo = useCallback(() => { api("get", "/admin/preorders/todo").then((r) => onTodo(r.todo)).catch(() => {}); }, [api, onTodo]);
@@ -169,6 +186,7 @@ export default function AdminPreorders({ onTodo }) {
           {Object.entries(PREORDER_KIND_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
         </select>
         <button className="icon-btn" onClick={() => load()} title="Actualiser" aria-label="Actualiser"><RefreshCw size={15} /></button>
+        <button className="btn btn-primary btn-sm" onClick={() => setAdding(true)} data-testid="admin-preorder-new"><Plus size={14} /> Nouvelle précommande</button>
       </div>
       <div className="pills mb-4">
         {["", ...Object.keys(PREORDER_STATUS_LABELS)].map((s) => (
@@ -196,6 +214,7 @@ export default function AdminPreorders({ onTodo }) {
           </button>
         ))}
       </div>
+      {adding && <NewPreorder onClose={() => setAdding(false)} onCreated={(doc) => { setAdding(false); updated(doc); }} />}
       {open && !ordering && <Detail key={open.id} preorder={open} onClose={() => setOpen(null)} onUpdated={updated} onOrder={setOrdering} />}
       {ordering && <NewOrder preorder={ordering} onClose={() => setOrdering(null)} onCreated={() => { setOrdering(null); setOpen(null); load(true); }} />}
     </div>

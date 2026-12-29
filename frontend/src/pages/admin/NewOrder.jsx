@@ -11,7 +11,7 @@ const BLANK = { full_name: "", phone: "", city: "Tunis", delegation: "", localit
 
 /**
  * An order entered by the admin for a client who has no account (phone, WhatsApp, shop counter).
- * `preorder`: the request it answers, which fills the form; the order then goes to that client's account.
+ * `preorder`: the request it answers, which fills the form; the order then goes to that client's account, if any.
  * Prices, stock and delivery fee are those of the site: the server recomputes them.
  */
 export default function NewOrder({ preorder, onClose, onCreated }) {
@@ -91,7 +91,7 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
         </div>
         <div style={{ padding: "18px 22px" }} className="grid gap-4">
           <div className="od-note">{preorder ? (
-            <>La commande apparaîtra dans l'espace client de {preorder.customer.full_name}, avec ses points fidélité. Demande l'adresse de livraison.
+            <>{preorder.user_id ? `La commande apparaîtra dans l'espace client de ${preorder.customer.full_name}, avec ses points fidélité.` : `${preorder.customer.full_name} n'a pas de compte : pas de points fidélité ni d'espace client.`} Demande l'adresse de livraison.
               {preorder.offer && <> Offre acceptée : <b>{tnd(preorder.offer.total)}</b>, livraison {tnd(preorder.offer.delivery_fee)} comprise. Vérifie que le total correspond.</>}</>
           ) : <>Commande saisie pour un client sans compte (téléphone, WhatsApp, boutique). Elle n'est liée à aucun compte : pas de points fidélité ni d'espace client. Paiement à la livraison ou au retrait.</>}</div>
 

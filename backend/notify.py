@@ -435,6 +435,7 @@ def notify_offer(p: dict) -> list[dict]:
     o, name, link = p["offer"], p["customer"]["full_name"], f"{site_url()}/compte?tab=precommandes"
     prices = ["indisponible" if price is None else _fmt(price * i["qty"]) for price, i in zip(o["prices"], p["items"])]
     eta = "/".join(reversed(o["eta"].split("-")))
+    answer = "" if p.get("user_id") else "Pour accepter ou refuser cette offre, contacte-nous par téléphone ou WhatsApp."  # no client space
     lines = list(zip(_preorder_lines(p), prices)) + [("Livraison", _fmt(o["delivery_fee"]) if o["delivery_fee"] else "Gratuite"), ("Total", _fmt(o["total"]))]
     rows = "".join(f'<tr><td style="padding:6px 0">{html.escape(a)}</td><td style="text-align:right;white-space:nowrap">{b}</td></tr>' for a, b in lines)
     body = (f'<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#111">'
@@ -443,10 +444,11 @@ def notify_offer(p: dict) -> list[dict]:
             f'<p>Bonjour {html.escape(name)},<br>Voici notre offre. Rien n\'est commandé tant que tu ne l\'as pas acceptée.</p>'
             f'<table style="width:100%;border-collapse:collapse;font-size:14px">{rows}</table><p><b>Réception estimée :</b> {eta}</p>'
             + (f'<p style="white-space:pre-line">{html.escape(o["message"])}</p>' if o["message"] else "")
-            + f'<p><a href="{link}" style="background:#FFD300;color:#111;padding:10px 16px;text-decoration:none;font-weight:bold;'
-            f'display:inline-block">Accepter ou refuser</a></p></div></div>')
+            + (f"<p><b>{answer}</b></p>" if answer else
+               f'<p><a href="{link}" style="background:#FFD300;color:#111;padding:10px 16px;text-decoration:none;font-weight:bold;'
+               f'display:inline-block">Accepter ou refuser</a></p>') + "</div></div>")
     text = (f"Bonjour {name},\n\nVoici notre offre pour ta demande {p['number']} :\n" + "\n".join(f"- {a} : {b}" for a, b in lines)
-            + f"\nRéception estimée : {eta}\n" + (f"\n{o['message']}\n" if o["message"] else "") + f"\nAccepter ou refuser : {link}\n\nWMARKET")
+            + f"\nRéception estimée : {eta}\n" + (f"\n{o['message']}\n" if o["message"] else "") + f"\n{answer or 'Accepter ou refuser : ' + link}\n\nWMARKET")
     return [send_email(p["email"], f"Offre pour ta demande {p['number']} · {_fmt(o['total'])}", body, text)]
 
 
