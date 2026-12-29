@@ -5,6 +5,7 @@ import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAx
 import { useAuthedApi, can, apiError, fmtDate, tnd, todayTn, CREDIT_STATUS_LABELS, CREDIT_TONES, STATUS_LABELS } from "@/lib/api";
 import CreditDetail, { CREDITS_URL as URL, SentMessages, saveBlob } from "@/pages/admin/CreditDetail";
 import CreditImport from "@/pages/admin/CreditImport";
+import DirectCredit from "@/pages/admin/DirectCredit";
 import { tick } from "@/pages/admin/PeriodPicker";
 import { notifFailures, notifSentVia, waPhone } from "@/pages/admin/orderUtils";
 
@@ -18,8 +19,21 @@ const Modal = ({ title, onClose, children, testid }) => (
   </div></div>
 );
 
-/** A credit starts from an order that is neither cancelled, paid, nor already on credit. */
-function NewCredit({ onClose, onCreated }) {
+/** From an order, or for an article that is not on the site. `client`: opened from this client's file. */
+function NewCredit({ client, defaultLimit, onClose, onCreated }) {
+  const [direct, setDirect] = useState(!!client);
+  return (
+    <Modal title="Nouveau crédit" onClose={onClose} testid="credit-new-modal">
+      {!client && <div className="flex gap-2 flex-wrap mb-3">
+        {[[false, "Depuis une commande"], [true, "Article hors catalogue"]].map(([k, l]) => <button key={l} type="button" className={`pill pill-sm ${direct === k ? "active" : ""}`} aria-pressed={direct === k} onClick={() => setDirect(k)} data-testid={`credit-new-${k ? "direct" : "order"}`}>{l}</button>)}
+      </div>}
+      {direct ? <DirectCredit client={client} defaultLimit={defaultLimit} onCreated={onCreated} /> : <OrderCredit onCreated={onCreated} />}
+    </Modal>
+  );
+}
+
+/** The order is neither cancelled, paid, nor already on credit. */
+function OrderCredit({ onCreated }) {
   const api = useAuthedApi();
   const [q, setQ] = useState("");
   const [list, setList] = useState(null);
@@ -34,7 +48,7 @@ function NewCredit({ onClose, onCreated }) {
     try { onCreated((await api("post", URL, { order_id: o.id })).id); } catch (e) { toast.error(apiError(e)); setBusy(false); }
   };
   return (
-    <Modal title="Nouveau crédit" onClose={onClose} testid="credit-new-modal">
+    <>
       <p className="meta mb-3">Choisis la commande concernée. La fiche client est créée si elle n'existe pas encore ; tu fixes ensuite le montant et les dates.</p>
       <div className="search mb-3" style={{ maxWidth: "none" }}><Search size={15} /><input autoFocus placeholder="N° de commande, nom ou téléphone…" maxLength={80} value={q} onChange={(e) => setQ(e.target.value)} data-testid="credit-order-search" /></div>
       {!list ? <div className="meta">Chargement…</div> : list.map((o) => (
@@ -44,7 +58,7 @@ function NewCredit({ onClose, onCreated }) {
         </div>
       ))}
       {list?.length === 0 && <div className="meta">Aucune commande possible. Une commande annulée, déjà encaissée ou déjà à crédit n'apparaît pas.</div>}
-    </Modal>
+    </>
   );
 }
 
@@ -203,7 +217,7 @@ function ClientNotice({ c, onSent }) {
   );
 }
 
-function ClientFile({ id, onClose, onOpen, onEdit, onGone }) {
+function ClientFile({ id, onClose, onOpen, onEdit, onGone, onCredit }) {
   const api = useAuthedApi();
   const [c, setC] = useState(null);
   useEffect(() => { api("get", `${URL}/clients/${id}`).then(setC).catch((e) => { toast.error(apiError(e)); onClose(); }); }, [api, id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -226,6 +240,7 @@ function ClientFile({ id, onClose, onOpen, onEdit, onGone }) {
       </div>
       <div className="flex gap-2 flex-wrap mb-4">
         <button className="btn btn-primary btn-sm" onClick={() => onEdit(c.id)} data-testid="credit-client-edit">Modifier</button>
+        {!c.blocked && <button className="btn btn-ghost btn-sm" onClick={() => onCredit(c)} data-testid="credit-client-credit"><Plus size={13} /> Nouveau crédit</button>}
         <button className="btn btn-ghost btn-sm" onClick={statement}><FileText size={13} /> Relevé (PDF)</button>
         {!c.credits.length && <button className="btn btn-ghost btn-sm danger" onClick={remove}><Trash2 size={13} /> Supprimer</button>}
       </div>
@@ -378,7 +393,7 @@ export default function AdminCredits({ me, openId = "", onTodo }) {
   const [q, setQ] = useState("");
   const [data, setData] = useState(null);
   const [open, setOpen] = useState(openId);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(null); // { client } when it starts from a client file, or {}
   const [importing, setImporting] = useState(false);
   const [file, setFile] = useState(""); // client file shown
   const [form, setForm] = useState(null); // { client } being edited, or {} for a new one
@@ -416,7 +431,7 @@ export default function AdminCredits({ me, openId = "", onTodo }) {
           <div className="search orders-search"><Search size={15} /><input placeholder="Client, téléphone, crédit, commande, article…" maxLength={80} value={q} onChange={(e) => setQ(e.target.value)} data-testid="credit-search" /></div>
           <select className="input orders-select" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="État" data-testid="credit-filter">
             <option value="">Tous les états</option><option value="retard">En retard ({counts.retard})</option>{Object.entries(CREDIT_STATUS_LABELS).map(([k, l]) => <option key={k} value={k}>{l} ({counts[k]})</option>)}</select>
-          <button className="btn btn-primary btn-sm" onClick={() => setCreating(true)} data-testid="credit-new"><Plus size={14} /> Nouveau crédit</button>
+          <button className="btn btn-primary btn-sm" onClick={() => setCreating({})} data-testid="credit-new"><Plus size={14} /> Nouveau crédit</button>
           <button className="btn btn-ghost btn-sm" onClick={() => setImporting(true)} data-testid="credit-import"><Upload size={14} /> Importer</button>
           <button className="btn btn-ghost btn-sm" disabled={!data.total} onClick={exportFile}><Download size={14} /> Excel</button>
         </div>
@@ -427,10 +442,10 @@ export default function AdminCredits({ me, openId = "", onTodo }) {
       {view === "allowed" && <Allowed version={version} areas={data.settings.open_areas} onClient={openClient} onForm={(client) => setForm({ client })} onChanged={changed} />}
       {view === "stats" && <Stats s={s} onClient={openClient} />}
       {view === "settings" && <Settings settings={data.settings} onSaved={changed} />}
-      {creating && <NewCredit onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); changed(); openCredit(id); }} />}
+      {creating && <NewCredit client={creating.client} defaultLimit={data.settings.default_limit} onClose={() => setCreating(null)} onCreated={(id) => { setCreating(null); changed(); openCredit(id); }} />}
       {importing && <Modal title="Importer des crédits" onClose={() => setImporting(false)} testid="credit-import-modal"><CreditImport onDone={() => { setImporting(false); changed(); }} /></Modal>}
       {open && <CreditDetail key={open} id={open} onClose={close} onChanged={changed} onClient={openClient} canDelete={can(me, "credits.delete")} />}
-      {file && <ClientFile key={file} id={file} onClose={() => setFile("")} onOpen={openCredit} onEdit={edit} onGone={() => { setFile(""); changed(); }} />}
+      {file && <ClientFile key={file} id={file} onClose={() => setFile("")} onOpen={openCredit} onEdit={edit} onGone={() => { setFile(""); changed(); }} onCredit={(client) => { setFile(""); setCreating({ client }); }} />}
       {form && <ClientForm client={form.client} onClose={() => setForm(null)} onSaved={(id) => { setForm(null); changed(); setFile(id); }} />}
     </div>
   );

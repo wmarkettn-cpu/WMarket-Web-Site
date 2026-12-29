@@ -21,7 +21,7 @@ export const saveBlob = (blob, name) => {
   setTimeout(() => window.URL.revokeObjectURL(a.href), 60000);
 };
 
-const Tell = ({ value, onChange }) => <div className="mb-3"><label className="check"><input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} data-testid="credit-notify" /> Prévenir le client</label></div>;
+export const Tell = ({ value, onChange }) => <div className="mb-3"><label className="check"><input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} data-testid="credit-notify" /> Prévenir le client</label></div>;
 
 /** Answer to a request: how much, how it is paid, or why not. */
 function Decision({ c, act }) {

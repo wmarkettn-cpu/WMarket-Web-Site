@@ -5,8 +5,8 @@
   for a credit themselves (at checkout or from their orders). So can any client whose order is delivered in one of the
   `open_areas` of the settings, or collected at the shop, unless they are blocked. The team can always enter a request.
 - A credit comes from an order, one at a time per order (`active_order_id`), except those taken from the shop's old Excel file
-  (credit_import.py): they have no order (`order_id` None), and `article` says what was sold. An order's credit starts as a
-  request (« demande »);
+  (credit_import.py) and those entered for an article that is not on the site (open_direct): they have no order (`order_id`
+  None), and `article` says what was sold. An order's credit starts as a request (« demande »);
   `split`: the client asked for 2, 3 or 4 payments, among what the settings offer; the team sets the real dates.
   Once accepted, `orders.credit` holds the part of the order that is not collected at delivery (settlements.cash_due).
 - balance = amount − waived − paid, kept on the document. A payment is never deleted alone: a mistake is cancelled, with its
@@ -468,6 +468,38 @@ async def accept(db, credit_id: str, rev: int, plan: dict, by: str, today: str) 
         raise
 
 
+async def open_direct(db, sale: dict, plan: dict, by: str, today: str) -> dict:
+    """A credit without order, granted at once: the client has a file, the article is not on the site. No order is created, so
+    neither the stock nor the profits move. sale: client_id, article, amount (the price), advance and method (received today).
+    plan: as in accept(), for what is left after the advance."""
+    client = await get_client(db, sale["client_id"])
+    if client.get("blocked"):
+        raise CreditError(403, "Ce client n'a plus droit au crédit (voir sa fiche)")
+    amount, advance = money(sale["amount"]), money(sale["advance"])
+    left = money(amount - advance)
+    if left <= 0:
+        raise CreditError(400, "L'avance doit être inférieure au prix : il ne reste rien à payer à crédit")
+    fields = check_plan(plan["mode"], plan["installments"], plan["due_date"], left, today)
+    s = await standing(db, client)
+    over = s["limit"] is not None and money(s["balance"] + left) > s["limit"]
+    if over and not plan["override"]:
+        raise CreditError(409, f"Plafond dépassé : {dt(s['balance'])} déjà dus + {dt(left)}, pour un plafond de {dt(s['limit'])}")
+    at, payments = now_iso(), []
+    history = [event(by, "acceptation", amount=amount, note=plan["note"], over_limit=over, **fields)]
+    if advance:
+        p = {"id": str(uuid.uuid4()), "date": today, "amount": advance, "method": sale["method"], "reference": "", "note": "Avance",
+             "by": by, "at": at, "balance_after": left}
+        payments.append(p)
+        history.append(event(by, "paiement", amount=advance, payment_id=p["id"], method=p["method"], note=p["note"]))
+    doc = {"id": str(uuid.uuid4()), "number": await next_number(db), "client_id": client["id"], "user_id": client.get("user_id"),
+           "client_name": client["name"], "client_phone": client["phone"], "order_id": None, "order_number": "", "article": sale["article"],
+           "order_total": amount, "source": "admin", "message": "", "split": None, "status": "active", "amount": amount, "waived": 0, "paid": advance,
+           "balance": left, **fields, "plan_base": advance, "payments": payments, "documents": [], "messages": [], "reminded": [], "refusal": "",
+           "rev": 1, "created_at": at, "accepted_at": at, "created_by": by, "history": history}
+    await db.credits.insert_one(dict(doc))
+    return doc
+
+
 async def refuse(db, credit_id: str, rev: int, reason: str, by: str) -> dict:
     c = await current(db, credit_id, rev, "demande")
     return await save(db, c, {"status": "refusee", "refusal": reason}, event(by, "refus", note=reason), unset=("active_order_id",))
@@ -762,7 +794,7 @@ async def claim_reminders(db, today: str):
 
 
 MESSAGES = {  # kind: (title, text); the shop's own words are sent as they are (« libre »)
-    "acceptation": ("Crédit {number} accepté", "Ton crédit de {amount} pour la commande {order} est accepté. {next}"),
+    "acceptation": ("Crédit {number} accepté", "Ton crédit de {amount} pour {about} est accepté. {advance}{next}"),
     "refus": ("Demande de crédit {number} refusée", "Ta demande de crédit pour la commande {order} n'a pas pu être acceptée. {reason}"),
     "paiement": ("Paiement reçu pour le crédit {number}", "Nous avons bien reçu ton paiement de {payment}. Reste à payer : {balance}."),
     "echeancier": ("Nouvel échéancier du crédit {number}", "Les dates de paiement de ton crédit ont changé. Reste à payer : {balance}. {next}"),
@@ -776,7 +808,8 @@ def message(kind: str, v: dict, text: str = "", payment: Optional[dict] = None) 
     """{title, text, template, params}: the same news for the site, the e-mail and WhatsApp (templates of whatsapp.py)."""
     n = v["next_due"]
     late = v["late_amount"] > 0
-    x = {"number": v["number"], "order": subject(v), "amount": dt(v["amount"]), "balance": dt(v["balance"]), "reason": v.get("refusal") or "",
+    x = {"number": v["number"], "order": subject(v), "about": f"la commande {v['order_number']}" if v["order_number"] else f"« {subject(v)} »",
+         "advance": f"Avance reçue : {dt(v['paid'])}, reste à payer : {dt(v['balance'])}. " if v["paid"] else "", "amount": dt(v["amount"]), "balance": dt(v["balance"]), "reason": v.get("refusal") or "",
          "payment": dt((payment or {}).get("amount")), "due_amount": dt(v["late_amount"] if late else (n or {}).get("amount", v["balance"])),
          "due_date": fr(v["late_since"] if late else (n or {}).get("due")),
          "next": f"Prochain paiement : {dt(n['amount'])} au plus tard le {fr(n['due'])}." if n else "Tu paies librement, à ton rythme."}

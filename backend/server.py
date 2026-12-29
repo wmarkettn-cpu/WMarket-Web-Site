@@ -3216,6 +3216,16 @@ class CreditCreateIn(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class CreditDirectIn(CreditPlanIn):
+    """A credit without order: an existing client file, and an article that is not on the site."""
+    client_id: str = Field(max_length=64)
+    article: str = Field(min_length=2, max_length=300)
+    amount: float = Field(gt=0, le=1000000)  # the price; the plan covers what the advance leaves
+    advance: float = Field(default=0, ge=0, le=1000000)  # received today
+    method: Literal["especes", "carte", "virement", "cheque", "mobile", "autre"] = "especes"
+    override: bool = False  # granted over the client's limit
+
+
 class CreditReasonIn(BaseModel):
     rev: int
     reason: str = Field(min_length=3, max_length=300)
@@ -3461,6 +3471,17 @@ async def add_credit(body: CreditCreateIn, admin: dict = Depends(credits_only)):
     """A request entered by the shop, from an existing order. It is then accepted or refused like any other."""
     c = await credits.request(db, body.order_id, _by(admin), body.note.strip())
     return await credit_done(admin, "credit.create", c)
+
+
+@api_router.post(f"{CREDITS}/direct", status_code=201)
+async def add_direct_credit(body: CreditDirectIn, admin: dict = Depends(credits_only)):
+    """A credit without order, for an article that is not on the site. It is granted at once."""
+    article = " ".join(body.article.split())
+    if len(article) < 2:
+        raise HTTPException(status_code=400, detail="Indique l'article vendu")
+    sale = {**body.model_dump(include={"client_id", "amount", "advance", "method"}), "article": article}
+    c = await credits.open_direct(db, sale, {**credit_plan(body), "override": body.override}, _by(admin), today_tn())
+    return await credit_done(admin, "credit.accept", c, "acceptation" if body.notify else "", amount=c["amount"], paid=c["paid"], over_limit=c["history"][0]["over_limit"])
 
 
 @api_router.post(f"{CREDITS}/import", dependencies=SENSITIVE)
