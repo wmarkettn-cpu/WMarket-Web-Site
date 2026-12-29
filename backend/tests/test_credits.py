@@ -371,3 +371,37 @@ def test_order_made_from_a_preorder_can_be_sold_on_credit(api):
     assert [n["type"] for n in ok(api.get("/api/v1/notifications"))["items"]] == ["credit"]
     api.as_(ADMIN)
     assert ok(api.get("/api/admin/credits/todo"))["todo"] == ok(api.get("/api/admin/preorders/todo"))["todo"] == 0
+
+
+def test_payment_in_several_times(api):
+    p = api.product(stock=20)
+    body = {"items": [{"product_id": p["id"], "qty": 1}], "customer": {"full_name": "Hela", "phone": "22333444", "city": "Tunis", "address": "5 rue X"}}
+    allow(api, CLIENT, "22333444")
+    ok(api.put(f"{URL}/settings", json={**SETTINGS, "split_counts": [2, 3], "split_min": 105}))
+    api.as_(CLIENT)
+    offer = ok(api.get("/api/credits/me"))
+    assert (offer["splits"], offer["split_min"]) == ([2, 3], 105)
+    o = ok(api.post("/api/orders", json=body))
+    ask = f"/api/orders/{o['id']}/credit"
+    assert api.post(ask, json={"split": 4}).status_code == 400 and api.post(ask, json={"split": 5}).status_code == 422
+    mine = ok(api.post(ask, json={"split": 3}), 201)
+    assert (mine["status"], mine["split"], mine["rows"]) == ("demande", 3, [])
+    assert "credit" not in ok(api.get("/api/orders/me"))[0]  # nothing is granted yet
+    api.as_(ADMIN)
+    listed = next(x for x in ok(api.get("/api/admin/orders")) if x["id"] == o["id"])
+    assert listed["credit_request"] == {"id": mine["id"], "number": mine["number"], "split": 3}
+    c = ok(api.get(f"{URL}/{mine['id']}"))
+    refused = do(api, c, "refuse", reason="Trop tôt")
+    assert refused["status"] == "refusee" and not refused["rows"] and refused["messages"][-1]["site"]
+    api.as_(CLIENT)
+    assert "credit" not in ok(api.get("/api/orders/me"))[0]
+    again = ok(api.post(ask, json={"split": 2}), 201)
+    full = accept(api, ok(api.as_(ADMIN).get(f"{URL}/{again['id']}")), mode="echeancier", installments=rows((30, 54), (60, 54)))
+    assert [r["amount"] for r in full["rows"]] == [54, 54] and full["messages"][-1]["kind"] == "acceptation"
+    # Below the minimum, refused before the order is placed
+    ok(api.put(f"{URL}/settings", json={**SETTINGS, "split_min": 500}))
+    api.as_(CLIENT)
+    count = len(ok(api.get("/api/orders/me")))
+    assert api.post("/api/orders", json={**body, "credit_request": "", "credit_split": 2}).status_code == 400
+    assert len(ok(api.get("/api/orders/me"))) == count
+    assert ok(api.post("/api/orders", json={**body, "credit_request": ""}))["credit_request"]

@@ -5,7 +5,8 @@
   for a credit themselves (at checkout or from their orders). So can any client whose order is delivered in one of the
   `open_areas` of the settings, unless they are blocked. The team can always enter a request.
 - A credit always comes from an order, one at a time per order (`active_order_id`). It starts as a request (« demande »);
-  once accepted, `orders.credit` holds the part of the order that is not collected at delivery (settlements.cash_due).
+  `split`: the client asked for 2, 3 or 4 payments, among what the settings offer; the team sets the real dates.
+  Once accepted, `orders.credit` holds the part of the order that is not collected at delivery (settlements.cash_due).
 - balance = amount − waived − paid, kept on the document. Payments are never deleted: a mistake is cancelled, with its reason.
 - `installments` cover what was left when the plan was made: `plan_base` is what had been paid before it. Payments settle
   the oldest instalment first, so what is late is always computed, never stored.
@@ -31,7 +32,7 @@ except ModuleNotFoundError:
     from risk import phone_key
     from settlements import RETURNED, cash_due, day, money, now_iso
 
-STATUSES = {"demande": "Demande", "active": "En cours", "soldee": "Soldé", "refusee": "Refusé", "annulee": "Annulé"}
+STATUSES = {"demande": "En attente", "active": "En cours", "soldee": "Soldé", "refusee": "Refusé", "annulee": "Annulé"}
 METHODS = {"especes": "Espèces", "carte": "Carte bancaire", "virement": "Virement", "cheque": "Chèque", "mobile": "Paiement mobile", "autre": "Autre"}
 DOC_TYPES = {"facture": "Facture", "contrat": "Contrat signé", "identite": "Pièce d'identité", "paiement": "Preuve de paiement", "autre": "Autre"}
 LIVE = ("demande", "active", "soldee")  # the order cannot get another credit
@@ -40,7 +41,8 @@ LIVE_PARCEL = ("sending", "sent", "unknown")
 NOT_COLLECTING = [*RETURNED, 6]  # returned, or deleted at the carrier
 MAX_INSTALLMENTS, MAX_FILES, MAX_FILE_BYTES = 36, 20, 4 * 1024 * 1024  # Vercel refuses request bodies over 4.5 MB
 SETTINGS_ID = "credits"
-DEFAULTS = {"open_areas": ["Kelibia"], "default_limit": None, "auto_reminders": True, "remind_before": 3, "remind_every": 7}
+DEFAULTS = {"open_areas": ["Kelibia"], "default_limit": None, "auto_reminders": True, "remind_before": 3, "remind_every": 7,
+            "split_counts": [2, 3, 4], "split_min": 0}
 NOT_ALLOWED = "Le paiement à crédit n'est pas ouvert sur ton compte : contacte la boutique"
 CHANGED = "Ce crédit a été modifié entre-temps : recharge la page"
 
@@ -105,7 +107,7 @@ def client_view(c: dict, today: str) -> dict:
     """What the client sees of their own credit: no internal note, no team member, no cancelled payment."""
     v = view(c, today)
     keep = ("id", "number", "order_id", "order_number", "status", "amount", "waived", "paid", "balance", "mode", "due_date", "rows",
-            "next_due", "late_amount", "late_since", "created_at", "refusal")
+            "next_due", "late_amount", "late_since", "created_at", "refusal", "split", "order_total")
     return {**{k: v.get(k) for k in keep},
             "payments": [{k: p[k] for k in ("id", "date", "amount", "method")} for p in c["payments"] if not p.get("cancelled")]}
 
@@ -179,8 +181,18 @@ async def access(db, user_id: str) -> dict:
     """`open`: the shop put this account on the list. `areas`: where their orders may be paid on credit without that."""
     f = await db.credit_clients.find_one({"user_id": user_id}, {"_id": 0, "allowed": 1, "blocked": 1}) or {}
     if f.get("blocked"):
-        return {"open": False, "areas": []}
-    return {"open": bool(f.get("allowed")), "areas": (await load_settings(db))["open_areas"]}
+        return {"open": False, "areas": [], "splits": [], "split_min": 0}
+    cfg = await load_settings(db)
+    return {"open": bool(f.get("allowed")), "areas": cfg["open_areas"], "splits": sorted(set(cfg["split_counts"])), "split_min": cfg["split_min"]}
+
+
+async def check_split(db, split: int, total: float) -> None:
+    """A payment in several times follows the conditions of the settings."""
+    cfg = await load_settings(db)
+    if split not in cfg["split_counts"]:
+        raise CreditError(400, f"Le paiement en {split} fois n'est pas proposé")
+    if total < cfg["split_min"]:
+        raise CreditError(400, f"Le paiement en plusieurs fois est possible à partir de {dt(cfg['split_min'])}")
 
 
 async def may_ask(db, user_id: str, customer: Optional[dict]) -> bool:
@@ -290,6 +302,12 @@ async def eligible_orders(db, q: str) -> List[dict]:
              "client": o["customer"]["full_name"], "phone": o["customer"]["phone"], "account": bool(o.get("user_id"))} for o in found if o["id"] not in taken][:20]
 
 
+async def requests_of(db, order_ids: List[str]) -> Dict[str, dict]:
+    """{order id: its request not answered yet}"""
+    return {c["active_order_id"]: {"id": c["id"], "number": c["number"], "split": c.get("split")} async for c in db.credits.find(
+        {"active_order_id": {"$in": order_ids}, "status": "demande"}, {"_id": 0, "id": 1, "number": 1, "split": 1, "active_order_id": 1})}
+
+
 async def check_parcels(db, order: dict) -> None:
     """The carrier collects the amount given with the parcel: it must be what the client has to pay at the door."""
     due = cash_due(order)
@@ -352,7 +370,7 @@ async def next_number(db) -> str:
     return f"CR-{n['n']:05d}"
 
 
-async def request(db, order_id: str, by: str, message: str = "", user_id: Optional[str] = None) -> dict:
+async def request(db, order_id: str, by: str, message: str = "", user_id: Optional[str] = None, split: Optional[int] = None) -> dict:
     """A credit request on an existing order: by its client (`user_id`), or entered by the shop."""
     order = await db.orders.find_one({"id": order_id, **({"user_id": user_id} if user_id else {})}, ORDER_FIELDS)
     if not order:
@@ -366,14 +384,16 @@ async def request(db, order_id: str, by: str, message: str = "", user_id: Option
             raise CreditError(403, NOT_ALLOWED)
         if order["status"] not in REQUESTABLE:
             raise CreditError(409, "Cette commande est déjà expédiée : contacte la boutique")
+        if split:
+            await check_split(db, split, order["total"])
     client = await client_for(db, order, by, staff=not user_id)
     if client.get("blocked"):
         raise CreditError(403, "Crédit indisponible : contacte la boutique" if user_id else "Ce client n'a plus droit au crédit (voir sa fiche)")
     doc = {"id": str(uuid.uuid4()), "number": await next_number(db), "client_id": client["id"], "user_id": order.get("user_id"),
            "client_name": client["name"], "client_phone": client["phone"], "order_id": order["id"], "active_order_id": order["id"], "order_number": order["number"],
-           "order_total": order["total"], "source": "client" if user_id else "admin", "message": message, "status": "demande", "amount": 0, "waived": 0, "paid": 0,
+           "order_total": order["total"], "source": "client" if user_id else "admin", "message": message, "split": split, "status": "demande", "amount": 0, "waived": 0, "paid": 0,
            "balance": 0, "mode": "libre", "installments": [], "plan_base": 0, "due_date": None, "payments": [], "documents": [], "messages": [], "reminded": [],
-           "refusal": "", "rev": 1, "created_at": now_iso(), "created_by": by, "history": [event(by, "demande", amount=order["total"], note=message)]}
+           "refusal": "", "rev": 1, "created_at": now_iso(), "created_by": by, "history": [event(by, "demande", amount=order["total"], note=" · ".join(filter(None, (f"En {split} fois" if split else "", message))))]}
     try:
         await db.credits.insert_one(dict(doc))
     except DuplicateKeyError:

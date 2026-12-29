@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Check, ClipboardPaste, Settings2, Trash2 } from "lucide-react";
-import { useAuthedApi, apiError, fmtDate, tnd, todayTn } from "@/lib/api";
+import { AlertTriangle, Check, ClipboardPaste, Settings2, Trash2, Undo2 } from "lucide-react";
+import { useAuthedApi, apiError, fmtDate, tnd, todayTn, PAYMENT_LABELS } from "@/lib/api";
 
 const URL = "/admin/finance/settlements";
 
@@ -43,11 +43,12 @@ export default function AdminSettlements() {
   const [f, setF] = useState({ date: todayTn(), reference: "", amount: "", note: "" });
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState(null);
+  const [method, setMethod] = useState("especes"); // of the orders collected by hand
   const load = useCallback(() => api("get", URL).then(setData).catch((e) => toast.error(apiError(e))), [api]);
   useEffect(() => { load(); }, [load]);
   if (!data) return <div className="empty">Chargement…</div>;
 
-  const { settings, parcels, totals, by_hand: hand, settlements } = data;
+  const { settings, parcels, totals, by_hand: hand, collected, settlements } = data;
   const chosen = parcels.filter((p) => picked.has(p.id));
   const expected = chosen.reduce((s, p) => s + p.amount - p.fee, 0);
   const gap = Math.round((Number(f.amount) - expected) * 1000) / 1000;
@@ -72,7 +73,9 @@ export default function AdminSettlements() {
       await load();
     });
   };
-  const collect = (o) => run(async () => { await api("post", `/admin/finance/orders/${o.order_id}/collected`, { collected: true }); toast.success(`${o.order_number} : encaissée`); await load(); });
+  const uncollect = (o) => window.confirm(`Annuler l'encaissement de ${o.order_number} ?`)
+    && run(async () => { await api("post", `/admin/finance/orders/${o.order_id}/collected`, { collected: false }); toast.success("Encaissement annulé"); await load(); });
+  const collect = (o) => run(async () => { await api("post", `/admin/finance/orders/${o.order_id}/collected`, { collected: true, method }); toast.success(`${o.order_number} : encaissée`); await load(); });
   const open = (s) => (detail?.id === s.id ? setDetail(null) : run(async () => setDetail(await api("get", `${URL}/${s.id}`))));
   const remove = (s) => {
     if (!window.confirm(`Supprimer le versement du ${fmtDate(s.date)} (${tnd(s.amount)}) ? Ses ${s.count} colis redeviennent « à recevoir ».`)) return;
@@ -139,11 +142,29 @@ export default function AdminSettlements() {
       {hand.length > 0 && (
         <>
           <h4 className="od-title">Livrées sans transporteur <span className="meta">(argent reçu en main propre)</span></h4>
+          <label className="meta flex items-center gap-2 mb-2">Moyen de paiement
+            <select className="input orders-select" value={method} onChange={(e) => setMethod(e.target.value)} data-testid="settlement-collect-method">{Object.entries(PAYMENT_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
           <div className="panel overflow-x-auto mb-4" style={{ padding: 0, maxHeight: 360, overflowY: "auto" }}>
             <table className="table"><tbody>
               {hand.map((o) => (
                 <tr key={o.order_id}><td><b className="mono">{o.order_number}</b><div className="meta">{o.client}</div></td><td className="meta">{fmtDate(o.date)}</td><td className="mono text-right">{tnd(o.amount)}</td>
                   <td className="text-right"><button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => collect(o)} data-testid={`settlement-collect-${o.order_number}`}><Check size={13} /> Encaissée</button></td></tr>
+              ))}
+            </tbody></table>
+          </div>
+        </>
+      )}
+
+      {collected.length > 0 && (
+        <>
+          <h4 className="od-title">Encaissées sans transporteur <span className="meta">(les 100 dernières)</span></h4>
+          <div className="panel overflow-x-auto mb-4" style={{ padding: 0, maxHeight: 360, overflowY: "auto" }} data-testid="settlement-collected">
+            <table className="table"><tbody>
+              {collected.map((o) => (
+                <tr key={o.order_id}><td><b className="mono">{o.order_number}</b><div className="meta">{o.client}</div></td>
+                  <td className="whitespace-nowrap">{fmtDate(o.date)}<div className="meta">{o.by}</div></td>
+                  <td>{PAYMENT_LABELS[o.method] || "—"}<div className="meta">{o.note}</div></td><td className="mono text-right">{tnd(o.amount)}</td>
+                  <td className="text-right"><button className="icon-btn sm" disabled={busy} onClick={() => uncollect(o)} title="Annuler cet encaissement"><Undo2 size={14} /></button></td></tr>
               ))}
             </tbody></table>
           </div>

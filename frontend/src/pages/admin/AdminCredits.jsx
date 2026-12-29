@@ -58,7 +58,7 @@ function CreditTable({ items, onOpen }) {
               <td>{c.client_name}<div className="meta mono">{c.client_phone}</div></td>
               <td><span className={`status ${CREDIT_TONES[c.status]}`}>{CREDIT_STATUS_LABELS[c.status]}</span></td>
               <td>{c.late_amount > 0 ? <span className="status risk-high">{tnd(c.late_amount)} en retard</span> : c.next_due ? <>{fmtDate(c.next_due.due)}<div className="meta">{tnd(c.next_due.amount)}</div></> : <span className="meta">{c.status === "active" ? "Libre" : "—"}</span>}</td>
-              {c.status === "demande" ? <td colSpan={3} className="mono text-right meta">commande de {tnd(c.order_total)}</td>
+              {c.status === "demande" ? <td colSpan={3} className="mono text-right meta">commande de {tnd(c.order_total)}{c.split && ` · en ${c.split} fois`}</td>
                 : [c.amount, c.paid, c.balance].map((n, i) => <td key={i} className="mono text-right whitespace-nowrap">{tnd(n)}</td>)}
             </tr>
           ))}
@@ -298,7 +298,7 @@ function Settings({ settings, onSaved }) {
   const save = async (e) => {
     e.preventDefault();
     try {
-      await api("put", `${URL}/settings`, { ...f, open_areas: f.open_areas.split(/[,;]/).map((x) => x.trim()).filter(Boolean), default_limit: f.default_limit === "" ? null : Number(f.default_limit), remind_before: Number(f.remind_before), remind_every: Number(f.remind_every) });
+      await api("put", `${URL}/settings`, { ...f, open_areas: f.open_areas.split(/[,;]/).map((x) => x.trim()).filter(Boolean), default_limit: f.default_limit === "" ? null : Number(f.default_limit), remind_before: Number(f.remind_before), remind_every: Number(f.remind_every), split_min: Number(f.split_min) });
       toast.success("Réglages enregistrés"); onSaved();
     } catch (err) { toast.error(apiError(err)); }
   };
@@ -306,6 +306,11 @@ function Settings({ settings, onSaved }) {
     <form className="panel" style={{ maxWidth: 640 }} onSubmit={save} data-testid="credit-settings">
       <div className="field"><label htmlFor="set-areas">Villes où tous les clients peuvent demander un crédit</label><input id="set-areas" className="input" maxLength={600} placeholder="Aucune" value={f.open_areas} onChange={set("open_areas")} data-testid="credit-open-areas" /><span className="meta">Séparées par des virgules. La ville, la délégation et le gouvernorat de livraison comptent.</span></div>
       <div className="field"><label htmlFor="set-limit">Plafond général par client (DT)</label><input id="set-limit" className="input" type="number" min={0} step="0.001" placeholder="Aucun plafond" value={f.default_limit} onChange={set("default_limit")} data-testid="credit-default-limit" /><span className="meta">Un plafond propre au client se fixe dans sa fiche.</span></div>
+      <div className="field"><label>Paiements en plusieurs fois proposés aux clients</label>
+        <div className="flex gap-4 flex-wrap">{[2, 3, 4].map((n) => (
+          <label className="check" key={n}><input type="checkbox" checked={f.split_counts.includes(n)} onChange={(e) => setF({ ...f, split_counts: e.target.checked ? [...f.split_counts, n].sort() : f.split_counts.filter((x) => x !== n) })} data-testid={`credit-split-${n}`} /> {n} fois</label>
+        ))}</div><span className="meta">Pour les clients qui peuvent demander un crédit. Chaque demande attend ta réponse.</span></div>
+      <div className="field"><label htmlFor="set-split-min">Commande minimum pour payer en plusieurs fois (DT)</label><input id="set-split-min" className="input" type="number" min={0} step="0.001" required value={f.split_min} onChange={set("split_min")} data-testid="credit-split-min" /></div>
       <label className="check mb-3"><input type="checkbox" checked={f.auto_reminders} onChange={check("auto_reminders")} /> Envoyer les rappels aux clients automatiquement, une fois par jour</label>
       <div className="grid sm:grid-cols-2 gap-x-4">
         <div className="field"><label htmlFor="set-before">Rappel avant l'échéance (jours)</label><input id="set-before" className="input" type="number" min={0} max={30} required value={f.remind_before} onChange={set("remind_before")} /></div>

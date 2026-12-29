@@ -26,7 +26,7 @@ STATUSES = ["brouillon", "commande", "recu", "cloture"]
 SOLD_STATUSES = ("confirmee", "en_preparation", "expediee", "livree")
 NO_ORDER = "none"  # pseudo id: the products that are in no purchase order
 ORDER_FIELDS = {"_id": 0, "id": 1, "number": 1, "created_at": 1, "status": 1, "customer.full_name": 1, "customer.phone": 1,
-                "loyalty_discount": 1, "promo_discount": 1, "items.product_id": 1, "items.option": 1, "items.price": 1, "items.qty": 1,
+                "loyalty_discount": 1, "promo_discount": 1, "admin_discount": 1, "items.product_id": 1, "items.option": 1, "items.price": 1, "items.qty": 1,
                 "items.returned_qty": 1}
 PRODUCT_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "brand": 1, "images": 1, "price": 1, "stock": 1, "status": 1,
                   "is_deleted": 1, "created_at": 1, "purchase_order_id": 1, "purchase_price": 1, "purchase_qty": 1,
@@ -60,7 +60,7 @@ def order_sales(order: dict) -> Dict[str, List[dict]]:
     """{product_id: [sale lines]} of one order."""
     items = order.get("items", [])
     gross = sum(i["price"] * i["qty"] for i in items)
-    off = (order.get("loyalty_discount") or 0) + (order.get("promo_discount") or 0)
+    off = (order.get("loyalty_discount") or 0) + (order.get("promo_discount") or 0) + (order.get("admin_discount") or 0)
     paid = 1 - min(1, off / gross) if gross else 1
     customer = order.get("customer") or {}
     out: Dict[str, List[dict]] = {}

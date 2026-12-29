@@ -184,6 +184,9 @@ def _wrap(title: str, intro: str, order: dict, extra: str = "") -> str:
     if order.get("promo_discount"):
         discount += (f'<tr><td></td><td style="padding:8px;color:#666">Code promo {html.escape((order.get("promo") or {}).get("code", ""))}</td>'
                      f'<td style="text-align:right">−{_fmt(order["promo_discount"])}</td></tr>')
+    if order.get("admin_discount"):
+        discount += (f'<tr><td></td><td style="padding:8px;color:#666">Remise WMARKET</td>'
+                     f'<td style="text-align:right">−{_fmt(order["admin_discount"])}</td></tr>')
     if order.get("credit"):
         discount += (f'<tr><td></td><td style="padding:8px;color:#666">Payé à crédit ({html.escape(order["credit"]["number"])})</td>'
                      f'<td style="text-align:right">−{_fmt(order["credit"]["amount"])}</td></tr>')
@@ -368,7 +371,7 @@ def notify_credit(contact: dict, news: dict, order: dict) -> list[dict]:
 def notify_credit_request(credit: dict) -> list[dict]:
     """E-mail to the shop: a client asks to pay an order later."""
     title, link = f"Demande de crédit {credit['number']} · {credit['order_number']}", f"{site_url()}/admin?tab=credits"
-    text = f"{credit['client_name']} · {credit['client_phone']}\nCommande {credit['order_number']} : {_fmt(credit['order_total'])}\n{credit['message']}"
+    text = f"{credit['client_name']} · {credit['client_phone']}\nCommande {credit['order_number']} : {_fmt(credit['order_total'])}\n{'En ' + str(credit['split']) + ' fois. ' if credit.get('split') else ''}{credit['message']}"
     body = _page(title, f"<p>{html.escape(text)}</p>".replace("\n", "<br>"), link, "Répondre à la demande")
     return _send_all([lambda to=to: send_email(to, title, body, f"{text}\n\n{link}") for to in admin_emails()] if email_enabled() else [])
 

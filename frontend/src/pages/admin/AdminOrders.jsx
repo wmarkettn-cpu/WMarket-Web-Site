@@ -93,7 +93,7 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
 
   const onUpdated = useCallback((u) => {
     // The order stays visible (even if it no longer matches the filter) until the next refresh
-    setOrders((list) => (list || []).map((o) => (o.id === u.id ? { risk: o.risk, ...u } : o)));
+    setOrders((list) => (list || []).map((o) => (o.id === u.id ? { risk: o.risk, credit_request: u.credit || u.status === "annulee" ? undefined : o.credit_request, ...u } : o)));
     api("get", "/admin/orders/summary").then((s) => { known.current = s.counts.en_attente; setSummary(s); }).catch(() => {});
   }, [api]);
   const changeStatus = useOrderActions(api, onUpdated);
@@ -219,6 +219,8 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
                 <span className="meta" title={new Date(o.created_at).toLocaleString("fr-TN")}>{timeAgo(o.created_at)}</span>
                 <RiskBadge risk={o.risk} />
                 {o.credit && <span className="tag-note" title={`${tnd(o.credit.amount)} payés plus tard`}>Crédit {o.credit.number}</span>}
+                {o.credit_request && <span className="tag-note" title={`Demande ${o.credit_request.number}, à accepter ou refuser dans Crédits`}>{o.credit_request.split ? `En ${o.credit_request.split} fois` : "Crédit"} : en attente</span>}
+                {o.admin_discount > 0 && <span className="tag-note admin">Remise {tnd(o.admin_discount)}</span>}
                 {o.preorder && <span className="tag-note" title="Commande créée à partir d'une précommande">Précommande {o.preorder.number}</span>}
                 {o.source === "admin" && !o.preorder && <span className="tag-note admin" title={`Saisie par ${o.created_by || "l'admin"} · client sans compte`}>Saisie admin</span>}
                 {o.client_action && <span className="tag-note">{o.client_action === "annulee" ? "Annulée par le client" : "Modifiée par le client"}</span>}

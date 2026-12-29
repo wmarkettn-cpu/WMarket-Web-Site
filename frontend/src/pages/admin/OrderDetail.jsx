@@ -4,6 +4,8 @@ import { X, Phone, MessageCircle, Package, Mail, Copy, Printer, ExternalLink, Ch
 import { useAuthedApi, tnd, cashDue, pts, imgUrl, STATUS_LABELS, addressLine, apiError, can } from "@/lib/api";
 import { FLOW, NEXT_STEP, NEXT_LABEL, itemRef, waLink, fmtDate, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
 import RiskBadge from "@/pages/admin/RiskBadge";
+import DiscountPanel from "@/pages/admin/DiscountPanel";
+import CollectPanel from "@/pages/admin/CollectPanel";
 import ShipmentPanel from "@/pages/admin/ShipmentPanel";
 
 const NO_DELIVERY = { carrier: "", tracking_number: "", tracking_url: "", expected_date: "", note: "" };
@@ -287,10 +289,15 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
             <div className="line"><span>Livraison</span><span>{o.delivery_fee ? tnd(o.delivery_fee) : "Offerte"}</span></div>
             {o.loyalty_discount > 0 && <div className="line"><span>Réduction fidélité · {pts(o.loyalty?.points_used)}</span><span>−{tnd(o.loyalty_discount)}</span></div>}
             {o.promo_discount > 0 && <div className="line"><span>Code promo · {o.promo?.code}</span><span>−{tnd(o.promo_discount)}</span></div>}
+            {o.admin_discount > 0 && <div className="line"><span>Remise{o.admin_discount_rule?.type === "pourcent" && ` de ${o.admin_discount_rule.value} %`}</span><span data-testid="admin-order-discount">−{tnd(o.admin_discount)}</span></div>}
             {o.credit && <div className="line"><span>Payé à crédit · {o.credit.number}</span><span>−{tnd(o.credit.amount)}</span></div>}
-            <div className="line total"><span>À encaisser</span><b data-testid="admin-order-cash-due">{tnd(cashDue(o))}</b></div>
-            {onCredit && (o.credit ? <button className="btn btn-ghost btn-sm mt-2" onClick={() => onCredit(o.credit.id)}><CreditCard size={13} /> Ouvrir le crédit</button>
+            <div className="line total"><span>{o.cash_collected ? "Encaissé" : "À encaisser"}</span><b data-testid="admin-order-cash-due">{tnd(cashDue(o))}</b></div>
+            {o.credit_request && <div className="od-note mt-2" data-testid="admin-order-credit-request">Le client demande à payer {o.credit_request.split ? `en ${o.credit_request.split} fois` : "à crédit"} : en attente de ta réponse.{" "}
+              {onCredit && <button className="y" onClick={() => onCredit(o.credit_request.id)}>Répondre</button>}</div>}
+            {onCredit && !o.credit_request && (o.credit ? <button className="btn btn-ghost btn-sm mt-2" onClick={() => onCredit(o.credit.id)}><CreditCard size={13} /> Ouvrir le crédit</button>
               : o.status !== "annulee" && !o.cash_collected && <button className="btn btn-ghost btn-sm mt-2" disabled={busy} onClick={startCredit} data-testid="admin-order-credit"><CreditCard size={13} /> Vendre à crédit</button>)}
+            {can(me, "orders.discount") && <DiscountPanel key={`d-${o.id}`} order={o} onUpdated={onUpdated} />}
+            {can(me, "finance.view") && <CollectPanel key={o.id} order={o} notify={notifyClient} onUpdated={onUpdated} />}
           </div>
 
           {/* Loyalty points */}

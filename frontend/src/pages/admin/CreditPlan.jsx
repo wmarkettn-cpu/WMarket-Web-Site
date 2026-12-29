@@ -17,7 +17,7 @@ const split = (total, count, first) => {
   return Array.from({ length: count }, (_, i) => ({ due: addMonths(first, i), amount: (i < count - 1 ? each : milli(total) - each * (count - 1)) / 1000 }));
 };
 
-export const newPlan = (total, mode = "echeancier") => ({ mode, due_date: "", installments: split(total, 3, addMonths(todayTn(), 1)) });
+export const newPlan = (total, mode = "echeancier", count = 3) => ({ mode, due_date: "", installments: split(total, count, addMonths(todayTn(), 1)) });
 /** Body of the request; null while the instalments do not add up to `total`. */
 export const planBody = (p, total) => {
   if (p.mode === "libre") return { mode: "libre", installments: [], due_date: p.due_date || null };

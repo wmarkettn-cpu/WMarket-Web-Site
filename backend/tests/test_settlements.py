@@ -76,6 +76,62 @@ def test_cash_received_without_the_carrier(api):
     assert len(ok(api.get(URL))["by_hand"]) == 1
 
 
+def test_collected_at_the_shop_before_any_delivery(api):
+    p = api.product(stock=20)
+    o = api.order((p["id"], 1))
+    url = f"/api/admin/finance/orders/{o['id']}/collected"
+    pay = {"collected": True, "deliver": True, "method": "virement", "date": "2026-01-05", "note": " reçu 12 "}
+    assert api.post(url, json={**pay, "date": "2999-01-01"}).status_code == 400
+    done = ok(api.post(url, json=pay))
+    c = done["cash_collected"]
+    assert done["status"] == "livree" and (c["amount"], c["method"], c["date"], c["note"]) == (o["total"], "virement", "2026-01-05", "reçu 12")
+    assert api.post(url, json=pay).status_code == 409  # twice
+    view = ok(api.get(URL))
+    assert not view["by_hand"] and [(x["order_id"], x["amount"]) for x in view["collected"]] == [(o["id"], o["total"])]
+    api.status(o, "annulee", 409)  # the money first
+    assert ok(api.post(url, json={"collected": False}))["cash_collected"] is None
+    assert not ok(api.get(URL))["collected"]
+    api.status(o, "annulee")
+    assert api.post(url, json=pay).status_code == 409
+
+
+def test_no_delivery_fee_when_the_client_comes_to_the_shop(api):
+    p = api.product(stock=1)
+    o = api.order((p["id"], 1))
+    url = f"/api/admin/finance/orders/{o['id']}/collected"
+    done = ok(api.post(url, json={"collected": True, "deliver": True, "pickup": True}))
+    assert o["delivery_fee"] > 0 and (done["delivery_fee"], done["total"], done["cash_collected"]["amount"]) == (0, o["subtotal"], o["subtotal"])
+    back = ok(api.post(url, json={"collected": False}))
+    assert (back["delivery_fee"], back["total"], back["status"]) == (o["delivery_fee"], o["total"], "livree")
+
+
+def test_nothing_is_collected_when_the_stock_is_short(api):
+    p = api.product(stock=1)
+    o = ok(api.post("/api/admin/orders", json={"items": [{"product_id": p["id"], "qty": 1}], "notify": False, "customer": CUSTOMER}), 201)
+    api.order((p["id"], 1))
+    assert api.post(f"/api/admin/finance/orders/{o['id']}/collected", json={"collected": True, "deliver": True, "pickup": True}).status_code == 400
+    now = ok(api.get("/api/admin/orders", params={"q": o["number"]}))[0]
+    assert (now["status"], now["total"], now["cash_collected"]) == ("en_attente", o["total"], None)
+
+
+def test_the_carrier_collects_its_parcels(api):
+    p = api.product(stock=20)
+    pay = {"collected": True, "deliver": True}
+    shipped, back = api.order((p["id"], 1)), api.order((p["id"], 1))
+    api.parcel(shipped, 1), api.parcel(back, 5)
+    assert api.post(f"/api/admin/finance/orders/{shipped['id']}/collected", json=pay).status_code == 409
+    assert ok(api.get("/api/admin/orders", params={"q": shipped["number"]}))[0]["status"] == "confirmee"
+    ok(api.post(f"/api/admin/finance/orders/{back['id']}/collected", json=pay))  # came back, then taken at the shop
+
+
+def test_two_collections_at_once(api):
+    o = api.order((api.product()["id"], 1))
+    api.status(o, "livree")
+    with ThreadPoolExecutor(6) as pool:
+        codes = sorted(r.status_code for r in pool.map(lambda _: api.post(f"/api/admin/finance/orders/{o['id']}/collected", json={"collected": True}), range(6)))
+    assert codes == [200] + [409] * 5
+
+
 def test_nothing_before_the_start_date(api):
     api.parcel(api.order((api.product()["id"], 1)), 2, at="2025-01-01T10:00:00+00:00")
     ok(api.put(f"{URL}/settings", json={**CFG, "start_date": "2025-06-01"}))

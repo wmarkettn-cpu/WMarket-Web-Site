@@ -26,7 +26,7 @@ const Tell = ({ value, onChange }) => <div className="mb-3"><label className="ch
 /** Answer to a request: how much, how it is paid, or why not. */
 function Decision({ c, act }) {
   const [amount, setAmount] = useState(c.order?.total ?? c.order_total);
-  const [plan, setPlan] = useState(() => newPlan(c.order?.total ?? c.order_total));
+  const [plan, setPlan] = useState(() => newPlan(c.order?.total ?? c.order_total, "echeancier", c.split || 3));
   const [note, setNote] = useState("");
   const [tell, setTell] = useState(true);
   const [override, setOverride] = useState(false);
@@ -229,7 +229,7 @@ export default function CreditDetail({ id, onClose, onChanged, onClient }) {
             </div>
 
             {c.status === "demande" && <>
-              {c.source === "client" && <div className="od-note mt-4">Demandé par le client{c.message ? ` : « ${c.message} »` : "."}</div>}
+              {c.source === "client" && <div className="od-note mt-4">Demandé par le client{c.split && <b> en {c.split} fois</b>}{c.message ? ` : « ${c.message} »` : "."}</div>}
               <h4 className="od-title">Réponse à la demande</h4><Decision key={c.rev} c={c} act={act} /></>}
 
             {c.status === "active" && <>

@@ -38,6 +38,7 @@ try:
     from backend import categories as shop_categories
     from backend import settlements, finance, expenses, catalogue_stats, reorder, risk, promos, preorders
     from backend import credits, credit_export, account_summary, link_reader
+    from backend import discounts
     from backend import import_products as product_imports
     from backend import stock, users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_commands, wa_inbox, product_vision
 except ModuleNotFoundError:
@@ -62,6 +63,7 @@ except ModuleNotFoundError:
     import credit_export
     import account_summary
     import link_reader
+    import discounts
     import preorders
     import stock
     import users_admin
@@ -488,6 +490,7 @@ shipping_only = require_permission("shipping.manage")
 stock_only = require_permission("stock.manage")
 products_only = require_permission("products.manage")
 finance_only = require_permission("finance.view")
+discounts_only = require_permission("orders.discount")
 expense_approver = require_permission("expenses.approve")
 messages_only = require_permission("messages.manage")
 reviews_only = require_permission("reviews.manage")
@@ -607,6 +610,7 @@ class OrderIn(BaseModel):
     promo_code: Optional[str] = Field(default=None, max_length=40)  # not with a loyalty discount
     whatsapp_consent: Optional[bool] = None  # the checkout box; None = not asked (order edited later)
     credit_request: Optional[str] = Field(default=None, max_length=500)  # asks to pay later, with this message; None = pays at delivery
+    credit_split: Optional[int] = Field(default=None, ge=2, le=4)  # with credit_request: in this many payments
 
 
 class AdminOrderIn(BaseModel):
@@ -1146,7 +1150,7 @@ async def priced_items(lines: List[OrderItemIn]):
 
 PROMO_CHECKS_PER_MINUTE = 10  # per client: a code cannot be guessed by trying them all
 CLIENT_HIDDEN = {"_id": 0, "costs": 0, "phone_key": 0, "cash_collected": 0, "admin_note": 0, "notifications": 0, "stock_taken": 0, "shipment": 0,
-                 "created_by": 0, "source": 0, "whatsapp_consent": 0}  # these name the staff member who entered the order
+                 "created_by": 0, "source": 0, "discount_log": 0, "discount_documents": 0, "whatsapp_consent": 0}  # these name the staff member who entered the order
 
 
 async def checked_customer(c: CustomerIn) -> dict:
@@ -1165,15 +1169,16 @@ def client_view(order: dict) -> dict:
     return o
 
 
-def order_totals(subtotal: float, redeem: Optional[dict], promo: Optional[dict] = None) -> dict:
-    """Amounts of an order: free delivery is decided on the articles, before the loyalty or promo discount."""
+def order_totals(subtotal: float, redeem: Optional[dict], promo: Optional[dict] = None, rule: Optional[dict] = None) -> dict:
+    """Amounts of an order: free delivery is decided on the articles, before any discount. `rule`: the shop's own (discounts.py)."""
     delivery = delivery_for(subtotal)
     discount = (redeem or {}).get("discount", 0)
     if discount > subtotal:
         raise HTTPException(status_code=400, detail="La réduction fidélité dépasse le montant des articles")
     off = (promo or {}).get("discount", 0)
+    gift = discounts.amount_of(rule, round(subtotal - discount - off, 3))
     return {"subtotal": round(subtotal, 3), "delivery_fee": delivery, "loyalty_discount": discount, "promo_discount": off,
-            "total": round(subtotal + delivery - discount - off, 3)}
+            **({"admin_discount": gift} if rule else {}), "total": round(subtotal + delivery - discount - off - gift, 3)}
 
 
 async def sync_loyalty(order: dict, by: str = "system", cause: str = "") -> None:
@@ -1234,6 +1239,8 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
         settings = await loyalty.load_settings(db)
         redeem, min_balance = loyalty.redemption(settings["tiers"], body.loyalty_tier, subtotal), settings["min_balance"]
     totals = order_totals(subtotal, redeem, promo)
+    if body.credit_request is not None and body.credit_split:
+        await credits.check_split(db, body.credit_split, totals["total"])
     number = await new_order_number()
     created = now_iso()
     order = {
@@ -1261,7 +1268,7 @@ async def create_order(body: OrderIn, member: dict = Depends(current_member)):
         return client_view(order)
     # The order is placed whatever happens here; `credit_request`: the number of the request, None if it could not be made
     try:
-        asked = await credits.request(db, order["id"], "client", body.credit_request.strip(), member["user_id"])
+        asked = await credits.request(db, order["id"], "client", body.credit_request.strip(), member["user_id"], body.credit_split)
         await run_notifications(notify.notify_credit_request, asked)
     except Exception as exc:
         logger.error("credit request failed for order %s: %s", order["number"], exc)
@@ -1296,15 +1303,15 @@ async def _pending_order(order_id: str, member: dict) -> dict:
     return o
 
 
-async def _client_change(current: dict, changes: dict, action: str) -> dict:
+async def _client_change(current: dict, changes: dict, action: str, log: Optional[dict] = None) -> dict:
     """Applies a client change only if the order is still pending, then alerts the shop."""
     entry = {"status": changes.get("status", "en_attente"), "at": now_iso(), "by": "client", "action": action}
     o = await db.orders.find_one_and_update(
-        {"id": current["id"], "user_id": current["user_id"], "status": "en_attente", "credit": None},
-        {"$set": {**changes, "stock_taken": False, "client_action": action}, "$push": {"history": entry}},
+        {"id": current["id"], "user_id": current["user_id"], "status": "en_attente", "credit": None, "cash_collected": None, "total": current["total"]},
+        {"$set": {**changes, "stock_taken": False, "client_action": action}, "$push": {"history": entry, **({"discount_log": log} if log else {})}},
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
-    if not o:  # confirmed by the shop in the meantime
-        raise HTTPException(status_code=409, detail="Cette commande vient d'être confirmée : contacte-nous pour la modifier")
+    if not o:  # confirmed by the shop in the meantime, or given a discount
+        raise HTTPException(status_code=409, detail="Cette commande vient d'être mise à jour par WMARKET : recharge la page")
     if _holds_stock(current):  # orders from before stock was taken on confirmation
         await _restock(current, +1, "client")
     if action == "annulee":
@@ -1323,10 +1330,13 @@ async def update_my_order(order_id: str, body: OrderIn, member: dict = Depends(c
     items, subtotal = await priced_items(body.items)
     # The points discount or the promo code chosen at checkout is kept (it cannot be changed here)
     promo = current.get("promo") and promos.snapshot(current["promo"], subtotal)
+    rule = current.get("admin_discount_rule")  # the shop's discount follows the new articles
+    totals = order_totals(subtotal, current.get("loyalty"), promo, rule)
+    log = rule and totals["admin_discount"] != current["admin_discount"] and discounts.entry(
+        "recalculee", rule, totals["admin_discount"], current["total"], totals["total"], "client", "Commande modifiée par le client")
     return await _client_change(current, {"items": items, "customer": await checked_customer(body.customer), "promo": promo,
-                                          "phone_key": risk.phone_key(body.customer.phone),
-                                          **order_totals(subtotal, current.get("loyalty"), promo),
-                                          **consent_record(body.whatsapp_consent, body.customer.phone, "checkout", "client")}, "modifiee")
+                                          "phone_key": risk.phone_key(body.customer.phone), **totals,
+                                          **consent_record(body.whatsapp_consent, body.customer.phone, "checkout", "client")}, "modifiee", log)
 
 
 @api_router.post("/orders/{order_id}/cancel")
@@ -2050,7 +2060,8 @@ async def admin_orders(status: Optional[str] = None, q: Optional[str] = None, so
         query["created_at"] = {**({"$gte": date_from} if date_from else {}),
                                **({"$lte": date_to + "T23:59:59.999999+00:00"} if date_to else {})}
     orders = await db.orders.find(query, {"_id": 0}).sort(ORDER_SORTS.get(sort, ORDER_SORTS["new"])).to_list(500)
-    return [with_refs(o) for o in await risk.attach(db, orders)]
+    asked = await credits.requests_of(db, [o["id"] for o in orders])
+    return [{**with_refs(o), **({"credit_request": asked[o["id"]]} if o["id"] in asked else {})} for o in await risk.attach(db, orders)]
 
 
 @api_router.get("/admin/orders/summary")
@@ -2103,6 +2114,8 @@ async def change_order_status(current: dict, body: StatusIn, admin: dict) -> dic
     order_id = current["id"]
     if body.status == "annulee" and (reason := await credits.hold(db, order_id)):
         raise HTTPException(status_code=409, detail=reason)
+    if current.get("cash_collected") and body.status != "livree":  # else it could be shipped, and paid twice
+        raise HTTPException(status_code=409, detail="Cette commande est encaissée : annule d'abord l'encaissement")
     had, want = _holds_stock(current), body.status in STOCK_HOLDING_STATUSES
     move = -1 if want and not had else (+1 if had and not want else 0)
     by = admin.get("email") or "admin"
@@ -2203,6 +2216,62 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(orders_on
         await db.orders.update_one({"id": order["id"]}, {"$push": {"notifications": {"$each": sent}}})
         order["notifications"] = sent
     return with_refs((await risk.attach(db, [order]))[0])
+
+
+# ---------- Discount given by the shop (discounts.py) ----------
+class DiscountReasonIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class DiscountIn(DiscountReasonIn):
+    type: Literal["fixe", "pourcent"]
+    value: float = Field(gt=0, le=1000000)
+
+
+async def discount_done(admin: dict, o: dict) -> dict:
+    e = o["discount_log"][-1]
+    await sync_loyalty(o, by=_by(admin), cause="Remise sur la commande")
+    await users_admin.log(db, admin, "order.discount", order_client(o), {"order_id": o["id"], "number": o.get("number"), **{
+        k: e[k] for k in ("action", "type", "value", "amount", "total_before", "total_after", "reason")}})
+    return with_refs(o)
+
+
+@api_router.post("/admin/orders/{order_id}/discount")
+async def set_discount(order_id: str, body: DiscountIn, admin: dict = Depends(discounts_only)):
+    return await discount_done(admin, await discounts.change(db, order_id, {"type": body.type, "value": body.value}, body.reason.strip(), _by(admin)))
+
+
+@api_router.post("/admin/orders/{order_id}/discount/remove")
+async def remove_discount(order_id: str, body: DiscountReasonIn, admin: dict = Depends(discounts_only)):
+    return await discount_done(admin, await discounts.change(db, order_id, None, body.reason.strip(), _by(admin)))
+
+
+async def private_document(file: UploadFile) -> tuple:
+    """(content, type) of a PDF or an image sent by the team."""
+    data = await file.read(credits.MAX_FILE_BYTES + 1)
+    if len(data) > credits.MAX_FILE_BYTES:
+        raise HTTPException(status_code=400, detail="Fichier trop lourd (max 4 Mo)")
+    ctype = "application/pdf" if data[:5] == b"%PDF-" else sniff_image(data)
+    if not ctype:
+        raise HTTPException(status_code=400, detail="Document en PDF ou en image uniquement (JPEG, PNG, WebP, GIF ou AVIF)")
+    return data, ctype
+
+
+def private_response(a: dict, data: bytes) -> Response:
+    return Response(data, media_type=a["type"], headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(a['name'], safe='')}"})
+
+
+@api_router.post("/admin/orders/{order_id}/discount/files", dependencies=SENSITIVE)
+async def add_discount_file(order_id: str, file: UploadFile = File(...), admin: dict = Depends(discounts_only)):
+    data, ctype = await private_document(file)
+    return with_refs(await discounts.attach(db, order_id, file.filename or "", ctype, data, _by(admin)))
+
+
+@api_router.get("/admin/orders/{order_id}/discount/files/{file_id}")
+async def read_discount_file(order_id: str, file_id: str, _: dict = Depends(discounts_only)):
+    return private_response(*await discounts.read_document(db, order_id, file_id))
 
 
 # ---------- Pre-orders (preorders.py) ----------
@@ -2654,7 +2723,13 @@ class BarcodesIn(BaseModel):
 
 
 class CollectedIn(BaseModel):
-    collected: bool
+    collected: bool  # False: undoes a collection entered by mistake
+    method: Literal["especes", "carte", "virement", "cheque", "mobile", "autre"] = "especes"
+    date: Optional[str] = Field(default=None, pattern=DATE_RX)  # None = today
+    note: str = Field(default="", max_length=300)
+    deliver: bool = False  # the client took the goods at the shop: the order is marked delivered at the same time
+    notify: bool = False  # with `deliver`: tells the client
+    pickup: bool = False  # the client came to the shop: they do not pay the delivery
 
 
 class ExpenseIn(BaseModel):
@@ -2731,13 +2806,46 @@ async def delete_settlement(settlement_id: str, admin: dict = Depends(finance_on
 
 @api_router.post("/admin/finance/orders/{order_id}/collected")
 async def order_collected(order_id: str, body: CollectedIn, admin: dict = Depends(finance_only)):
-    """Cash of an order delivered without the carrier."""
-    value = {"at": now_iso(), "by": _by(admin)} if body.collected else None
-    o = await db.orders.find_one_and_update({"id": order_id, "status": "livree"}, {"$set": {"cash_collected": value}}, projection={"_id": 0})
-    if not o:
+    """Money of an order the carrier does not transport (taken at the shop, delivered by hand), or its cancellation."""
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not o or (o["status"] != "livree" and not (body.collected and body.deliver)):
         raise HTTPException(status_code=404, detail="Commande livrée introuvable")
-    await users_admin.log(db, admin, "order.collected", order_client(o), {"order_id": order_id, "number": o.get("number"), "collected": body.collected})
-    return {"ok": True}
+    # As it was read: another collection, a discount or a credit may be saved at the same moment
+    flt = {"id": order_id, "status": o["status"], "total": o["total"], "delivery_fee": o["delivery_fee"]}
+    kept = {"cash_collected": o.get("cash_collected"), "total": o["total"], "delivery_fee": o["delivery_fee"]}
+    if body.collected:
+        day = valid_day(body.date) if body.date else today_tn()
+        if day > today_tn():
+            raise HTTPException(status_code=400, detail="La date d'encaissement est dans le futur")
+        if o["status"] == "annulee":
+            raise HTTPException(status_code=409, detail="Cette commande est annulée")
+        if o.get("cash_collected"):
+            raise HTTPException(status_code=409, detail="Cette commande est déjà encaissée")
+        fee = o["delivery_fee"] if body.pickup else 0
+        due = settlements.cash_due({**o, "total": o["total"] - fee})
+        if due <= 0:
+            raise HTTPException(status_code=409, detail="Rien à encaisser : cette commande est payée à crédit")
+        if await db.shipments.find_one({"order_id": order_id, "status": {"$in": list(credits.LIVE_PARCEL)}, "state_code": {"$nin": credits.NOT_COLLECTING}}):
+            raise HTTPException(status_code=409, detail="Un colis est chez le transporteur, qui encaisse cette commande : annule d'abord l'expédition")
+        value = {"at": now_iso(), "by": _by(admin), "date": day, "method": body.method, "amount": due, "note": body.note.strip(), "fee_removed": fee}
+        flt.update({"cash_collected": None, "credit.amount": (o.get("credit") or {}).get("amount")})
+        fields = {"cash_collected": value, "total": settlements.money(o["total"] - fee), "delivery_fee": settlements.money(o["delivery_fee"] - fee)}
+    else:  # the delivery fee taken off for a pick-up comes back
+        value, fee = None, (o.get("cash_collected") or {}).get("fee_removed") or 0
+        flt["cash_collected"] = o.get("cash_collected")
+        fields = {"cash_collected": None, "total": settlements.money(o["total"] + fee), "delivery_fee": settlements.money(o["delivery_fee"] + fee)}
+    o = await db.orders.find_one_and_update(flt, {"$set": fields}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not o:
+        raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
+    if value and o["status"] != "livree":
+        try:
+            o = await change_order_status(o, StatusIn(status="livree", notify=body.notify), admin)
+        except Exception:  # stock too short...: nothing was collected
+            await db.orders.update_one({"id": order_id, "cash_collected": value}, {"$set": kept})
+            raise
+    await users_admin.log(db, admin, "order.collected", order_client(o), {"order_id": order_id, "number": o.get("number"), "collected": body.collected,
+                                                                          **({"amount": value["amount"], "method": body.method} if value else {})})
+    return with_refs(o)
 
 
 def _report_period(start: str, end: str) -> None:
@@ -2951,6 +3059,8 @@ class CreditAllowedIn(BaseModel):
 
 
 class CreditSettingsIn(BaseModel):
+    split_counts: List[Literal[2, 3, 4]] = Field(default=[2, 3, 4], max_length=3)  # what the clients may choose; none = free request only
+    split_min: float = Field(default=0, ge=0, le=1000000)  # smallest order that can be paid in several times
     open_areas: List[Annotated[str, Field(min_length=2, max_length=60)]] = Field(max_length=20)  # orders delivered there: any client may ask
     default_limit: Optional[float] = Field(default=None, ge=0, le=1000000)  # None = no limit
     auto_reminders: bool
@@ -3012,6 +3122,7 @@ class CreditMessageIn(BaseModel):
 
 class CreditRequestIn(BaseModel):
     message: str = Field(default="", max_length=500)
+    split: Optional[int] = Field(default=None, ge=2, le=4)  # in this many payments; None = as the message says
 
 
 CREDITS = "/admin/credits"
@@ -3248,22 +3359,14 @@ async def credit_pdf(credit_id: str, _: dict = Depends(credits_only)):
 @api_router.post(f"{CREDITS}/{{credit_id}}/files", dependencies=SENSITIVE)
 async def add_credit_file(credit_id: str, file: UploadFile = File(...), kind: Literal["facture", "contrat", "identite", "paiement", "autre"] = Form("autre"),
                           admin: dict = Depends(credits_only)):
-    data = await file.read(credits.MAX_FILE_BYTES + 1)
-    if len(data) > credits.MAX_FILE_BYTES:
-        raise HTTPException(status_code=400, detail="Fichier trop lourd (max 4 Mo)")
-    ctype = "application/pdf" if data[:5] == b"%PDF-" else sniff_image(data)
-    if not ctype:
-        raise HTTPException(status_code=400, detail="Document en PDF ou en image uniquement (JPEG, PNG, WebP, GIF ou AVIF)")
+    data, ctype = await private_document(file)
     c = await credits.attach(db, credit_id, kind, file.filename or "", ctype, data, _by(admin))
     return await credits.detail(db, c, today_tn())
 
 
 @api_router.get(f"{CREDITS}/{{credit_id}}/files/{{file_id}}")
 async def read_credit_file(credit_id: str, file_id: str, _: dict = Depends(credits_only)):
-    a, data = await credits.read_document(db, credit_id, file_id)
-    return Response(data, media_type=a["type"], headers={
-        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
-        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(a['name'], safe='')}"})
+    return private_response(*await credits.read_document(db, credit_id, file_id))
 
 
 @api_router.delete(f"{CREDITS}/{{credit_id}}/files/{{file_id}}")
@@ -3283,7 +3386,7 @@ async def my_credits(member: dict = Depends(current_member)):
 @api_router.post("/orders/{order_id}/credit", status_code=201)
 async def ask_credit(order_id: str, body: CreditRequestIn, member: dict = Depends(current_member)):
     await rate_limit.enforce(db, f"credit:{member['user_id']}", 5)
-    c = await credits.request(db, order_id, "client", body.message.strip(), member["user_id"])
+    c = await credits.request(db, order_id, "client", body.message.strip(), member["user_id"], body.split)
     await run_notifications(notify.notify_credit_request, c)
     return credits.client_view(c, today_tn())
 
@@ -3370,6 +3473,7 @@ async def delete_order(order_id: str, body: OrderDeleteIn, admin: dict = Depends
     by, uid, warnings = _by(admin), order.get("user_id"), []
     await promos.give_back(db, order.get("promo"), order_id, uid)
     await credits.close_for_order(db, order_id, by, "Commande supprimée")
+    await discounts.drop_documents(db, order)
     restocked = body.restock and _holds_stock(order)
     if restocked:
         await _restock(order, +1, by, "Commande supprimée")
@@ -4484,6 +4588,7 @@ async def carrier_error(_, exc: fd.CarrierError):
 
 @app.exception_handler(settlements.SettlementError)
 @app.exception_handler(promos.PromoError)
+@app.exception_handler(discounts.DiscountError)
 @app.exception_handler(credits.CreditError)
 @app.exception_handler(shop_categories.CategoryError)
 async def rule_error(_, exc):

@@ -4,7 +4,7 @@
   linked by hand, the total of the order. A returned parcel owes nothing but its return fee.
 - A settlement (collection settlements) groups the parcels of one payment: expected = amounts − fees, gap = received − expected.
   `shipments.settlement_id` is taken parcel by parcel, atomically: a parcel is never in two settlements.
-- An order delivered without the carrier is collected by hand: `orders.cash_collected`.
+- An order delivered without the carrier is collected by hand: `orders.cash_collected` (date, method, amount, note, by).
 - Nothing before `start_date` is followed: what was delivered before this screen existed has already been settled.
 """
 import re
@@ -102,6 +102,19 @@ async def by_hand(db, cfg: dict) -> List[dict]:
                   key=lambda x: x["date"])
 
 
+async def collected_by_hand(db) -> List[dict]:
+    """The last collections by hand. The first ones, one click only, kept neither amount nor date nor method."""
+    orders = await db.orders.find({"cash_collected": {"$ne": None}}, {"_id": 0, "id": 1, "number": 1, "total": 1, "credit": 1, "customer.full_name": 1,
+                                                                      "cash_collected": 1}).sort("cash_collected.at", -1).to_list(100)
+    out = []
+    for o in orders:
+        c = o["cash_collected"]
+        out.append({"order_id": o["id"], "order_number": o["number"], "client": (o.get("customer") or {}).get("full_name", ""),
+                    "date": c.get("date") or day(c.get("at")), "amount": c.get("amount", cash_due(o)), "method": c.get("method", ""),
+                    "note": c.get("note", ""), "by": c.get("by", "")})
+    return out
+
+
 async def overview(db, today: str) -> dict:
     cfg = await load_settings(db)
     parcels, hand = await open_parcels(db, cfg), await by_hand(db, cfg)
@@ -110,7 +123,7 @@ async def overview(db, today: str) -> dict:
         p["late"] = p["kind"] == "livre" and p["date"] < limit
     due = [p for p in parcels if p["kind"] == "livre"]
     history = await db.settlements.find({}, {"_id": 0, "parcels": 0}).sort([("date", -1), ("created_at", -1)]).to_list(200)
-    return {"settings": cfg, "parcels": parcels, "by_hand": hand, "settlements": history, "totals": {
+    return {"settings": cfg, "parcels": parcels, "by_hand": hand, "collected": await collected_by_hand(db), "settlements": history, "totals": {
         "due": money(sum(p["amount"] - p["fee"] for p in parcels)), "parcels": len(due), "returns": len(parcels) - len(due),
         "late": money(sum(p["amount"] for p in due if p["late"])), "late_count": sum(1 for p in due if p["late"]),
         "by_hand": money(sum(o["amount"] for o in hand)),

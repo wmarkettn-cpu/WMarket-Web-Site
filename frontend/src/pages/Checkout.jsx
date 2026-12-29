@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useUser } from "@clerk/react";
 import { toast } from "sonner";
+import SplitPicker, { splitsFor } from "@/components/account/SplitPicker";
 import { CheckCircle2, Banknote, Award, Tag, CreditCard } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { useAuthedApi, tnd, pts, apiError, deliveryFor, GOUVERNORATS, imgUrl, addressLine, addressToCustomer, inAreas } from "@/lib/api";
@@ -30,6 +31,7 @@ export default function Checkout() {
   const [checking, setChecking] = useState(false);
   const [credit, setCredit] = useState({ open: false, areas: [] }); // who may ask for a credit: the clients on the shop's list, and the towns it opened
   const [onCredit, setOnCredit] = useState(false);
+  const [split, setSplit] = useState(undefined); // undefined = not chosen yet: the first offered
   const [creditNote, setCreditNote] = useState("");
   // Typing in a field means the order no longer uses the saved address as is
   const set = (k) => (e) => { setForm({ ...form, [k]: e.target.value, ...(k === "city" ? { locality_id: null } : {}) }); if (k !== "note") setPicked(""); };
@@ -47,7 +49,7 @@ export default function Checkout() {
     // No saved address: the phone number of the profile, unless one is already there
     api("get", "/me").then((me) => { if (me.phone) { setProfilePhone(me.phone); setForm((f) => (f.phone ? f : { ...f, phone: me.phone })); } }).catch(() => {});
     api("get", "/loyalty/me").then(setLoyalty).catch(() => {});
-    api("get", "/credits/me").then((r) => setCredit({ open: r.open, areas: r.areas })).catch(() => {});
+    api("get", "/credits/me").then((r) => setCredit(r)).catch(() => {});
   }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
   const delivery = deliveryFor(subtotal);
   // A tier is usable once the minimum is reached, with enough points, and when its value does not exceed the articles
@@ -58,6 +60,8 @@ export default function Checkout() {
   const total = subtotal + delivery - discount;
   const creditOpen = credit.open || inAreas(form, credit.areas);
   const asking = creditOpen && onCredit;
+  const splits = splitsFor(total, credit.splits, credit.split_min);
+  const chosenSplit = split === undefined || !splits.includes(split) ? (split === null ? null : splits[0] || null) : split;
 
   const lines = () => items.map((i) => ({ product_id: i.id, qty: i.qty, option: i.option }));
   const applyCode = async () => {
@@ -76,7 +80,7 @@ export default function Checkout() {
     try {
       const order = await api("post", "/orders", {
         items: lines(), customer: form, promo_code: promoOk && !tier ? promoOk.code : null, loyalty_tier: tier ? tier.id : null, whatsapp_consent: whatsapp,
-        ...(asking ? { credit_request: creditNote } : {}) });
+        ...(asking ? { credit_request: creditNote, credit_split: chosenSplit } : {}) });
       if (!picked && saveAddress && form.delegation && form.locality && /^\d{4}$/.test(form.postal_code)) {
         const { note, city, ...rest } = form;
         api("post", "/addresses", { ...rest, gouvernorat: city }).catch(() => toast.error("Commande envoyée, mais l'adresse n'a pas pu être enregistrée"));
@@ -112,7 +116,7 @@ export default function Checkout() {
 
   return (
     <div className="wrap" style={{ paddingTop: 56 }} data-testid="checkout-page">
-      <span className="eyebrow">{creditOpen ? "Paiement à la livraison ou à crédit" : "Paiement à la livraison"}</span>
+      <span className="eyebrow">{creditOpen ? "Paiement à la livraison ou en plusieurs fois" : "Paiement à la livraison"}</span>
       <h1 className="section-title">Finaliser la commande</h1>
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-8">
         <form className="panel" onSubmit={submit} data-testid="checkout-form">
@@ -192,12 +196,13 @@ export default function Checkout() {
                   <b><Banknote size={14} className="inline y" /> À la livraison</b><div className="meta">En espèces au livreur</div>
                 </button>
                 <button type="button" aria-pressed={onCredit} className={`address-pick ${onCredit ? "active" : ""}`} onClick={() => setOnCredit(true)} data-testid="checkout-pay-credit">
-                  <b><CreditCard size={14} className="inline y" /> Demander un crédit</b><div className="meta">Sous réserve d'accord de WMARKET</div>
+                  <b><CreditCard size={14} className="inline y" /> {splits.length ? "En plusieurs fois" : "Demander un crédit"}</b><div className="meta">Sous réserve d'accord de WMARKET</div>
                 </button>
               </div>
               {onCredit && <div className="mt-3">
-                <label htmlFor="checkout-credit-note">Comment souhaites-tu payer ? (facultatif)</label>
-                <textarea id="checkout-credit-note" className="input" rows={2} maxLength={500} placeholder="Ex. : en 3 fois, le 5 de chaque mois" value={creditNote} onChange={(e) => setCreditNote(e.target.value)} data-testid="checkout-credit-note" />
+                {splits.length > 0 && <SplitPicker total={total} options={splits} value={chosenSplit} onChange={setSplit} />}
+                <label htmlFor="checkout-credit-note">{chosenSplit ? "Un message pour WMARKET ? (facultatif)" : "Comment souhaites-tu payer ? (facultatif)"}</label>
+                <textarea id="checkout-credit-note" className="input" rows={2} maxLength={500} placeholder="Ex. : le 5 de chaque mois" value={creditNote} onChange={(e) => setCreditNote(e.target.value)} data-testid="checkout-credit-note" />
               </div>}
             </div>
           )}

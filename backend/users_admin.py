@@ -27,6 +27,7 @@ RANK = {r: len(ROLES) - i for i, r in enumerate(ROLES)}
 PERMISSION_LABELS = {
     "admin.access": "Ouvrir l'administration et consulter la liste des produits",
     "orders.manage": "Commandes et précommandes : saisie, statut, note, adresse, suivi, offres",
+    "orders.discount": "Remise sur une commande, avec ses documents",
     "shipping.manage": "Livraisons : expéditions et enlèvements First Delivery",
     "stock.manage": "Stock : retours, réceptions, inventaire, pertes, réapprovisionnement",
     "messages.manage": "Conversations WhatsApp",
@@ -49,7 +50,7 @@ PERMISSION_LABELS = {
 }
 PERMISSIONS = {
     "superadmin": list(PERMISSION_LABELS),
-    "admin": ["admin.access", "orders.manage", "shipping.manage", "stock.manage", "messages.manage", "reviews.manage",
+    "admin": ["admin.access", "orders.manage", "orders.discount", "shipping.manage", "stock.manage", "messages.manage", "reviews.manage",
               "loyalty.view", "loyalty.manage", "products.manage", "promos.manage", "credits.manage", "finance.view",
               "users.view", "users.manage_members"],
     "preparateur": ["admin.access", "orders.manage", "shipping.manage", "stock.manage"],
@@ -64,7 +65,7 @@ AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.s
                  "purchase.create", "purchase.update", "purchase.products", "purchase.delete",
                  "order.create", "order.status", "order.note", "order.delivery", "order.returns", "auth.mfa_denied",
                  "stock.receive", "stock.adjust", "stock.inventory", "settlement.settings", "settlement.create", "settlement.delete",
-                 "order.collected", "expense.create", "expense.update", "expense.decision", "expense.settings", "expense.delete", "promo.create", "promo.update", "promo.delete",
+                 "order.collected", "order.discount", "expense.create", "expense.update", "expense.decision", "expense.settings", "expense.delete", "promo.create", "promo.update", "promo.delete",
                  "category.create", "category.update", "category.delete",
                  "credit.create", "credit.accept", "credit.refuse", "credit.plan", "credit.payment", "credit.payment_cancel", "credit.waive", "credit.cancel",
                  "credit.file_delete", "credit.client", "credit.settings",
