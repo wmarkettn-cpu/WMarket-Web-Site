@@ -4,7 +4,9 @@
   credit limit; None = the default one of the settings; no default = no limit. `allowed`: the shop lets this client ask
   for a credit themselves (at checkout or from their orders). So can any client whose order is delivered in one of the
   `open_areas` of the settings, unless they are blocked. The team can always enter a request.
-- A credit always comes from an order, one at a time per order (`active_order_id`). It starts as a request (« demande »);
+- A credit comes from an order, one at a time per order (`active_order_id`), except those taken from the shop's old Excel file
+  (credit_import.py): they have no order (`order_id` None), and `article` says what was sold. An order's credit starts as a
+  request (« demande »);
   `split`: the client asked for 2, 3 or 4 payments, among what the settings offer; the team sets the real dates.
   Once accepted, `orders.credit` holds the part of the order that is not collected at delivery (settlements.cash_due).
 - balance = amount − waived − paid, kept on the document. A payment is never deleted alone: a mistake is cancelled, with its
@@ -62,6 +64,11 @@ def fr(d: Optional[str]) -> str:
     return "/".join(reversed((d or "")[:10].split("-")))
 
 
+def subject(c: dict) -> str:
+    """What the credit is about: its order, or the article of a credit without order."""
+    return c["order_number"] or c.get("article") or ""
+
+
 def event(by: str, action: str, **extra) -> dict:
     return {"at": now_iso(), "by": by, "action": action, **extra}
 
@@ -108,7 +115,7 @@ def client_view(c: dict, today: str) -> dict:
     """What the client sees of their own credit: no internal note, no team member, no cancelled payment."""
     v = view(c, today)
     keep = ("id", "number", "order_id", "order_number", "status", "amount", "waived", "paid", "balance", "mode", "due_date", "rows",
-            "next_due", "late_amount", "late_since", "created_at", "refusal", "split", "order_total")
+            "next_due", "late_amount", "late_since", "created_at", "refusal", "split", "order_total", "article")
     return {**{k: v.get(k) for k in keep},
             "payments": [{k: p[k] for k in ("id", "date", "amount", "method")} for p in c["payments"] if not p.get("cancelled")]}
 
@@ -616,7 +623,7 @@ async def detach(db, credit_id: str, file_id: str, by: str) -> dict:
 def matches(v: dict, status: str, q: str) -> bool:
     if status == "retard" and not v["late_amount"] or status and status != "retard" and v["status"] != status:
         return False
-    text = " ".join(str(v.get(k) or "") for k in ("number", "order_number", "client_name", "client_phone")).lower()
+    text = " ".join(str(v.get(k) or "") for k in ("number", "order_number", "article", "client_name", "client_phone")).lower()
     return q.strip().lower() in text or bool((k := phone_key(q)) and k == phone_key(v["client_phone"]))
 
 
@@ -727,7 +734,7 @@ def message(kind: str, v: dict, text: str = "", payment: Optional[dict] = None) 
     """{title, text, template, params}: the same news for the site, the e-mail and WhatsApp (templates of whatsapp.py)."""
     n = v["next_due"]
     late = v["late_amount"] > 0
-    x = {"number": v["number"], "order": v["order_number"], "amount": dt(v["amount"]), "balance": dt(v["balance"]), "reason": v.get("refusal") or "",
+    x = {"number": v["number"], "order": subject(v), "amount": dt(v["amount"]), "balance": dt(v["balance"]), "reason": v.get("refusal") or "",
          "payment": dt((payment or {}).get("amount")), "due_amount": dt(v["late_amount"] if late else (n or {}).get("amount", v["balance"])),
          "due_date": fr(v["late_since"] if late else (n or {}).get("due")),
          "next": f"Prochain paiement : {dt(n['amount'])} au plus tard le {fr(n['due'])}." if n else "Tu paies librement, à ton rythme."}

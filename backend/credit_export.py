@@ -6,10 +6,10 @@ import io
 from typing import List
 
 try:
-    from backend.credits import METHODS, STATUSES, fr
+    from backend.credits import METHODS, STATUSES, fr, subject
     from backend.purchase_export import BLACK, FONTS, GREY, SHOP, YELLOW, amount, one_line
 except ModuleNotFoundError:
-    from credits import METHODS, STATUSES, fr
+    from credits import METHODS, STATUSES, fr, subject
     from purchase_export import BLACK, FONTS, GREY, SHOP, YELLOW, amount, one_line
 
 ROW_STATUS = {"payee": "Payée", "partielle": "Payée en partie", "retard": "En retard", "a_venir": "À venir"}
@@ -80,6 +80,10 @@ def table(pdf, head: List[str], widths: tuple, rows: List[list], right: tuple = 
     pdf.ln(5)
 
 
+def sold(c: dict) -> tuple:
+    return ("Commande" if c["order_number"] else "Article", subject(c))
+
+
 def payments_of(c: dict) -> List[dict]:
     return sorted((p for p in c["payments"] if not p.get("cancelled")), key=lambda p: (p["date"], p["at"]))
 
@@ -87,8 +91,8 @@ def payments_of(c: dict) -> List[dict]:
 def agreement(d: dict) -> bytes:
     """What the client owes and when, to print and sign. `d`: credits.detail."""
     pdf, who = new_pdf(f"Crédit client {d['number']}"), d["client"]
-    facts(pdf, ("Client", who["name"]), ("Téléphone", who["phone"]), ("Adresse", who["address"]), ("Commande", d["order_number"]),
-          ("Total de la commande", dt(d["order_total"])), ("Accordé le", fr(d["accepted_at"])), ("Montant du crédit", dt(d["amount"])),
+    facts(pdf, ("Client", who["name"]), ("Téléphone", who["phone"]), ("Adresse", who["address"]), sold(d),
+          ("Total de la commande" if d["order_number"] else "Prix", dt(d["order_total"])), ("Accordé le", fr(d["accepted_at"])), ("Montant du crédit", dt(d["amount"])),
           *([("Remises", dt(d["waived"]))] if d["waived"] else []), ("Déjà payé", dt(d["paid"])), ("Reste à payer", dt(d["balance"])))
     if d["order"]:
         heading(pdf, "Articles")
@@ -117,7 +121,7 @@ def payment_rows(pdf, c: dict) -> None:
 
 def receipt(c: dict, p: dict) -> bytes:
     pdf = new_pdf(f"Reçu de paiement — {c['number']}")
-    facts(pdf, ("Client", c["client_name"]), ("Commande", c["order_number"]), ("Date du paiement", fr(p["date"])), ("Montant reçu", dt(p["amount"])),
+    facts(pdf, ("Client", c["client_name"]), sold(c), ("Date du paiement", fr(p["date"])), ("Montant reçu", dt(p["amount"])),
           ("Moyen de paiement", METHODS[p["method"]]), *([("Référence", p["reference"])] if p["reference"] else []),
           ("Montant du crédit", dt(c["amount"])), ("Reste après ce paiement", dt(p["balance_after"])), ("N° du reçu", p["id"][:8].upper()))
     return bytes(pdf.output())
@@ -129,7 +133,7 @@ def statement(client: dict, rows: List[dict], today: str) -> bytes:
     facts(pdf, ("Client", client["name"]), ("Téléphone", client["phone"]), ("Au", fr(today)), ("Total des crédits", dt(sum(c["amount"] for c in rows))),
           ("Total payé", dt(sum(c["paid"] for c in rows))), ("Reste à payer", dt(sum(c["balance"] for c in rows))), ("Dont en retard", dt(sum(c["late_amount"] for c in rows))))
     for c in rows:
-        heading(pdf, f"{c['number']} · commande {c['order_number']} · {STATUSES[c['status']]}")
+        heading(pdf, one_line(f"{c['number']} · {'commande ' if c['order_number'] else ''}{subject(c)} · {STATUSES[c['status']]}"))
         facts(pdf, ("Accordé le", fr(c["accepted_at"])), ("Montant", dt(c["amount"])), *([("Remises", dt(c["waived"]))] if c["waived"] else []),
               ("Payé", dt(c["paid"])), ("Reste", dt(c["balance"])))
         if payments_of(c):
@@ -162,9 +166,9 @@ def to_xlsx(rows: List[dict]) -> bytes:
         ws.freeze_panes(1, 0)
         ws.set_landscape()
         ws.fit_to_pages(1, 0)
-    sheet("Crédits", (("Numéro", 12), ("Client", 26), ("Téléphone", 16), ("Commande", 14), ("État", 12), ("Créé le", 12), ("Montant (DT)", 14), ("Remises (DT)", 14),
+    sheet("Crédits", (("Numéro", 12), ("Client", 26), ("Téléphone", 16), ("Commande ou article", 30), ("État", 12), ("Créé le", 12), ("Montant (DT)", 14), ("Remises (DT)", 14),
                       ("Payé (DT)", 14), ("Reste (DT)", 14), ("En retard (DT)", 14), ("Retard depuis", 14), ("Prochaine échéance", 18)),
-          [[c["number"], c["client_name"], c["client_phone"], c["order_number"], STATUSES[c["status"]], fr(c["created_at"]), c["amount"], c["waived"], c["paid"],
+          [[c["number"], c["client_name"], c["client_phone"], subject(c), STATUSES[c["status"]], fr(c["created_at"]), c["amount"], c["waived"], c["paid"],
             c["balance"], c["late_amount"], fr(c["late_since"]), fr((c["next_due"] or {}).get("due"))] for c in rows])
     sheet("Paiements", (("Date", 12), ("Crédit", 12), ("Client", 26), ("Montant (DT)", 14), ("Moyen", 18), ("Référence", 24), ("Saisi par", 28), ("Annulé", 30)),
           [[fr(p["date"]), c["number"], c["client_name"], p["amount"], METHODS[p["method"]], p["reference"], p["by"], (p.get("cancelled") or {}).get("reason", "")]

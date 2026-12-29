@@ -37,7 +37,7 @@ try:
     from backend import first_delivery as fd
     from backend import categories as shop_categories
     from backend import settlements, finance, expenses, catalogue_stats, reorder, risk, promos, preorders
-    from backend import credits, credit_export, account_summary, link_reader
+    from backend import credits, credit_export, credit_import, account_summary, link_reader
     from backend import discounts
     from backend import import_products as product_imports
     from backend import stock, users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_commands, wa_inbox, product_vision
@@ -61,6 +61,7 @@ except ModuleNotFoundError:
     import promos
     import credits
     import credit_export
+    import credit_import
     import account_summary
     import link_reader
     import discounts
@@ -257,6 +258,7 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("number", ASCENDING)], name="number", unique=True),
         IndexModel([("active_order_id", ASCENDING)], name="active_order_id", unique=True,
                    partialFilterExpression={"active_order_id": {"$type": "string"}}),
+        IndexModel([("import_key", ASCENDING)], name="import_key", unique=True, partialFilterExpression={"import_key": {"$type": "string"}}),
         IndexModel([("client_id", ASCENDING), ("status", ASCENDING)], name="client_status"),
         IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created"),
         IndexModel([("status", ASCENDING)], name="status"),
@@ -3141,7 +3143,7 @@ async def credit_client_fields(body: CreditClientIn) -> dict:
 
 async def log_credit(admin: dict, action: str, c: dict, **extra) -> None:
     await users_admin.log(db, admin, action, {"user_id": c.get("user_id"), "email": ""},
-                          {"credit_id": c["id"], "label": f"{c['number']} · {c['client_name']} · {c['order_number']}", **extra})
+                          {"credit_id": c["id"], "label": f"{c['number']} · {c['client_name']} · {credits.subject(c)}", **extra})
 
 
 async def tell_credit_client(c: dict, kind: str, by: str, text: str = "", payment: Optional[dict] = None) -> list:
@@ -3270,6 +3272,23 @@ async def add_credit(body: CreditCreateIn, admin: dict = Depends(credits_only)):
     """A request entered by the shop, from an existing order. It is then accepted or refused like any other."""
     c = await credits.request(db, body.order_id, _by(admin), body.note.strip())
     return await credit_done(admin, "credit.create", c)
+
+
+@api_router.post(f"{CREDITS}/import", dependencies=SENSITIVE)
+async def import_credits(file: UploadFile = File(...), dry_run: bool = True, admin: dict = Depends(credits_only)):
+    """The shop's former Excel file of credits (credit_import.py). dry_run=true only says what would be imported."""
+    data = await file.read(credits.MAX_FILE_BYTES + 1)
+    if len(data) > credits.MAX_FILE_BYTES:
+        raise HTTPException(status_code=400, detail="Fichier trop lourd (max 4 Mo)")
+    try:
+        parsed = credit_import.parse(await run_in_threadpool(product_import.read_file, file.filename, data), today_tn())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if dry_run:
+        return await credit_import.preview(db, parsed)
+    out = await credit_import.run(db, parsed, _by(admin))
+    await users_admin.log(db, admin, "credit.import", details={"label": f"{(file.filename or '')[:120]} · {out['imported']} crédit(s)", "amount": out["amount"], "paid": out["paid"]})
+    return out
 
 
 @api_router.get(f"{CREDITS}/{{credit_id}}")

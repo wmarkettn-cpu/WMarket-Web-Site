@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Download, FileText, Plus, Search, Trash2, X } from "lucide-react";
+import { Download, FileText, Plus, Search, Trash2, Upload, X } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useAuthedApi, can, apiError, fmtDate, tnd, todayTn, CREDIT_STATUS_LABELS, CREDIT_TONES, STATUS_LABELS } from "@/lib/api";
 import CreditDetail, { CREDITS_URL as URL, saveBlob } from "@/pages/admin/CreditDetail";
+import CreditImport from "@/pages/admin/CreditImport";
 import { tick } from "@/pages/admin/PeriodPicker";
 
 const NO_CLIENT = { name: "", phone: "", email: "", address: "", note: "", user_id: null, limit: null, blocked: false, allowed: false };
@@ -54,7 +55,7 @@ function CreditTable({ items, onOpen }) {
         <tbody>
           {items.map((c) => (
             <tr key={c.id} className="user-row" onClick={() => onOpen(c.id)} data-testid={`credit-row-${c.number}`}>
-              <td><button className="mono y" style={{ fontWeight: 700 }}>{c.number}</button><div className="meta">{c.order_number}</div></td>
+              <td><button className="mono y" style={{ fontWeight: 700 }}>{c.number}</button><div className="meta">{c.order_number || c.article}</div></td>
               <td>{c.client_name}<div className="meta mono">{c.client_phone}</div></td>
               <td><span className={`status ${CREDIT_TONES[c.status]}`}>{CREDIT_STATUS_LABELS[c.status]}</span></td>
               <td>{c.late_amount > 0 ? <span className="status risk-high">{tnd(c.late_amount)} en retard</span> : c.next_due ? <>{fmtDate(c.next_due.due)}<div className="meta">{tnd(c.next_due.amount)}</div></> : <span className="meta">{c.status === "active" ? "Libre" : "—"}</span>}</td>
@@ -332,6 +333,7 @@ export default function AdminCredits({ me, openId = "", onTodo }) {
   const [data, setData] = useState(null);
   const [open, setOpen] = useState(openId);
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [file, setFile] = useState(""); // client file shown
   const [form, setForm] = useState(null); // { client } being edited, or {} for a new one
   const [version, setVersion] = useState(0);
@@ -365,10 +367,11 @@ export default function AdminCredits({ me, openId = "", onTodo }) {
       <div className="flex gap-2 flex-wrap mb-4">{VIEWS.map(([k, l]) => <button key={k} className={`pill pill-sm ${view === k ? "active" : ""}`} onClick={() => setView(k)} data-testid={`credit-view-${k}`}>{l}</button>)}</div>
       {view === "credits" && <>
         <div className="orders-toolbar">
-          <div className="search orders-search"><Search size={15} /><input placeholder="Client, téléphone, crédit, commande…" maxLength={80} value={q} onChange={(e) => setQ(e.target.value)} data-testid="credit-search" /></div>
+          <div className="search orders-search"><Search size={15} /><input placeholder="Client, téléphone, crédit, commande, article…" maxLength={80} value={q} onChange={(e) => setQ(e.target.value)} data-testid="credit-search" /></div>
           <select className="input orders-select" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="État" data-testid="credit-filter">
             <option value="">Tous les états</option><option value="retard">En retard ({counts.retard})</option>{Object.entries(CREDIT_STATUS_LABELS).map(([k, l]) => <option key={k} value={k}>{l} ({counts[k]})</option>)}</select>
           <button className="btn btn-primary btn-sm" onClick={() => setCreating(true)} data-testid="credit-new"><Plus size={14} /> Nouveau crédit</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => setImporting(true)} data-testid="credit-import"><Upload size={14} /> Importer</button>
           <button className="btn btn-ghost btn-sm" disabled={!data.total} onClick={exportFile}><Download size={14} /> Excel</button>
         </div>
         <CreditTable items={data.items} onOpen={openCredit} />
@@ -379,6 +382,7 @@ export default function AdminCredits({ me, openId = "", onTodo }) {
       {view === "stats" && <Stats s={s} onClient={openClient} />}
       {view === "settings" && <Settings settings={data.settings} onSaved={changed} />}
       {creating && <NewCredit onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); changed(); openCredit(id); }} />}
+      {importing && <Modal title="Importer des crédits" onClose={() => setImporting(false)} testid="credit-import-modal"><CreditImport onDone={() => { setImporting(false); changed(); }} /></Modal>}
       {open && <CreditDetail key={open} id={open} onClose={close} onChanged={changed} onClient={openClient} canDelete={can(me, "credits.delete")} />}
       {file && <ClientFile key={file} id={file} onClose={() => setFile("")} onOpen={openCredit} onEdit={edit} onGone={() => { setFile(""); changed(); }} />}
       {form && <ClientForm client={form.client} onClose={() => setForm(null)} onSaved={(id) => { setForm(null); changed(); setFile(id); }} />}

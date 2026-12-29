@@ -41,7 +41,7 @@ function Credit({ c, onChange }) {
   return (
     <div className="panel" data-testid={`account-credit-${c.number}`}>
       <div className="flex justify-between items-start gap-3 flex-wrap mb-3">
-        <div><div className="mono y" style={{ fontWeight: 700 }}>{c.number}</div><div className="meta">Commande {c.order_number} · {fmtDate(c.created_at)}{c.split && ` · demandé en ${c.split} fois`}</div></div>
+        <div><div className="mono y" style={{ fontWeight: 700 }}>{c.number}</div><div className="meta">{c.order_number ? `Commande ${c.order_number}` : c.article} · {fmtDate(c.created_at)}{c.split && ` · demandé en ${c.split} fois`}</div></div>
         <span className={`status ${CREDIT_TONES[c.status]}`}>{CREDIT_STATUS_LABELS[c.status]}</span>
       </div>
       {c.status === "demande" && <div className="flex justify-between items-center gap-3 flex-wrap"><span className="meta">WMARKET étudie ta demande.</span><button className="btn btn-ghost btn-sm" onClick={withdraw}>Retirer la demande</button></div>}

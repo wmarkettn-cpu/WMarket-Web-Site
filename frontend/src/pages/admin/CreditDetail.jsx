@@ -9,7 +9,7 @@ export const CREDITS_URL = "/admin/credits";
 const FILE_TYPES = "application/pdf,image/jpeg,image/png,image/webp,image/gif,image/avif";
 const ACTIONS = {
   demande: "Demande créée", acceptation: "Crédit accepté", refus: "Demande refusée", echeancier: "Échéancier modifié", paiement: "Paiement reçu", paiement_annule: "Paiement annulé",
-  solde: "Crédit soldé", remise: "Remise accordée", annulation: "Crédit annulé", document_ajoute: "Document ajouté", document_retire: "Document retiré",
+  import: "Repris du fichier Excel", solde: "Crédit soldé", remise: "Remise accordée", annulation: "Crédit annulé", document_ajoute: "Document ajouté", document_retire: "Document retiré",
 };
 const MESSAGE_KINDS = { acceptation: "Accord", refus: "Refus", paiement: "Paiement reçu", echeancier: "Nouvelles dates", rappel: "Rappel", retard: "Retard", libre: "Message" };
 
@@ -122,7 +122,7 @@ function Messages({ c, act }) {
         <div className="flex gap-2 flex-wrap mt-2">
           <button className="btn btn-primary btn-sm" disabled={!text.trim()} onClick={() => send("libre")} data-testid="credit-message-send"><Send size={13} /> Envoyer</button>
           {c.status === "active" && due > 0 && <button className="btn btn-ghost btn-sm" onClick={() => send("rappel")} data-testid="credit-remind"><CalendarClock size={13} /> Envoyer un rappel</button>}
-          <a className="btn btn-sm btn-wa" href={`https://wa.me/${waPhone(c.client.phone)}?text=${encodeURIComponent(wa)}`} target="_blank" rel="noreferrer"><MessageCircle size={13} /> Écrire sur WhatsApp</a>
+          {c.client.phone && <a className="btn btn-sm btn-wa" href={`https://wa.me/${waPhone(c.client.phone)}?text=${encodeURIComponent(wa)}`} target="_blank" rel="noreferrer"><MessageCircle size={13} /> Écrire sur WhatsApp</a>}
         </div>
         <p className="meta mt-2">« Envoyer » passe par l'e-mail{c.user_id ? " et les notifications du site" : ""}. Le rappel part aussi sur WhatsApp, une fois son modèle approuvé par Meta.</p>
       </div>
@@ -213,7 +213,7 @@ export default function CreditDetail({ id, onClose, onChanged, onClient, canDele
       <div className="overlay" onClick={onClose} />
       <aside className="drawer order-drawer" data-testid="credit-detail">
         <div className="drawer-head">
-          <div><h3 className="mono y">{c?.number || "…"}</h3>{c && <div className="meta">Commande {c.order_number} · {fmtDate(c.created_at)}</div>}</div>
+          <div><h3 className="mono y">{c?.number || "…"}</h3>{c && <div className="meta">{c.order_number ? `Commande ${c.order_number}` : c.article} · {fmtDate(c.created_at)}</div>}</div>
           <div className="flex gap-2">
             {canDelete && c && <button className="icon-btn" disabled={busy} onClick={erase} title="Supprimer le crédit (super admin)" data-testid="credit-delete"><Trash2 size={16} /></button>}
             <button className="icon-btn" onClick={onClose} title="Fermer"><X size={16} /></button>
@@ -238,13 +238,13 @@ export default function CreditDetail({ id, onClose, onChanged, onClient, canDele
             <h4 className="od-title">Client</h4>
             <div className="od-box">
               <b>{c.client.name}</b> <span className="tag-note admin">{c.client.user_id ? "Avec compte" : "Sans compte"}</span>
-              <div className="mono mt-1">{c.client.phone}</div>
+              <div className="mono mt-1">{c.client.phone || <span className="meta">Téléphone à compléter</span>}</div>
               {c.client.email && <div className="meta">{c.client.email}</div>}
               <div className="meta mt-1">Doit {tnd(c.client.balance)} · plafond {c.client.limit === null ? "aucun" : `${tnd(c.client.limit)}, reste ${tnd(c.client.available)}`}</div>
               {c.client.note && <div className="od-note mt-2">{c.client.note}</div>}
               {c.client.same_phone.map((x) => <div key={x.id} className="od-note mt-2">Même téléphone que la fiche « {x.name} », qui doit {tnd(x.balance)}.</div>)}
               <div className="flex gap-2 flex-wrap mt-3">
-                <a className="btn btn-ghost btn-sm" href={`tel:${c.client.phone}`}><Phone size={13} /> Appeler</a>
+                {c.client.phone && <a className="btn btn-ghost btn-sm" href={`tel:${c.client.phone}`}><Phone size={13} /> Appeler</a>}
                 <button className="btn btn-ghost btn-sm" onClick={() => onClient(c.client_id)} data-testid="credit-open-client">Ouvrir la fiche</button>
               </div>
             </div>
@@ -258,7 +258,7 @@ export default function CreditDetail({ id, onClose, onChanged, onClient, canDele
                 {[["payments", "Enregistrer un paiement", Plus], ["all", `Tout encaisser (${tnd(c.balance)})`, Check], ["plan", "Changer les dates", CalendarClock], ["waive", "Remise", Percent]].map(([k, l, Icon]) => (
                   <button key={k} className={`btn btn-sm ${k === "payments" ? "btn-primary" : "btn-ghost"}`} aria-expanded={panel === k} onClick={() => setPanel(panel === k ? "" : k)} data-testid={`credit-open-${k}`}><Icon size={13} /> {l}</button>
                 ))}
-                {!c.paid && <button className="btn btn-ghost btn-sm danger" onClick={() => ask("cancel", "Annuler ce crédit ? La commande redevient payable à la livraison. Motif :", "Crédit annulé")}><Ban size={13} /> Annuler le crédit</button>}
+                {!c.paid && <button className="btn btn-ghost btn-sm danger" onClick={() => ask("cancel", `Annuler ce crédit ?${c.order ? " La commande redevient payable à la livraison." : ""} Motif :`, "Crédit annulé")}><Ban size={13} /> Annuler le crédit</button>}
               </div>
               {panel === "payments" && <PaymentForm key={c.rev} c={c} act={act} />}
               {panel === "all" && <PaymentForm key={`all-${c.rev}`} c={c} act={act} all />}
