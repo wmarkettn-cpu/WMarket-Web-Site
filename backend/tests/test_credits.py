@@ -536,3 +536,32 @@ def test_everything_left_paid_at_once(api):
     c = pay(api, c, 20)
     c = pay(api, c, c["balance"], method="carte")
     assert (c["status"], c["paid"], c["balance"]) == ("soldee", 108, 0) and {r["status"] for r in c["rows"]} == {"payee"}
+
+
+def test_credit_without_order_for_an_article_not_on_the_site(api):
+    f = ok(api.post(f"{URL}/clients", json={"name": "Hela", "phone": "22333444", "limit": 300}), 201)
+
+    def direct(code=201, **body):
+        return ok(api.post(f"{URL}/direct", json={"client_id": f["id"], "article": " Montre  noire ", "amount": 250, "mode": "libre", **body}), code)
+    c = direct(advance=50, method="carte", mode="echeancier", installments=rows((30, 100), (60, 100)))
+    assert (c["status"], c["article"], c["order"], c["amount"], c["paid"], c["balance"]) == ("active", "Montre noire", None, 250, 50, 200)
+    assert [(r["rest"], r["status"]) for r in c["rows"]] == [(100, "a_venir")] * 2 and [h["action"] for h in c["history"]] == ["acceptation", "paiement"]
+    assert c["payments"][0]["method"] == "carte" and "« Montre noire »" in c["messages"][0]["text"] and "reste à payer : 200 DT" in c["messages"][0]["text"]
+    assert ok(api.get("/api/admin/orders")) == [] and [x["id"] for x in ok(api.get(URL, params={"q": "montre"}))["items"]] == [c["id"]]
+    assert api.get(f"{URL}/{c['id']}/pdf").content[:4] == b"%PDF"
+    assert "Plafond" in direct(409, amount=100.001)["detail"]
+    second = direct(amount=101, override=True, notify=False)  # two credits without order live side by side
+    assert second["balance"] == 101 and second["messages"] == []
+    direct(400, advance=250)
+    direct(400, mode="echeancier", advance=50, installments=rows((30, 250)))  # the plan covers what is left only
+    direct(400, article="   ")
+    direct(404, client_id="x")
+    c = pay(api, c, 200)
+    assert c["status"] == "soldee"
+    c = do(api, c, f"payments/{c['payments'][0]['id']}/cancel", reason="Avance rendue")  # the advance is due again today
+    assert c["balance"] == 50 and sum(r["rest"] for r in c["rows"]) == 50
+    assert do(api, second, "cancel", reason="Erreur")["status"] == "annulee"
+    ok(api.put(f"{URL}/clients/{f['id']}", json={"name": "Hela", "phone": "22333444", "blocked": True}))
+    direct(403, amount=1)
+    api.as_(PREP)
+    direct(403)
