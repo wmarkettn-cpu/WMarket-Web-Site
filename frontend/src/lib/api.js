@@ -14,6 +14,8 @@ export const cashDue = (o) => Math.round((Number(o.total || 0) - Number(o.credit
 const words = (s) => ` ${(String(s || "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(" ")} `;
 /** Is this address in one of these towns? Same rule as in_areas (backend/credits.py): the street does not count. */
 export const inAreas = (c, areas = []) => areas.some((a) => words(a).trim() && [c.locality, c.delegation, c.city].some((w) => words(w).includes(words(a))));
+/** Can this client ask to pay later? `access`: GET /credits/me; `place`: "boutique" when they collect the order at the shop. */
+export const mayAskCredit = (access, customer, place) => access.open || (place === "boutique" && access.areas.length > 0) || inAreas(customer, access.areas);
 
 export const STATUS_LABELS = {
   en_attente: "En attente",

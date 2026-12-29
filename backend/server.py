@@ -1247,8 +1247,7 @@ async def check_promo(body: PromoCheckIn, member: dict = Depends(current_member)
 async def create_order(body: OrderIn, member: dict = Depends(current_member)):
     point = await pickup_points.choose(db, body.delivery, body.relay_id, body.customer.city)
     customer = await checked_customer(body.customer, point)
-    # On the place the order really goes to: collecting it at the shop is not being delivered in an open area
-    if body.credit_request is not None and not await credits.may_ask(db, member["user_id"], customer):
+    if body.credit_request is not None and not await credits.may_ask(db, member["user_id"], {"customer": customer, "pickup_point": point}):
         raise HTTPException(status_code=403, detail=credits.NOT_ALLOWED)
     items, subtotal = await priced_items(body.items)
     await loyalty.ensure_account(db, member["user_id"], member.get("email", ""), body.customer.full_name)

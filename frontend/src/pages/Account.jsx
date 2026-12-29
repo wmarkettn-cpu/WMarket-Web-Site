@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useUser } from "@clerk/react";
 import { toast } from "sonner";
 import { Pencil, X, Minus, Plus, Trash2, Check, Truck, ExternalLink, ChevronDown, ChevronUp, Package, MapPin, Heart, Award, CreditCard, Clock, LayoutDashboard } from "lucide-react";
-import { useAuthedApi, tnd, cashDue, imgUrl, deliveryFor, STATUS_LABELS, GOUVERNORATS, ORDER_FLOW, addressLine, inAreas, fmtDate, fmtDateTime, pts } from "@/lib/api";
+import { useAuthedApi, tnd, cashDue, imgUrl, deliveryFor, STATUS_LABELS, GOUVERNORATS, ORDER_FLOW, addressLine, mayAskCredit, fmtDate, fmtDateTime, pts } from "@/lib/api";
 import { useWishlist } from "@/context/WishlistContext";
 import { useMe } from "@/hooks/useMe";
 import Dashboard from "@/components/account/Dashboard";
@@ -164,7 +164,7 @@ function OrderCard({ order: o, onChange, review, onReviewed, askReview, credits,
   const pending = o.status === "en_attente" && !o.credit; // on credit: the shop makes the changes
   const asked = (credits.items || []).some((c) => c.order_id === o.id && ["demande", "active", "soldee"].includes(c.status));
   const lastAsk = (credits.items || []).find((c) => c.order_id === o.id); // newest first
-  const canAsk = (credits.open || inAreas(o.customer, credits.areas)) && !asked && ["en_attente", "confirmee", "en_preparation"].includes(o.status);
+  const canAsk = mayAskCredit(credits, o.customer, o.pickup_point?.type) && !asked && ["en_attente", "confirmee", "en_preparation"].includes(o.status);
 
   const cancel = async () => {
     if (!window.confirm(`Annuler la commande ${o.number} ?`)) return;

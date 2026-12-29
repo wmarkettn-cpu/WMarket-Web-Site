@@ -104,9 +104,16 @@ def test_the_client_chooses_at_checkout(api):
     buy(400, delivery="relais", relay_id=r["id"], customer={**WHO, "city": "Tunis"})
     o = buy(delivery="boutique")
     assert o["total"] == 100
-    # A credit is open to those delivered in Kelibia: an address left in the form does not count when they come to the shop
+    # A credit is open to those delivered in Kelibia, or who come to the shop; not to the relay point of another town
     there = {**WHO, "city": "Nabeul", "locality": "Kelibia", "address": "5 rue X"}
     assert buy(customer=there, credit_request="")["credit_request"]
-    buy(403, customer=there, credit_request="", delivery="boutique")
+    assert buy(credit_request="", delivery="boutique")["credit_request"]
+    buy(403, credit_request="", delivery="relais", relay_id=r["id"])
+    api.set("credit_clients", {}, {"blocked": True})
+    buy(403, credit_request="", delivery="boutique")
+    api.set("credit_clients", {}, {"blocked": False})
+    ok(api.as_(ADMIN).put("/api/admin/credits/settings", json={"open_areas": [], "default_limit": None, "auto_reminders": True, "remind_before": 3, "remind_every": 7}))
+    api.as_(CLIENT)
+    buy(403, credit_request="", delivery="boutique")  # only the clients of the list
     ok(api.as_(BOSS).put(f"{URL}/shop", json={"enabled": False, "address": "Kelibia", "gouvernorat": "Nabeul"}))
     assert ok(api.get("/api/pickup-points"))["shop"] is None

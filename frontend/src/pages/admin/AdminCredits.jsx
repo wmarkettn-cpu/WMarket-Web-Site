@@ -255,7 +255,7 @@ function Allowed({ version, areas, onClient, onForm, onChanged }) {
   const none = found && !found.files.length && !found.accounts.length;
   return (
     <div data-testid="credit-allowed">
-      {areas.length > 0 && <div className="od-note mb-3" data-testid="credit-allowed-areas">Autorisés d'office : les clients livrés à <b>{areas.join(", ")}</b>. Pour en exclure un, coche « Ne plus accorder de crédit » dans sa fiche. Les villes se changent dans Réglages.</div>}
+      {areas.length > 0 && <div className="od-note mb-3" data-testid="credit-allowed-areas">Autorisés d'office : les clients livrés à <b>{areas.join(", ")}</b> et ceux qui retirent leur commande en boutique. Pour en exclure un, coche « Ne plus accorder de crédit » dans sa fiche. Les villes se changent dans Réglages.</div>}
       <p className="meta mb-3">Ajoute ici les autres clients qui peuvent demander un crédit, à la commande ou depuis leur compte. Tu acceptes ou refuses chaque demande.</p>
       <div className="panel mb-4">
         <label className="meta" htmlFor="allowed-search">Autoriser un client</label>

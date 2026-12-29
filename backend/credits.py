@@ -3,7 +3,7 @@
 - A client file (`credit_clients`) belongs to an account (`user_id`) or to nobody (phone, shop counter). It holds the
   credit limit; None = the default one of the settings; no default = no limit. `allowed`: the shop lets this client ask
   for a credit themselves (at checkout or from their orders). So can any client whose order is delivered in one of the
-  `open_areas` of the settings, unless they are blocked. The team can always enter a request.
+  `open_areas` of the settings, or collected at the shop, unless they are blocked. The team can always enter a request.
 - A credit comes from an order, one at a time per order (`active_order_id`), except those taken from the shop's old Excel file
   (credit_import.py): they have no order (`order_id` None), and `article` says what was sold. An order's credit starts as a
   request (« demande »);
@@ -203,9 +203,12 @@ async def check_split(db, split: int, total: float) -> None:
         raise CreditError(400, f"Le paiement en plusieurs fois est possible à partir de {dt(cfg['split_min'])}")
 
 
-async def may_ask(db, user_id: str, customer: Optional[dict]) -> bool:
+async def may_ask(db, user_id: str, order: dict) -> bool:
+    """`order`: its customer and its pickup_point. Collected at the shop, it counts as delivered in an open town.
+    Same rule as mayAskCredit (frontend/src/lib/api.js)."""
     a = await access(db, user_id)
-    return a["open"] or in_areas(customer, a["areas"])
+    at_shop = (order.get("pickup_point") or {}).get("type") == "boutique"
+    return a["open"] or (at_shop and bool(a["areas"])) or in_areas(order.get("customer"), a["areas"])
 
 
 async def allow(db, client_id: str, allowed: bool, by: str) -> dict:
@@ -296,7 +299,7 @@ async def clients(db, q: str, today: str, allowed: bool = False) -> List[dict]:
 
 # ---------- Orders ----------
 ORDER_FIELDS = {"_id": 0, "id": 1, "number": 1, "status": 1, "total": 1, "created_at": 1, "customer": 1, "email": 1, "user_id": 1, "credit": 1,
-                "cash_collected": 1, "whatsapp_consent": 1}
+                "cash_collected": 1, "whatsapp_consent": 1, "pickup_point": 1}
 
 
 async def eligible_orders(db, q: str) -> List[dict]:
@@ -410,7 +413,7 @@ async def request(db, order_id: str, by: str, message: str = "", user_id: Option
     if order.get("cash_collected"):
         raise CreditError(409, "Cette commande est déjà encaissée")
     if user_id:
-        if not await may_ask(db, user_id, order.get("customer")):
+        if not await may_ask(db, user_id, order):
             raise CreditError(403, NOT_ALLOWED)
         if order["status"] not in REQUESTABLE:
             raise CreditError(409, "Cette commande est déjà expédiée : contacte la boutique")

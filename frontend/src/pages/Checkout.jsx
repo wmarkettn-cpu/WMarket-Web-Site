@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import SplitPicker, { splitsFor } from "@/components/account/SplitPicker";
 import { CheckCircle2, Banknote, Award, Tag, CreditCard } from "lucide-react";
 import { useCart } from "@/context/CartContext";
-import { useAuthedApi, tnd, pts, apiError, GOUVERNORATS, imgUrl, addressLine, addressToCustomer, inAreas } from "@/lib/api";
+import { useAuthedApi, tnd, pts, apiError, GOUVERNORATS, imgUrl, addressLine, addressToCustomer, mayAskCredit } from "@/lib/api";
 import DeliveryChoice, { useDelivery } from "@/components/shop/DeliveryChoice";
 import LocalityPicker from "@/components/shop/LocalityPicker";
 import { trackBeginCheckout, trackPurchase } from "@/lib/analytics";
@@ -61,7 +61,7 @@ export default function Checkout() {
   const promoOk = promo && promo.subtotal === Math.round(subtotal * 1000) / 1000 ? promo : null; // the basket changed: check again
   const discount = tier ? tier.value : promoOk ? promoOk.discount : 0;
   const total = subtotal + delivery - discount;
-  const creditOpen = credit.open || inAreas(home ? form : choice.relay ? { ...choice.relay, city: choice.relay.gouvernorat } : {}, credit.areas);
+  const creditOpen = mayAskCredit(credit, choice.relay ? { ...choice.relay, city: choice.relay.gouvernorat } : form, choice.way);
   const asking = creditOpen && onCredit;
   const splits = splitsFor(total, credit.splits, credit.split_min);
   const chosenSplit = split === undefined || !splits.includes(split) ? (split === null ? null : splits[0] || null) : split;
@@ -121,7 +121,7 @@ export default function Checkout() {
 
   return (
     <div className="wrap" style={{ paddingTop: 56 }} data-testid="checkout-page">
-      <span className="eyebrow">{creditOpen ? "Paiement à la livraison ou en plusieurs fois" : "Paiement à la livraison"}</span>
+      <span className="eyebrow">{`Paiement ${home ? "à la livraison" : "au retrait"}${creditOpen ? " ou en plusieurs fois" : ""}`}</span>
       <h1 className="section-title">Finaliser la commande</h1>
       <div className="grid lg:grid-cols-[1.3fr_1fr] gap-8">
         <form className="panel" onSubmit={submit} data-testid="checkout-form">
