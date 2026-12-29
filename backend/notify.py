@@ -292,7 +292,7 @@ def notify_client_status(order: dict, status: str) -> dict:
         order.get("email", ""), f"Commande {order['number']} · {label}",
         _wrap(f"Commande {label.lower()}", f"Bonjour {html.escape(order['customer']['full_name'])},<br>{html.escape(msg)}", order,
               # An order entered by the shop for a client without an account has no client space to link to
-              f'<p><a href="{site_url()}/compte" style="color:#111">Suivre mes commandes</a></p>' if order.get("user_id") else ""),
+              f'<p><a href="{site_url()}/compte?tab=commandes" style="color:#111">Suivre mes commandes</a></p>' if order.get("user_id") else ""),
         text)
 
 
@@ -319,7 +319,7 @@ def notify_client_change(order: dict, action: str) -> list[dict]:
             order["email"], f"Commande {order['number']} modifiée",
             _wrap("Commande modifiée", f"Bonjour {html.escape(c['full_name'])},<br>Ta commande a bien été modifiée. "
                   "Nous t'appelons très vite pour la confirmer.", order,
-                  f'<p><a href="{site_url()}/compte" style="color:#111">Suivre mes commandes</a></p>'),
+                  f'<p><a href="{site_url()}/compte?tab=commandes" style="color:#111">Suivre mes commandes</a></p>'),
             f"Bonjour {c['full_name']},\n\nTa commande {order['number']} a bien été modifiée.\n{_items_text(order)}\nTotal : {_fmt(order['total'])}\n\nWMARKET"))
     if "whatsapp" in channels:
         jobs.append(lambda: _client_whatsapp(order, "modifiee"))

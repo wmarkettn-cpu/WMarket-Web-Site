@@ -101,7 +101,7 @@ export default function Checkout() {
         {done.credit_request === null && <p className="od-note mt-4">La commande est bien passée, mais la demande de crédit n'a pas pu être envoyée : refais-la depuis « Mes commandes ».</p>}
         {done.loyalty_points > 0 && <p className="meta mt-3"><Award size={13} className="inline y" /> {pts(done.loyalty_points)} fidélité à gagner à la livraison.</p>}
         <div className="flex gap-3 justify-center mt-8 flex-wrap">
-          <Link to="/compte" className="btn btn-primary" data-testid="order-success-orders-link">Mes commandes</Link>
+          <Link to="/compte?tab=commandes" className="btn btn-primary" data-testid="order-success-orders-link">Mes commandes</Link>
           <Link to="/" className="btn btn-ghost">Continuer mes achats</Link>
         </div>
       </div>

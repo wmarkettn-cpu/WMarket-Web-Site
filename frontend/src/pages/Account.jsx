@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useUser } from "@clerk/react";
 import { toast } from "sonner";
-import { Pencil, X, Minus, Plus, Trash2, Check, Truck, ExternalLink, ChevronDown, ChevronUp, Package, MapPin, Heart, Award, CreditCard, Clock } from "lucide-react";
+import { Pencil, X, Minus, Plus, Trash2, Check, Truck, ExternalLink, ChevronDown, ChevronUp, Package, MapPin, Heart, Award, CreditCard, Clock, LayoutDashboard } from "lucide-react";
 import { useAuthedApi, tnd, cashDue, imgUrl, deliveryFor, STATUS_LABELS, GOUVERNORATS, ORDER_FLOW, addressLine, inAreas, fmtDate, fmtDateTime, pts } from "@/lib/api";
 import { useWishlist } from "@/context/WishlistContext";
 import { useMe } from "@/hooks/useMe";
+import Dashboard from "@/components/account/Dashboard";
 import AddressBook from "@/components/account/AddressBook";
 import WishlistList from "@/components/account/WishlistList";
 import CreditList, { AskCredit } from "@/components/account/CreditList";
@@ -256,6 +257,7 @@ function Orders({ credits, onCredit }) {
 }
 
 const TABS = [
+  ["tableau", "Tableau de bord", LayoutDashboard],
   ["commandes", "Mes commandes", Package],
   ["precommandes", "Mes précommandes", Clock],
   ["credits", "Mes crédits", CreditCard],
@@ -273,7 +275,7 @@ export default function Account() {
   useEffect(() => { api("get", "/credits/me").then(setCredits).catch(() => setCredits({ open: false, items: [] })); }, [api]);
   const putCredit = (c) => setCredits((prev) => ({ ...prev, items: [c, ...(prev.items || []).filter((x) => x.id !== c.id)] }));
   const [params, setParams] = useSearchParams();
-  const tab = TABS.some(([k]) => k === params.get("tab")) ? params.get("tab") : "commandes";
+  const tab = TABS.some(([k]) => k === params.get("tab")) ? params.get("tab") : params.has("avis") ? "commandes" : "tableau";
   const title = TABS.find(([k]) => k === tab)[1];
 
   return (
@@ -288,11 +290,12 @@ export default function Account() {
       <div className="pills account-tabs mb-6" role="tablist">
         {TABS.filter(([k]) => k !== "credits" || credits.open || credits.items?.length || tab === k).map(([k, label, Icon]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={`pill ${tab === k ? "active" : ""}`}
-            onClick={() => setParams(k === "commandes" ? {} : { tab: k })} data-testid={`account-tab-${k}`}>
+            onClick={() => setParams(k === "tableau" ? {} : { tab: k })} data-testid={`account-tab-${k}`}>
             <Icon size={14} /> {label}{k === "favoris" && count > 0 && <span className="pill-count">{count}</span>}
           </button>
         ))}
       </div>
+      {tab === "tableau" && <Dashboard />}
       {tab === "commandes" && <Orders credits={credits} onCredit={putCredit} />}
       {tab === "precommandes" && <PreorderList />}
       {tab === "credits" && <CreditList items={credits.items} onChange={putCredit} />}

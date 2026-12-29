@@ -433,6 +433,10 @@ input[type="date"].orders-select { padding-right: 10px; color-scheme: dark; }
 .wish-btn.on-card { position: absolute; top: 44px; right: 10px; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--ligne); background: rgba(var(--noir-rgb), .75); z-index: 2; }
 .wish-btn.on-card:hover, .wish-btn.on-card.on { border-color: var(--jaune); }
 .account-tabs .pill { display: inline-flex; align-items: center; gap: 7px; }
+.dash-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.dash-tile { display: block; color: inherit; text-decoration: none; transition: border-color .2s; }
+.dash-tile:hover, .dash-tile:focus-visible { border-color: var(--jaune); }
+.dash-tile .v { font-size: 28px; white-space: nowrap; }
 .default-chip { font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--sur-accent); background: var(--jaune); padding: 2px 8px; border-radius: 999px; }
 .address-card.is-default { border-color: var(--jaune-dim); }
 .address-pick { text-align: left; border: 1px solid var(--ligne); border-radius: 6px; padding: 10px 12px; background: var(--noir); color: var(--texte-2); cursor: pointer; font-size: 13px; }

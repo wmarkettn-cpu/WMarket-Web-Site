@@ -170,3 +170,21 @@ def test_emails(monkeypatch):
     assert [m[0] for m in sent] == ["shop@x.tn", "c@x.tn"]
     assert "20/05/2099" in sent[1][2] and "indisponible" in sent[1][3] and "100 DT" in sent[1][1]
     assert not any(x in m[2] for m in sent for x in ("<b>Hela", "<i>", "<script>"))
+
+
+def test_form_filled_from_a_link(api, monkeypatch):
+    seen = []
+
+    async def read(url, provider):
+        seen.append(url)
+        if "bad" in url:
+            raise server.link_reader.LinkError("private address")
+        return {"name": "Basket"}
+    monkeypatch.setattr(server.link_reader, "read", read)
+    api.as_(CLIENT)
+    assert ok(api.post("/api/preorders/web/read", json={"url": "https://x.tn/a"})) == {"name": "Basket"}
+    r = api.post("/api/preorders/web/read", json={"url": "https://bad.tn/a"})
+    assert r.status_code == 422 and "private" not in r.text
+    assert api.post("/api/preorders/web/read", json={"url": "ftp://x.tn/a"}).status_code == 422 and len(seen) == 2
+    codes = [api.post("/api/preorders/web/read", json={"url": "https://x.tn/a"}).status_code for _ in range(server.link_reader.PER_MINUTE)]
+    assert codes[-1] == 429

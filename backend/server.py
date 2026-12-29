@@ -37,7 +37,7 @@ try:
     from backend import first_delivery as fd
     from backend import categories as shop_categories
     from backend import settlements, finance, expenses, catalogue_stats, reorder, risk, promos, preorders
-    from backend import credits, credit_export
+    from backend import credits, credit_export, account_summary, link_reader
     from backend import import_products as product_imports
     from backend import stock, users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_commands, wa_inbox, product_vision
 except ModuleNotFoundError:
@@ -60,6 +60,8 @@ except ModuleNotFoundError:
     import promos
     import credits
     import credit_export
+    import account_summary
+    import link_reader
     import preorders
     import stock
     import users_admin
@@ -1087,6 +1089,17 @@ async def me(member: dict = Depends(load_member)):
             "name": member.get("name", ""), "phone": member.get("phone", ""), "permissions": users_admin.permissions_for(member["role"]),
             "blocked": bool(member.get("blocked")), "blocked_reason": member.get("blocked_reason", ""),
             **(await mfa_status(member))}
+
+
+@api_router.get("/me/summary")
+async def my_summary(member: dict = Depends(current_member)):
+    """The client's dashboard: purchases, credit and loyalty points."""
+    acc = await loyalty.ensure_account(db, member["user_id"], member.get("email", ""), member.get("name", ""))
+    points = await loyalty_overview(member["user_id"], acc)
+    return {**await account_summary.summary(db, member["user_id"], today_tn()),
+            "loyalty": {"balance": points["balance"], "earned": points["earned_total"], "used": points["used_total"],
+                        "pending": points["pending_points"], "min_balance": points["min_balance"], "can_redeem": points["can_redeem"],
+                        "best_value": max((t["value"] for t in points["tiers"] if t["affordable"]), default=0)}}
 
 
 class PhoneIn(BaseModel):
@@ -2208,8 +2221,11 @@ class PreorderIn(BaseModel):
     note: str = Field(default="", max_length=1000)
 
 
-class WebItemIn(BaseModel):
+class WebLinkIn(BaseModel):
     url: str = Field(max_length=2000, pattern=r"^[Hh][Tt][Tt][Pp][Ss]?://[^\s/]+\S*$")  # opened by the shop: http(s) only
+
+
+class WebItemIn(WebLinkIn):
     name: str = Field(min_length=2, max_length=200)
     option: str = Field(default="", max_length=120)  # size, colour...
     qty: int = Field(default=1, ge=1, le=50)
@@ -2275,6 +2291,17 @@ async def create_web_preorder(body: WebPreorderIn, member: dict = Depends(curren
     doc = await preorders.create(db, "web", member, items, preorder_contact(body.customer), body.note)
     await run_notifications(notify.notify_preorder, doc, "Nouvelle demande de devis")
     return preorders.client_view(doc)
+
+
+@api_router.post("/preorders/web/read")
+async def read_web_link(body: WebLinkIn, member: dict = Depends(current_member)):
+    """Proposes the name and the choices of an article from its link. Saves nothing."""
+    await rate_limit.enforce(db, f"link:{member['user_id']}", link_reader.PER_MINUTE)
+    await rate_limit.enforce(db, f"link-day:{member['user_id']}", link_reader.PER_DAY, 86400)
+    try:
+        return await link_reader.read(body.url, await ai_provider())
+    except link_reader.LinkError:
+        raise HTTPException(status_code=422, detail=link_reader.UNREADABLE)
 
 
 @api_router.get("/preorders/me")

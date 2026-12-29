@@ -40,7 +40,7 @@ function Card({ preorder: p, onChange, onStale }) {
       </div>
       <PreorderItems preorder={p} offer={offer} />
       {offer && <OfferTotals offer={offer} />}
-      {p.order && <div className="mt-3 text-sm">Commande <Link className="y mono" to="/compte">{p.order.number}</Link></div>}
+      {p.order && <div className="mt-3 text-sm">Commande <Link className="y mono" to="/compte?tab=commandes">{p.order.number}</Link></div>}
       {HELP[p.kind][p.status] && <div className="meta mt-3">{HELP[p.kind][p.status]}</div>}
       {["en_attente", "en_cours", "offre"].includes(p.status) && (
         <div className="flex gap-3 justify-end flex-wrap mt-4">
