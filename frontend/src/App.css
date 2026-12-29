@@ -674,10 +674,18 @@ svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
 .admin-nav-count { flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--jaune); color: var(--sur-accent); font: 700 11px var(--mono); }
 .admin-nav-item.active .admin-nav-count { background: var(--sur-accent); color: var(--jaune); }
 .admin-nav-toggle { color: var(--gris); margin-bottom: 8px; }
+.admin-nav-fold { transition: transform .2s; }
+.admin-nav-item[aria-expanded="true"] .admin-nav-fold { transform: rotate(180deg); }
+.admin-subnav { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 6px 21px; padding-left: 8px; border-left: 1px solid var(--ligne); }
+.admin-subnav-item { flex: none; width: 100%; min-height: 34px; padding: 0 10px; border: 0; border-radius: 4px; background: transparent; color: var(--texte-2); font-size: 13px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: background-color .2s, color .2s; }
+.admin-subnav-item:hover { background: var(--noir-3); color: var(--blanc); }
+.admin-subnav-item.active { color: var(--jaune); font-weight: 600; }
+.admin-subnav-item:focus-visible { outline: 2px solid var(--jaune); outline-offset: -2px; }
 .admin-nav-current { display: none; }
 [data-style="raffine"] .admin-nav, [data-style="moderne"] .admin-nav { border-radius: 12px; }
 [data-style="raffine"] .admin-nav-item, [data-style="moderne"] .admin-nav-item { border-radius: 8px; }
 @media (min-width: 861px) {
+    .admin-nav.collapsed .admin-subnav, .admin-nav.collapsed .admin-nav-fold { display: none; }
     .admin-nav.collapsed .admin-nav-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
     .admin-nav.collapsed .admin-nav-count { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; }
 }
@@ -685,6 +693,7 @@ svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
     .admin-layout { display: block; }
     .admin-nav, .admin-nav.collapsed { width: auto; position: static; max-height: none; padding: 4px; margin-bottom: 20px; }
     .admin-nav-toggle { display: none; }
+    .admin-subnav-item { min-height: 42px; }
     .admin-nav-current { display: flex; color: var(--blanc); font-weight: 600; }
     .admin-nav-current .chevron { transition: transform .2s; }
     .admin-nav.open .chevron { transform: rotate(180deg); }

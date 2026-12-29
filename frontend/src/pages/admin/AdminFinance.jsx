@@ -7,8 +7,8 @@ import AdminSettlements from "@/pages/admin/AdminSettlements";
 import PeriodPicker, { thisMonth, tick } from "@/pages/admin/PeriodPicker";
 import { useAuthedApi, apiError, fmtDate, imgUrl, tnd, EXPENSE_LABELS } from "@/lib/api";
 import { downloadCsv } from "@/pages/admin/orderUtils";
+import { viewsOf } from "@/pages/admin/views";
 
-const VIEWS = [["profit", "Bénéfices"], ["expenses", "Dépenses"], ["settlements", "Encaissements"]];
 const signed = (n) => (n < 0 ? `−${tnd(-n)}` : tnd(n));
 const axis = (n) => Number(n).toLocaleString("fr-TN");
 
@@ -113,9 +113,8 @@ function Profit({ r }) {
 }
 
 /** Admin > Finances: profit, expenses and carrier payments (permission finance.view). */
-export default function AdminFinance() {
+export default function AdminFinance({ me, view, onView }) {
   const api = useAuthedApi();
-  const [view, setView] = useState("profit");
   const [range, setRange] = useState(thisMonth);
   const [r, setR] = useState(null);
   const [start, end] = range;
@@ -127,7 +126,7 @@ export default function AdminFinance() {
   }, [api, view, start, end]);
   return (
     <div data-testid="admin-finance">
-      <div className="pills mb-5">{VIEWS.map(([k, l]) => <button key={k} className={`pill ${view === k ? "active" : ""}`} onClick={() => setView(k)} data-testid={`finance-view-${k}`}>{l}</button>)}</div>
+      <div className="pills mb-5">{viewsOf("finance", me).map(([k, l]) => <button key={k} className={`pill ${view === k ? "active" : ""}`} onClick={() => onView(k)} data-testid={`finance-view-${k}`}>{l}</button>)}</div>
       {view === "settlements" && <AdminSettlements />}
       {view === "expenses" && <AdminExpenses range={range} setRange={setRange} />}
       {view === "profit" && <><PeriodPicker range={range} setRange={setRange} />{r ? <Profit r={r} /> : <div className="empty">Chargement…</div>}</>}

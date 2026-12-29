@@ -4,6 +4,7 @@ import { Navigate, useSearchParams } from "react-router-dom";
 import { useAuthedApi, tnd, can, ROLE_LABELS } from "@/lib/api";
 import { useMe } from "@/hooks/useMe";
 import AdminNav from "@/pages/admin/AdminNav";
+import { viewsOf } from "@/pages/admin/views";
 import AdminCatalogue from "@/pages/admin/AdminCatalogue";
 import AdminOrders from "@/pages/admin/AdminOrders";
 import AdminPreorders from "@/pages/admin/AdminPreorders";
@@ -63,14 +64,17 @@ const Panel = () => {
   const api = useAuthedApi();
   const [params] = useSearchParams(); // /admin?tab=messages: link of the « new WhatsApp message » e-mail
   const [tab, setTab] = useState(TABS.some(([k]) => k === params.get("tab")) ? params.get("tab") : "dashboard");
+  const [picked, setPicked] = useState(""); // view chosen inside the tab, "" = its first one
+  const [purchase, setPurchase] = useState(null); // supplier order opened in Produits
   const [chat, setChat] = useState("");
   const [unread, setUnread] = useState(0);
   const [preorders, setPreorders] = useState(0); // pre-orders waiting for the shop
   const [credit, setCredit] = useState(""); // credit opened from its order
   const [creditTodo, setCreditTodo] = useState(0); // requests to answer and late credits
-  const openTab = (k) => { setChat(""); setCredit(""); setTab(k); };
-  const openCredit = useCallback((id) => { setCredit(id); setTab("credits"); }, []);
-  const openChat = useCallback((phone) => { setChat(phone); setTab("messages"); }, []);
+  const openView = (v) => { setPurchase(null); setPicked(v); };
+  const openTab = (k, v = "") => { setChat(""); setCredit(""); openView(v); setTab(k); };
+  const openCredit = useCallback((id) => { setCredit(id); setPicked(""); setTab("credits"); }, []);
+  const openChat = useCallback((phone) => { setChat(phone); setPicked(""); setTab("messages"); }, []);
   const staff = !!me && can(me, "admin.access") && !(me.mfa_required && !me.mfa_enabled);
   // The Messages tab refreshes the count itself
   useEffect(() => {
@@ -101,6 +105,9 @@ const Panel = () => {
   if (me.mfa_required && !me.mfa_enabled) return <MfaRequired />;
   const tabs = TABS.filter(([, , perm]) => !perm || can(me, perm));
   const shown = tabs.some(([k]) => k === tab) ? tab : "dashboard"; // a link to a tab this role does not have
+  const views = Object.fromEntries(tabs.map(([k]) => [k, viewsOf(k, me)]));
+  const view = views[shown].some(([k]) => k === picked) ? picked : views[shown][0]?.[0];
+  const inner = { me, view, onView: openView };
   const chatLink = can(me, "messages.manage") ? openChat : undefined;
   const creditLink = can(me, "credits.manage") ? openCredit : undefined;
   return (
@@ -109,22 +116,22 @@ const Panel = () => {
       <h1 className="section-title">Gérer WMARKET</h1>
       {/* <div className="meta mb-4" style={{ marginTop: -20 }} data-testid="admin-role">Connecté en tant que <span className={`status role-${me.role}`}>{ROLE_LABELS[me.role]}</span> {me.email}</div> */}
       <div className="admin-layout">
-        <AdminNav tabs={tabs} active={shown} onSelect={openTab}
+        <AdminNav tabs={tabs} views={views} active={shown} view={view} onSelect={openTab}
           counts={{ messages: { n: unread, testId: "admin-messages-unread" }, preorders: { n: preorders, testId: "admin-preorders-todo" },
             credits: { n: creditTodo, testId: "admin-credits-todo" } }} />
         <div className="admin-content">
           {shown === "dashboard" && <><Stats /><div className="mt-8"><AdminOrders compact me={me} onChat={chatLink} onCredit={creditLink} /></div></>}
-          {shown === "products" && <AdminCatalogue me={me} />}
+          {shown === "products" && <AdminCatalogue {...inner} openId={purchase} setOpenId={setPurchase} />}
           {shown === "orders" && <AdminOrders me={me} onChat={chatLink} onCredit={creditLink} />}
           {shown === "preorders" && <AdminPreorders onTodo={setPreorders} />}
-          {shown === "messages" && <AdminWhatsapp key={chat} me={me} initial={chat} onUnread={setUnread} />}
-          {shown === "shipping" && <AdminShipping me={me} />}
-          {shown === "credits" && <AdminCredits key={credit} me={me} openId={credit} onTodo={setCreditTodo} />}
-          {shown === "finance" && <AdminFinance />}
+          {shown === "messages" && <AdminWhatsapp key={chat} {...inner} initial={chat} onUnread={setUnread} />}
+          {shown === "shipping" && <AdminShipping {...inner} />}
+          {shown === "credits" && <AdminCredits key={credit} {...inner} openId={credit} onTodo={setCreditTodo} />}
+          {shown === "finance" && <AdminFinance {...inner} />}
           {shown === "promos" && <AdminPromos />}
           {shown === "loyalty" && <AdminLoyalty me={me} />}
           {shown === "reviews" && <AdminReviews />}
-          {shown === "users" && <AdminUsers me={me} />}
+          {shown === "users" && <AdminUsers {...inner} />}
           {shown === "settings" && <SiteSettings />}
         </div>
       </div>

@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Download, RefreshCw, Search, Upload } from "
 import { useAuthedApi, apiError, can, fmtDateTime } from "@/lib/api";
 import AdminMessages from "@/pages/admin/AdminMessages";
 import NotificationSettings from "@/pages/admin/NotificationSettings";
+import { viewsOf } from "@/pages/admin/views";
 
 const V1 = "/v1/whatsapp";
 const TEMPLATE_STATUS = { APPROVED: "approuvé", PENDING: "en attente de Meta", IN_APPEAL: "en appel", REJECTED: "refusé", PAUSED: "suspendu", DISABLED: "désactivé" };
@@ -215,15 +216,13 @@ const Warnings = () => {
 };
 
 // WhatsApp: conversations, history, figures, templates and configuration (backend/wa_inbox.py, whatsapp.py)
-export default function AdminWhatsapp({ me, initial = "", onUnread }) {
+export default function AdminWhatsapp({ me, view, onView, initial = "", onUnread }) {
   const manage = can(me, "settings.manage");
-  const [view, setView] = useState("chats");
-  const views = [["chats", "Conversations"], ["history", "Historique"], ["stats", "Statistiques"], ["templates", "Modèles"], ...(manage ? [["config", "Configuration"]] : [])];
   return (
     <div data-testid="admin-whatsapp">
       <Warnings />
       <div className="flex gap-2 flex-wrap mb-4">
-        {views.map(([k, l]) => <button key={k} className={`pill pill-sm ${view === k ? "active" : ""}`} aria-pressed={view === k} onClick={() => setView(k)} data-testid={`wa-view-${k}`}>{l}</button>)}
+        {viewsOf("messages", me).map(([k, l]) => <button key={k} className={`pill pill-sm ${view === k ? "active" : ""}`} aria-pressed={view === k} onClick={() => onView(k)} data-testid={`wa-view-${k}`}>{l}</button>)}
       </div>
       {view === "chats" && <AdminMessages initial={initial} onUnread={onUnread} canDelete={manage} />}
       {view === "history" && <History />}

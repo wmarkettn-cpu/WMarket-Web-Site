@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { X, Search, RefreshCw, Download, ChevronLeft, ChevronRight, Ban, CheckCircle2, StickyNote, ShieldCheck, Award, Plus, Minus } from "lucide-react";
 import { useAuthedApi, apiError, tnd, pts, fmtDate, fmtDateTime, can, ROLE_LABELS, AUDIT_LABELS, STATUS_LABELS, LOYALTY_TX_LABELS, PRODUCT_STATUS_LABELS } from "@/lib/api";
+import { viewsOf } from "@/pages/admin/views";
 
 const SORTS = [["new", "Inscription récente"], ["old", "Inscription ancienne"], ["active", "Activité récente"], ["spent", "Montant dépensé"], ["orders", "Nombre de commandes"], ["name", "Nom (A-Z)"]];
 const ROLE_FILTERS = [["", "Tous"], ["member", "Clients"], ["staff", "Équipe"], ["admin", "Admins"], ["preparateur", "Préparateurs"], ["service_client", "Service client"], ["superadmin", "Super admins"]];
@@ -332,9 +333,8 @@ function toCsv(users) {
   return [head, ...rows].map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\n");
 }
 
-export default function AdminUsers({ me }) {
+export default function AdminUsers({ me, view, onView }) {
   const api = useAuthedApi();
-  const [view, setView] = useState("list");
   const [f, setF] = useState({ q: "", role: "", status: "", sort: "new" });
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(25);
@@ -358,7 +358,6 @@ export default function AdminUsers({ me }) {
   };
 
   const s = data?.summary;
-  const views = [["list", "Utilisateurs"], ["roles", "Rôles et permissions"], ...(can(me, "users.audit") ? [["audit", "Journal d'activité"]] : [])];
   const from = data?.total ? (data.page - 1) * data.limit + 1 : 0;
 
   return (
@@ -372,7 +371,7 @@ export default function AdminUsers({ me }) {
         </div>
       )}
       <div className="pills">
-        {views.map(([k, l]) => <button key={k} className={`pill ${view === k ? "active" : ""}`} onClick={() => setView(k)} data-testid={`admin-users-view-${k}`}>{l}</button>)}
+        {viewsOf("users", me).map(([k, l]) => <button key={k} className={`pill ${view === k ? "active" : ""}`} onClick={() => onView(k)} data-testid={`admin-users-view-${k}`}>{l}</button>)}
       </div>
 
       {view === "roles" && data && <RolesMatrix roles={data.all_roles} permissions={data.permissions} labels={data.permission_labels} />}

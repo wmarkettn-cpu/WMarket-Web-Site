@@ -3,8 +3,8 @@ import { toast } from "sonner";
 import { RefreshCw, Send, Ban, Truck, Printer, Search, PlugZap, Save, Download, AlertTriangle, Check, X, Link2, Phone } from "lucide-react";
 import { useAuthedApi, apiError, can, tnd, fmtDateTime, addressLine, GOUVERNORATS, FD_STATES, SHIPMENT_STATUS_LABELS } from "@/lib/api";
 import { StateBadge, SendBadge, ShipmentHistory } from "@/pages/admin/ShipmentPanel";
+import { viewsOf } from "@/pages/admin/views";
 
-const TABS = [["ship", "À expédier"], ["shipments", "Expéditions"], ["pickups", "Enlèvements"], ["search", "Recherche First Delivery"], ["logs", "Journal"], ["config", "Configuration"]];
 const SYNC_STALE_MS = 30 * 60e3;
 const retryIn = (e) => Number(e?.response?.headers?.["retry-after"]) || 0;
 
@@ -467,9 +467,8 @@ function Config({ overview, reload }) {
   );
 }
 
-export default function AdminShipping({ me }) {
+export default function AdminShipping({ me, view, onView }) {
   const api = useAuthedApi();
-  const [tab, setTab] = useState("ship");
   const [overview, setOverview] = useState(null);
   const reload = useCallback(() => api("get", "/admin/carriers/first-delivery/overview").then(setOverview).catch((e) => toast.error(apiError(e))), [api]);
   useEffect(() => { reload(); }, [reload]);
@@ -495,14 +494,14 @@ export default function AdminShipping({ me }) {
         ))}
       </div>
       <div className="pills mb-4">
-        {TABS.filter(([k]) => k !== "config" || can(me, "carrier.config")).map(([k, l]) => <button key={k} className={`pill ${tab === k ? "active" : ""}`} onClick={() => setTab(k)} data-testid={`fd-tab-${k}`}>{l}</button>)}
+        {viewsOf("shipping", me).map(([k, l]) => <button key={k} className={`pill ${view === k ? "active" : ""}`} onClick={() => onView(k)} data-testid={`fd-tab-${k}`}>{l}</button>)}
       </div>
-      {tab === "ship" && <ToShip overview={overview} reload={reload} />}
-      {tab === "shipments" && <Shipments overview={overview} reload={reload} />}
-      {tab === "pickups" && <Pickups />}
-      {tab === "search" && <RemoteSearch />}
-      {tab === "logs" && <Logs />}
-      {tab === "config" && can(me, "carrier.config") && <Config overview={overview} reload={reload} />}
+      {view === "ship" && <ToShip overview={overview} reload={reload} />}
+      {view === "shipments" && <Shipments overview={overview} reload={reload} />}
+      {view === "pickups" && <Pickups />}
+      {view === "search" && <RemoteSearch />}
+      {view === "logs" && <Logs />}
+      {view === "config" && can(me, "carrier.config") && <Config overview={overview} reload={reload} />}
     </div>
   );
 }

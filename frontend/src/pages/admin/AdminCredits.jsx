@@ -7,6 +7,7 @@ import CreditDetail, { CREDITS_URL as URL, SentMessages, saveBlob } from "@/page
 import CreditImport from "@/pages/admin/CreditImport";
 import { tick } from "@/pages/admin/PeriodPicker";
 import { notifFailures, notifSentVia, waPhone } from "@/pages/admin/orderUtils";
+import { viewsOf } from "@/pages/admin/views";
 
 const NO_CLIENT = { name: "", phone: "", email: "", address: "", note: "", user_id: null, limit: null, blocked: false, allowed: false };
 const AGES = { "1-30": "1 à 30 jours", "31-60": "31 à 60 jours", "61-90": "61 à 90 jours", "90+": "Plus de 90 jours" };
@@ -368,12 +369,9 @@ function Settings({ settings, onSaved }) {
   );
 }
 
-const VIEWS = [["credits", "Crédits"], ["clients", "Fiches clients"], ["allowed", "Clients autorisés"], ["stats", "Statistiques"], ["settings", "Réglages"]];
-
 /** Admin > Crédits. `openId`: a credit opened from its order. */
-export default function AdminCredits({ me, openId = "", onTodo }) {
+export default function AdminCredits({ me, view, onView, openId = "", onTodo }) {
   const api = useAuthedApi();
-  const [view, setView] = useState("credits");
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
   const [data, setData] = useState(null);
@@ -410,7 +408,7 @@ export default function AdminCredits({ me, openId = "", onTodo }) {
           <div className="stat" key={k}><div className="k">{k}</div><div className="v po-v">{v}</div><div className="meta mt-1">{sub}</div></div>
         ))}
       </div>
-      <div className="flex gap-2 flex-wrap mb-4">{VIEWS.map(([k, l]) => <button key={k} className={`pill pill-sm ${view === k ? "active" : ""}`} onClick={() => setView(k)} data-testid={`credit-view-${k}`}>{l}</button>)}</div>
+      <div className="flex gap-2 flex-wrap mb-4">{viewsOf("credits", me).map(([k, l]) => <button key={k} className={`pill pill-sm ${view === k ? "active" : ""}`} onClick={() => onView(k)} data-testid={`credit-view-${k}`}>{l}</button>)}</div>
       {view === "credits" && <>
         <div className="orders-toolbar">
           <div className="search orders-search"><Search size={15} /><input placeholder="Client, téléphone, crédit, commande, article…" maxLength={80} value={q} onChange={(e) => setQ(e.target.value)} data-testid="credit-search" /></div>
