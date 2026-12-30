@@ -4,7 +4,9 @@
   linked by hand, the total of the order. A returned parcel owes nothing but its return fee.
 - A settlement (collection settlements) groups the parcels of one payment: expected = amounts − fees, gap = received − expected.
   `shipments.settlement_id` is taken parcel by parcel, atomically: a parcel is never in two settlements.
-- An order delivered without the carrier is collected by hand: `orders.cash_collected` (date, method, amount, note, by).
+- The fees are the ones of the settings, parcel by parcel, or the total typed for the whole settlement, shared between its parcels.
+- An order delivered without the carrier is collected by hand: `orders.cash_collected` (date, method, amount, note, by). Several at
+  once make a lot: each order keeps `lot` (its id) and `fee`, its share of the fees typed for the lot (counted by finance.py).
 - Nothing before `start_date` is followed: what was delivered before this screen existed has already been settled.
 """
 import re
@@ -44,6 +46,18 @@ def day(iso: Optional[str]) -> str:
 
 def money(n) -> float:
     return round(n or 0, 3)
+
+
+def share(total: float, weights: List[float]) -> List[float]:
+    """`total` split along the weights (equally when they are all 0), to the millime: the shares always add up to it."""
+    weights = weights if sum(weights) > 0 else [1] * len(weights)
+    out, done, seen, whole = [], 0, 0, sum(weights)
+    for w in weights:
+        seen += w
+        upto = round(total * 1000 * seen / whole)
+        out.append(money((upto - done) / 1000))
+        done = upto
+    return out
 
 
 def cash_due(order: dict) -> float:
@@ -104,15 +118,46 @@ async def by_hand(db, cfg: dict) -> List[dict]:
 
 async def collected_by_hand(db) -> List[dict]:
     """The last collections by hand. The first ones, one click only, kept neither amount nor date nor method."""
-    orders = await db.orders.find({"cash_collected": {"$ne": None}}, {"_id": 0, "id": 1, "number": 1, "total": 1, "credit": 1, "customer.full_name": 1,
-                                                                      "cash_collected": 1}).sort("cash_collected.at", -1).to_list(100)
+    fields = {"_id": 0, "id": 1, "number": 1, "total": 1, "credit": 1, "customer.full_name": 1, "cash_collected": 1}
+    orders = await db.orders.find({"cash_collected": {"$ne": None}}, fields).sort("cash_collected.at", -1).to_list(100)
+    lots = list({o["cash_collected"]["lot"] for o in orders if o["cash_collected"].get("lot")})
+    if lots:  # a lot is shown whole
+        orders += await db.orders.find({"cash_collected.lot": {"$in": lots}, "id": {"$nin": [o["id"] for o in orders]}}, fields).to_list(None)
     out = []
     for o in orders:
         c = o["cash_collected"]
         out.append({"order_id": o["id"], "order_number": o["number"], "client": (o.get("customer") or {}).get("full_name", ""),
                     "date": c.get("date") or day(c.get("at")), "amount": c.get("amount", cash_due(o)), "method": c.get("method", ""),
-                    "note": c.get("note", ""), "by": c.get("by", "")})
+                    "note": c.get("note", ""), "by": c.get("by", ""), "lot": c.get("lot"), "fee": c.get("fee", 0)})
     return out
+
+
+async def collect_lot(db, order_ids: List[str], day_: str, method: str, note: str, fees: float, by: str, live_parcel: dict) -> dict:
+    """Several orders of `by_hand` paid at once: all of them, or none. `live_parcel`: the shipments the carrier still collects."""
+    ids, lot, at = list(dict.fromkeys(order_ids)), str(uuid.uuid4()), now_iso()
+    orders = {o["id"]: o async for o in db.orders.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "status": 1, "total": 1, "credit": 1, "cash_collected": 1})}
+    if len(orders) != len(ids) or any(o["status"] != "livree" or o.get("cash_collected") or cash_due(o) <= 0 for o in orders.values()):
+        raise SettlementError(409, "Une des commandes est déjà encaissée ou n'est plus « Livrée » : recharge la page")
+    if await db.shipments.find_one({**live_parcel, "order_id": {"$in": ids}}, {"_id": 1}):
+        raise SettlementError(409, "Le colis d'une des commandes est chez le transporteur, qui l'encaisse : recharge la page")
+    total = 0.0
+    try:
+        for i, fee in zip(ids, share(fees, [0] * len(ids))):
+            o = orders[i]
+            value = {"at": at, "by": by, "date": day_, "method": method, "amount": cash_due(o), "note": note, "fee_removed": 0, "lot": lot, "fee": fee}
+            done = await db.orders.update_one({"id": i, "status": "livree", "cash_collected": None, "total": o["total"],
+                                               "credit.amount": (o.get("credit") or {}).get("amount")}, {"$set": {"cash_collected": value}})
+            if not done.modified_count:
+                raise SettlementError(409, "Une des commandes a été modifiée entre-temps : recharge la page")
+            total += value["amount"]
+    except Exception:
+        await undo_lot(db, lot)
+        raise
+    return {"id": lot, "count": len(ids), "amount": money(total), "fees": money(fees), "net": money(total - fees)}
+
+
+async def undo_lot(db, lot: str) -> int:
+    return (await db.orders.update_many({"cash_collected.lot": lot}, {"$set": {"cash_collected": None}})).modified_count
 
 
 async def overview(db, today: str) -> dict:
@@ -153,7 +198,9 @@ async def find_barcodes(db, barcodes: List[str]) -> dict:
     return {"parcels": await _with_orders(db, ids, cfg), "problems": problems}
 
 
-async def create(db, day_: str, reference: str, amount: float, note: str, shipment_ids: List[str], by: str) -> dict:
+async def create(db, day_: str, reference: str, amount: float, note: str, shipment_ids: List[str], by: str,
+                 fees: Optional[float] = None) -> dict:
+    """`fees`: what the carrier kept for the whole payment, instead of the rates of the settings."""
     cfg, sid = await load_settings(db), str(uuid.uuid4())
     ids, taken = list(dict.fromkeys(shipment_ids)), []
     try:
@@ -165,6 +212,9 @@ async def create(db, day_: str, reference: str, amount: float, note: str, shipme
                 raise SettlementError(409, "Un des colis est déjà dans un versement ou n'est plus livré : recharge la page")
             taken.append(s)
         parcels = await _with_orders(db, taken, cfg)
+        if fees is not None:
+            for p, fee in zip(parcels, share(fees, [p["fee"] for p in parcels])):
+                p["fee"] = fee
         expected = money(sum(p["amount"] - p["fee"] for p in parcels))
         doc = {"id": sid, "date": day_, "reference": reference, "amount": money(amount), "note": note, "parcels": parcels,
                "count": len(parcels), "collected": money(sum(p["amount"] for p in parcels)), "fees": money(sum(p["fee"] for p in parcels)),

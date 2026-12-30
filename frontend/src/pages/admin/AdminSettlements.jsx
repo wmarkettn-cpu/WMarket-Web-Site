@@ -32,6 +32,18 @@ function Rates({ settings, onSaved }) {
   );
 }
 
+const round = (n) => Math.round(n * 1000) / 1000;
+
+/** The orders collected by hand, those of a lot together: [{ lot, orders }]. */
+const byLot = (orders) => {
+  const groups = [], lots = {};
+  orders.forEach((o) => {
+    if (o.lot && lots[o.lot]) lots[o.lot].orders.push(o);
+    else { const g = { lot: o.lot, orders: [o] }; groups.push(g); if (o.lot) lots[o.lot] = g; }
+  });
+  return groups;
+};
+
 /** Admin > Finances > Encaissements: what the carrier owes, and what it has paid. */
 export default function AdminSettlements() {
   const api = useAuthedApi();
@@ -40,7 +52,9 @@ export default function AdminSettlements() {
   const [rates, setRates] = useState(false);
   const [paste, setPaste] = useState(null); // null = closed
   const [problems, setProblems] = useState([]);
-  const [f, setF] = useState({ date: todayTn(), reference: "", amount: "", note: "" });
+  const [f, setF] = useState({ date: todayTn(), reference: "", amount: "", note: "", fees: "" }); // fees: "" = the rates of the settings
+  const [handPicked, setHandPicked] = useState(new Set());
+  const [h, setH] = useState({ date: todayTn(), fees: "", note: "" }); // lot of orders without carrier
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState(null);
   const [method, setMethod] = useState("especes"); // of the orders collected by hand
@@ -50,9 +64,13 @@ export default function AdminSettlements() {
 
   const { settings, parcels, totals, by_hand: hand, collected, settlements } = data;
   const chosen = parcels.filter((p) => picked.has(p.id));
-  const expected = chosen.reduce((s, p) => s + p.amount - p.fee, 0);
+  const autoFees = round(chosen.reduce((s, p) => s + p.fee, 0));
+  const expected = round(chosen.reduce((s, p) => s + p.amount, 0) - (f.fees === "" ? autoFees : Number(f.fees)));
+  const handChosen = hand.filter((o) => handPicked.has(o.order_id));
+  const handTotal = round(handChosen.reduce((s, o) => s + o.amount, 0));
   const gap = Math.round((Number(f.amount) - expected) * 1000) / 1000;
-  const toggle = (id) => setPicked((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const flip = (id) => (s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; };
+  const toggle = (id) => setPicked(flip(id));
   const run = async (fn) => { setBusy(true); try { await fn(); } catch (e) { toast.error(apiError(e)); } finally { setBusy(false); } };
 
   const findCodes = () => run(async () => {
@@ -67,12 +85,23 @@ export default function AdminSettlements() {
   const save = (e) => {
     e.preventDefault();
     run(async () => {
-      const s = await api("post", URL, { ...f, amount: Number(f.amount), shipment_ids: chosen.map((p) => p.id) });
+      const s = await api("post", URL, { ...f, amount: Number(f.amount), fees: f.fees === "" ? null : Number(f.fees), shipment_ids: chosen.map((p) => p.id) });
       toast.success(`Versement enregistré${s.gap ? ` · écart de ${tnd(s.gap)}` : ""}`);
-      setPicked(new Set()); setProblems([]); setF({ date: todayTn(), reference: "", amount: "", note: "" });
+      setPicked(new Set()); setProblems([]); setF({ date: todayTn(), reference: "", amount: "", note: "", fees: "" });
       await load();
     });
   };
+  const collectLot = (e) => {
+    e.preventDefault();
+    run(async () => {
+      const lot = await api("post", "/admin/finance/collections", { order_ids: handChosen.map((o) => o.order_id), date: h.date, method, note: h.note, fees: Number(h.fees || 0) });
+      toast.success(`${lot.count} commande(s) encaissée(s) · ${tnd(lot.net)} après frais`);
+      setHandPicked(new Set()); setH({ date: todayTn(), fees: "", note: "" });
+      await load();
+    });
+  };
+  const undoLot = (g) => window.confirm(`Annuler l'encaissement de ce lot (${g.orders.length} commande(s)) ? Ses frais sont retirés aussi.`)
+    && run(async () => { await api("delete", `/admin/finance/collections/${g.lot}`); toast.success("Encaissement du lot annulé"); await load(); });
   const uncollect = (o) => window.confirm(`Annuler l'encaissement de ${o.order_number} ?`)
     && run(async () => { await api("post", `/admin/finance/orders/${o.order_id}/collected`, { collected: false }); toast.success("Encaissement annulé"); await load(); });
   const collect = (o) => run(async () => { await api("post", `/admin/finance/orders/${o.order_id}/collected`, { collected: true, method }); toast.success(`${o.order_number} : encaissée`); await load(); });
@@ -127,10 +156,13 @@ export default function AdminSettlements() {
       </div>
       {chosen.length > 0 && (
         <form className="od-box mb-6" onSubmit={save} data-testid="settlement-form">
-          <div className="line"><span>{chosen.length} colis coché(s) · attendu après frais</span><b data-testid="settlement-expected">{tnd(expected)}</b></div>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-x-4 mt-3">
+          <div className="line"><span>{chosen.length} colis coché(s) · attendu après {tnd(f.fees === "" ? autoFees : Number(f.fees))} de frais</span><b data-testid="settlement-expected">{tnd(expected)}</b></div>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-x-4 mt-3">
+            <div className="field"><label>Frais du lot (DT)</label><input className="input" type="number" min={0} step="0.001" placeholder={`Automatique : ${autoFees}`} value={f.fees} onChange={(e) => setF({ ...f, fees: e.target.value })} data-testid="settlement-fees" />
+              <div className="meta mt-1">Total retenu par le transporteur pour ces colis. Vide : frais des réglages.</div></div>
             <div className="field"><label>Date du versement</label><input className="input" type="date" required value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} /></div>
-            <div className="field"><label>Montant reçu (DT)</label><input className="input" type="number" step="0.001" required value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} data-testid="settlement-amount" /></div>
+            <div className="field"><label>Montant reçu (DT)</label><input className="input" type="number" step="0.001" required value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} data-testid="settlement-amount" />
+              <button type="button" className="meta underline mt-1" onClick={() => setF({ ...f, amount: String(expected) })} data-testid="settlement-amount-expected">Mettre le montant attendu : {tnd(expected)}</button></div>
             <div className="field"><label>Référence</label><input className="input" maxLength={120} value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} /></div>
             <div className="field"><label>Note</label><input className="input" maxLength={500} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></div>
           </div>
@@ -145,13 +177,30 @@ export default function AdminSettlements() {
           <label className="meta flex items-center gap-2 mb-2">Moyen de paiement
             <select className="input orders-select" value={method} onChange={(e) => setMethod(e.target.value)} data-testid="settlement-collect-method">{Object.entries(PAYMENT_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
           <div className="panel overflow-x-auto mb-4" style={{ padding: 0, maxHeight: 360, overflowY: "auto" }}>
-            <table className="table"><tbody>
+            <table className="table">
+              <thead><tr><th><input type="checkbox" className="order-check" checked={handChosen.length === hand.length} aria-label="Tout cocher"
+                onChange={() => setHandPicked(handChosen.length === hand.length ? new Set() : new Set(hand.map((o) => o.order_id)))} data-testid="collect-lot-all" /></th>
+                <th>Commande</th><th>Livrée le</th><th className="text-right">Montant</th><th></th></tr></thead>
+              <tbody>
               {hand.map((o) => (
-                <tr key={o.order_id}><td><b className="mono">{o.order_number}</b><div className="meta">{o.client}</div></td><td className="meta">{fmtDate(o.date)}</td><td className="mono text-right">{tnd(o.amount)}</td>
+                <tr key={o.order_id}><td><input type="checkbox" className="order-check" checked={handPicked.has(o.order_id)} onChange={() => setHandPicked(flip(o.order_id))} aria-label={`Cocher ${o.order_number}`} data-testid={`collect-lot-${o.order_number}`} /></td><td><b className="mono">{o.order_number}</b><div className="meta">{o.client}</div></td><td className="meta">{fmtDate(o.date)}</td><td className="mono text-right">{tnd(o.amount)}</td>
                   <td className="text-right"><button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => collect(o)} data-testid={`settlement-collect-${o.order_number}`}><Check size={13} /> Encaissée</button></td></tr>
               ))}
             </tbody></table>
           </div>
+          {handChosen.length > 0 && (
+            <form className="od-box mb-6" onSubmit={collectLot} data-testid="collect-lot-form">
+              <div className="line"><span>{handChosen.length} commande(s) cochée(s) · montant encaissé</span><b data-testid="collect-lot-total">{tnd(handTotal)}</b></div>
+              <div className="line"><span>Reste après frais</span><b data-testid="collect-lot-net">{tnd(round(handTotal - Number(h.fees || 0)))}</b></div>
+              <div className="grid sm:grid-cols-3 gap-x-4 mt-3">
+                <div className="field"><label>Frais du lot (DT)</label><input className="input" type="number" min={0} step="0.001" placeholder="0" value={h.fees} onChange={(e) => setH({ ...h, fees: e.target.value })} data-testid="collect-lot-fees" />
+                  <div className="meta mt-1">Livreur, essence… pour tout le lot. Déduits du bénéfice.</div></div>
+                <div className="field"><label>Date</label><input className="input" type="date" required max={todayTn()} value={h.date} onChange={(e) => setH({ ...h, date: e.target.value })} /></div>
+                <div className="field"><label>Note</label><input className="input" maxLength={300} value={h.note} onChange={(e) => setH({ ...h, note: e.target.value })} placeholder="Facultatif" data-testid="collect-lot-note" /></div>
+              </div>
+              <button className="btn btn-primary btn-sm" disabled={busy} data-testid="collect-lot-save"><Check size={14} /> Encaisser le lot</button>
+            </form>
+          )}
         </>
       )}
 
@@ -160,12 +209,16 @@ export default function AdminSettlements() {
           <h4 className="od-title">Encaissées sans transporteur <span className="meta">(les 100 dernières)</span></h4>
           <div className="panel overflow-x-auto mb-4" style={{ padding: 0, maxHeight: 360, overflowY: "auto" }} data-testid="settlement-collected">
             <table className="table"><tbody>
-              {collected.map((o) => (
-                <tr key={o.order_id}><td><b className="mono">{o.order_number}</b><div className="meta">{o.client}</div></td>
+              {byLot(collected).map((g) => [g.lot && (
+                <tr key={g.lot} data-testid={`collected-lot-${g.lot}`}><td colSpan={3}><span className="status livree">Lot de {g.orders.length}</span> <span className="meta">frais {tnd(round(g.orders.reduce((s, o) => s + o.fee, 0)))}</span></td>
+                  <td className="mono text-right"><b>{tnd(round(g.orders.reduce((s, o) => s + o.amount - o.fee, 0)))}</b><div className="meta">après frais</div></td>
+                  <td className="text-right"><button className="icon-btn sm" disabled={busy} onClick={() => undoLot(g)} title="Annuler l'encaissement du lot" data-testid="collected-lot-undo"><Undo2 size={14} /></button></td></tr>
+              ), ...g.orders.map((o) => (
+                <tr key={o.order_id}><td style={g.lot ? { paddingLeft: 32 } : undefined}><b className="mono">{o.order_number}</b><div className="meta">{o.client}</div></td>
                   <td className="whitespace-nowrap">{fmtDate(o.date)}<div className="meta">{o.by}</div></td>
                   <td>{PAYMENT_LABELS[o.method] || "—"}<div className="meta">{o.note}</div></td><td className="mono text-right">{tnd(o.amount)}</td>
-                  <td className="text-right"><button className="icon-btn sm" disabled={busy} onClick={() => uncollect(o)} title="Annuler cet encaissement"><Undo2 size={14} /></button></td></tr>
-              ))}
+                  <td className="text-right">{!g.lot && <button className="icon-btn sm" disabled={busy} onClick={() => uncollect(o)} title="Annuler cet encaissement"><Undo2 size={14} /></button>}</td></tr>
+              ))])}
             </tbody></table>
           </div>
         </>
@@ -174,19 +227,19 @@ export default function AdminSettlements() {
       <h4 className="od-title">Versements reçus</h4>
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
-          <thead><tr><th>Date</th><th>Référence</th><th className="text-right">Colis</th><th className="text-right">Attendu</th><th className="text-right">Reçu</th><th className="text-right">Écart</th><th></th></tr></thead>
+          <thead><tr><th>Date</th><th>Référence</th><th className="text-right">Colis</th><th className="text-right">Frais</th><th className="text-right">Attendu</th><th className="text-right">Reçu</th><th className="text-right">Écart</th><th></th></tr></thead>
           <tbody>
             {settlements.map((s) => [
               <tr key={s.id}>
                 <td className="whitespace-nowrap">{fmtDate(s.date)}</td><td>{s.reference || "—"}<div className="meta">{s.note}</div></td>
                 <td className="mono text-right"><button className="y" onClick={() => open(s)} title="Voir les colis">{s.count}</button></td>
-                <td className="mono text-right">{tnd(s.expected)}</td><td className="mono text-right">{tnd(s.amount)}</td>
+                <td className="mono text-right">{tnd(s.fees)}</td><td className="mono text-right">{tnd(s.expected)}</td><td className="mono text-right">{tnd(s.amount)}</td>
                 <td className="mono text-right">{s.gap ? <span className={`status ${s.gap < 0 ? "risk-high" : "risk-warn"}`}>{s.gap > 0 ? "+" : "−"}{tnd(Math.abs(s.gap))}</span> : "0 DT"}</td>
                 <td className="text-right"><button className="icon-btn sm" disabled={busy} onClick={() => remove(s)} title="Supprimer ce versement"><Trash2 size={14} /></button></td>
               </tr>,
-              detail?.id === s.id && <tr key={`${s.id}-detail`}><td colSpan={7}>{detail.parcels.map((p) => <div className="line" key={p.id}><span>{p.order_number} · {p.client} · {p.barcode}{p.kind === "retour" ? " · retour" : ""}</span><span>{tnd(p.amount)} − {tnd(p.fee)}</span></div>)}</td></tr>,
+              detail?.id === s.id && <tr key={`${s.id}-detail`}><td colSpan={8}>{detail.parcels.map((p) => <div className="line" key={p.id}><span>{p.order_number} · {p.client} · {p.barcode}{p.kind === "retour" ? " · retour" : ""}</span><span>{tnd(p.amount)} − {tnd(p.fee)}</span></div>)}</td></tr>,
             ])}
-            {!settlements.length && <tr><td colSpan={7} className="meta text-center" style={{ padding: 24 }}>Aucun versement enregistré.</td></tr>}
+            {!settlements.length && <tr><td colSpan={8} className="meta text-center" style={{ padding: 24 }}>Aucun versement enregistré.</td></tr>}
           </tbody>
         </table>
       </div>

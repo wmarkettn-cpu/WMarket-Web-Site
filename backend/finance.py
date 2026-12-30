@@ -6,6 +6,7 @@ A sale counts on the day its order was marked delivered (Tunisian day): what is 
 - The unit cost is the one frozen when the order was confirmed (orders.costs), else today's purchase price.
 - Articles whose cost is unknown are counted in the sales and listed as `missing`: the profit is then too high, and says so.
 - Carrier fees come from settlements.py: a delivered order pays its parcel, a returned parcel counts on the day it came back.
+  The fees typed for a lot of orders collected by hand count with them, on the day each order was delivered.
 """
 from datetime import date, timedelta
 from typing import Dict, List, Optional
@@ -53,7 +54,7 @@ def order_figures(order: dict, prices: Dict[str, Optional[float]]) -> dict:
 
 async def delivered_orders(db, start: str, end: str) -> List[dict]:
     between = bounds(start, end)
-    fields = {**purchases.ORDER_FIELDS, "history": 1, "costs": 1, "delivery_fee": 1, "items.name": 1, "items.damaged_qty": 1}
+    fields = {**purchases.ORDER_FIELDS, "history": 1, "costs": 1, "delivery_fee": 1, "items.name": 1, "items.damaged_qty": 1, "cash_collected.fee": 1}
     found = await db.orders.find({"status": "livree", "$or": [
         {"history": {"$elemMatch": {"status": "livree", "at": between}}},
         {"history.status": {"$ne": "livree"}, "created_at": between}]}, fields).to_list(None)
@@ -74,6 +75,9 @@ async def carrier_fees(db, orders: List[dict], start: str, end: str) -> Dict[str
     for s in sent + returned:
         d = day(s["state_at"]) if s["state_code"] in settlements.RETURNED else days[s["order_id"]]
         out[d] = out.get(d, 0) + fees[s["id"]]
+    for o in orders:  # delivered without the carrier, and collected in a lot with its own fees
+        if fee := (o.get("cash_collected") or {}).get("fee"):
+            out[o["day"]] = out.get(o["day"], 0) + fee
     return out
 
 

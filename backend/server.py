@@ -2921,6 +2921,15 @@ class SettlementIn(BaseModel):
     amount: float = Field(ge=-1000000, le=10000000)  # below 0: more return fees than parcels delivered
     note: str = Field(default="", max_length=500)
     shipment_ids: List[str] = Field(min_length=1, max_length=1000)
+    fees: Optional[float] = Field(default=None, ge=0, le=1000000)  # typed for the whole payment; None = the rates of the settings
+
+
+class CollectionLotIn(BaseModel):
+    order_ids: List[str] = Field(min_length=1, max_length=500)
+    date: str = Field(pattern=DATE_RX)
+    method: Literal["especes", "carte", "virement", "cheque", "mobile", "autre"] = "especes"
+    fees: float = Field(default=0, ge=0, le=1000000)  # of the whole lot
+    note: str = Field(default="", max_length=300)
 
 
 class BarcodesIn(BaseModel):
@@ -2987,7 +2996,8 @@ async def settlement_barcodes(body: BarcodesIn, _: dict = Depends(finance_only))
 
 @api_router.post("/admin/finance/settlements", status_code=201)
 async def create_settlement(body: SettlementIn, admin: dict = Depends(finance_only)):
-    doc = await settlements.create(db, valid_day(body.date), body.reference.strip(), body.amount, body.note.strip(), body.shipment_ids, _by(admin))
+    doc = await settlements.create(db, valid_day(body.date), body.reference.strip(), body.amount, body.note.strip(), body.shipment_ids, _by(admin),
+                                   body.fees)
     await users_admin.log(db, admin, "settlement.create", details={"label": f"{doc['amount']:g} DT · {doc['count']} colis", "gap": doc["gap"]})
     return doc
 
@@ -3007,6 +3017,28 @@ async def delete_settlement(settlement_id: str, admin: dict = Depends(finance_on
         raise HTTPException(status_code=404, detail="Versement introuvable")
     await users_admin.log(db, admin, "settlement.delete", details={"label": f"{doc['amount']:g} DT · {doc['count']} colis"})
     return {"ok": True}
+
+
+@api_router.post("/admin/finance/collections", status_code=201)
+async def collect_orders(body: CollectionLotIn, admin: dict = Depends(finance_only)):
+    """Several delivered orders without carrier, paid together, with the fees of the lot."""
+    day = valid_day(body.date)
+    if day > today_tn():
+        raise HTTPException(status_code=400, detail="La date d'encaissement est dans le futur")
+    lot = await settlements.collect_lot(db, body.order_ids, day, body.method, body.note.strip(), body.fees, _by(admin),
+                                        {"status": {"$in": list(credits.LIVE_PARCEL)}, "state_code": {"$nin": credits.NOT_COLLECTING}})
+    await users_admin.log(db, admin, "order.collected", details={
+        "number": f"Lot de {lot['count']} commande(s) · {lot['amount']:g} DT · frais {lot['fees']:g} DT", "collected": True, "lot": lot["id"]})
+    return lot
+
+
+@api_router.delete("/admin/finance/collections/{lot_id}")
+async def undo_collection(lot_id: str, admin: dict = Depends(finance_only)):
+    count = await settlements.undo_lot(db, lot_id)
+    if not count:
+        raise HTTPException(status_code=404, detail="Lot introuvable")
+    await users_admin.log(db, admin, "order.collected", details={"number": f"Lot de {count} commande(s) annulé", "collected": False, "lot": lot_id})
+    return {"count": count}
 
 
 @api_router.post("/admin/finance/orders/{order_id}/collected")

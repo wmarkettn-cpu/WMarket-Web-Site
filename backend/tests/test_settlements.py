@@ -3,11 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 try:
     from backend import server, settlements
-    from backend.tests.mongo_api import ADMIN, BOSS, CUSTOMER, api, ok  # noqa: F401
+    from backend.tests.mongo_api import ADMIN, BOSS, CLIENT, CUSTOMER, api, ok  # noqa: F401
 except ModuleNotFoundError:
     import server
     import settlements
-    from mongo_api import ADMIN, BOSS, CUSTOMER, api, ok  # noqa: F401
+    from mongo_api import ADMIN, BOSS, CLIENT, CUSTOMER, api, ok  # noqa: F401
 
 
 URL = "/api/admin/finance/settlements"
@@ -47,6 +47,54 @@ def test_a_settlement_and_its_gap(api):
     ok(api.delete(f"{URL}/{s['id']}"))
     assert len(ok(api.get(URL))["parcels"]) == 3
     assert api.delete(f"{URL}/{s['id']}").status_code == 404
+
+
+def test_fees_typed_for_the_whole_settlement(api):
+    assert settlements.share(10, [0, 0, 0]) == [3.333, 3.334, 3.333] and settlements.share(20, [7, 7, 4]) == [7.778, 7.778, 4.444]
+    p = api.product(stock=20, purchase_price=60)
+    a, b = api.order((p["id"], 1)), api.order((p["id"], 1))
+    pa, pb = api.parcel(a, 2), api.parcel(b, 2)
+    for o in (a, b):
+        api.status(o, "livree")
+    ok(api.put(f"{URL}/settings", json=CFG))
+    due = a["total"] + b["total"]
+    s = ok(api.post(URL, json={**body(pa, pb, amount=due - 25), "fees": 25}), 201)
+    assert (s["fees"], s["expected"], s["gap"], [x["fee"] for x in s["parcels"]]) == (25, due - 25, 0, [12.5, 12.5])
+    today = server.today_tn()
+    fees = lambda: ok(api.get("/api/admin/finance/report", params={"start": today, "end": today}))["totals"]["fees"]
+    assert fees() == 25
+    ok(api.delete(f"{URL}/{s['id']}"))
+    assert fees() == 14  # the rates again
+    assert ok(api.post(URL, json={**body(pa, pb, amount=due), "fees": 0}), 201)["fees"] == 0
+    assert api.post(URL, json={**body(pa, amount=1), "fees": -1}).status_code == 422
+
+
+def test_orders_without_carrier_collected_in_a_lot(api):
+    p = api.product(stock=20, purchase_price=60)
+    a, b, c, shipped = (api.order((p["id"], 1)) for _ in range(4))
+    for o in (a, b, shipped):
+        api.status(o, "livree")
+    api.parcel(shipped, 2)
+    url, today = "/api/admin/finance/collections", server.today_tn()
+    lot = lambda *orders, **kw: {"order_ids": [o["id"] for o in orders], "date": today, "method": "virement", "note": " lot 1 ", "fees": 15, **kw}
+    profit = lambda: ok(api.get("/api/admin/finance/report", params={"start": today, "end": today}))["totals"]["profit"]
+    before = profit()
+    assert api.post(url, json=lot(a, c)).status_code == 409  # c is not delivered
+    assert api.post(url, json=lot(a, shipped)).status_code == 409  # paid to the carrier
+    assert api.post(url, json=lot(a, date="2999-01-01")).status_code == 400
+    assert len(ok(api.get(URL))["by_hand"]) == 2 and not ok(api.get(URL))["collected"]  # nothing kept of the refused ones
+    done = ok(api.post(url, json=lot(a, b, a)), 201)
+    assert (done["count"], done["amount"], done["net"]) == (2, a["total"] + b["total"], a["total"] + b["total"] - 15)
+    view = ok(api.get(URL))
+    assert not view["by_hand"] and {(x["lot"], x["fee"], x["method"], x["note"]) for x in view["collected"]} == {(done["id"], 7.5, "virement", "lot 1")}
+    assert profit() == before - 15
+    assert api.post(url, json=lot(a)).status_code == 409  # twice
+    assert ok(api.delete(f"{url}/{done['id']}")) == {"count": 2} and len(ok(api.get(URL))["by_hand"]) == 2 and profit() == before
+    assert api.delete(f"{url}/{done['id']}").status_code == 404
+    with ThreadPoolExecutor(6) as pool:
+        codes = sorted(r.status_code for r in pool.map(lambda _: api.post(url, json=lot(a, b)), range(6)))
+    assert codes.count(201) <= 1 and len({x["lot"] for x in ok(api.get(URL))["collected"]}) == codes.count(201)
+    assert api.as_(CLIENT).post(url, json=lot(a)).status_code == 403
 
 
 def test_a_refused_settlement_keeps_no_parcel(api):
