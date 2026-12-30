@@ -55,6 +55,16 @@ def test_sold_out_and_quantity_never_typed():
     assert x["purchase_qty"] == 5 and x["sale_state"] == "partiel"
 
 
+def test_units_sold_outside_the_site():
+    x = line(order("livree"), stock=0, purchase_qty=3, purchase_sold=2, purchase_sold_price=90)
+    assert (x["sold_qty"], x["revenue"], x["delivered_revenue"], x["profit"], x["sale_state"]) == (3, 280, 280, 100, "vendu")
+    y = line(stock=0, purchase_qty=1, purchase_sold=1)  # nobody wrote the price down: sold, but no invented loss
+    assert (y["sold_qty"], y["revenue"], y["profit"], y["sale_state"]) == (1, 0, None, "vendu")
+    t = purchases.totals([x, y])
+    assert t["profit"] == 100 and t["missing_sale_price"] == 1 and t["missing_cost"] == 0
+    assert not [k for k in server.public_view({"id": "p1", "name": "Sac", "price": 1, "purchase_sold": 2, "purchase_sold_price": 90}) if "sold" in k]
+
+
 def test_profit_leaves_out_products_without_purchase_price():
     t = purchases.totals([line(order("livree")), line(order("livree"), purchase_price=None)])
     assert t["revenue"] == 200 and t["profit"] == 40 and t["missing_cost"] == 1 and t["purchase_total"] == 300
@@ -222,6 +232,28 @@ def test_import_creates_its_purchase_order(api):
     assert send(dry_run=False, purchase_order="none")["purchase_order"] is None
     assert send("Nom;Prix;Categorie\nX;;mode\n", dry_run=False)["created"] == 0
     assert len(ok(api.get(PO))["items"]) == 1  # nothing imported: no empty purchase order
+
+
+def test_import_of_units_already_sold(api):
+    text = ("Nom;Référence;Prix;Categorie;Prix achat;Stock;Vendu;Prix vendu\nA;A1;100;mode;60;0;1;80\nB;B1;50;mode;20;2;1;\n"
+            "C;C1;50;mode;20;;oui;40\nD;D1;50;mode;20;1;;\n")
+    r = ok(api.post("/api/admin/products/import", params={"dry_run": False}, files={"file": ("p.csv", text.encode())}))
+    assert r["created"] == 4 and any("Prix vendu inconnu" in w for w in r["rows"][1]["warnings"])
+    po = ok(api.get(f"{PO}/{r['purchase_order']['id']}"))
+    lines = {p["name"]: p for p in po["products"]}
+    assert {k: (p["purchase_qty"], p["stock"], p["sold_qty"], p["profit"]) for k, p in lines.items()} == {
+        "A": (1, 0, 1, 20), "B": (3, 2, 1, None), "C": (1, 0, 1, 20), "D": (1, 1, 0, 0)}
+    # Taken out of the order then put back: the units sold are still counted as bought
+    b = lines["B"]["id"]
+    ok(api.post(f"{PO}/{po['id']}/products/remove", json={"ids": [b]}))
+    again = ok(api.post(f"{PO}/{po['id']}/products", json={"ids": [b]}))
+    assert next(p for p in again["products"] if p["id"] == b)["purchase_qty"] == 3
+    # A caller that ignores this field does not erase it; the form can change it
+    body = {"name": "B", "category": "mode", "price": 50, "stock": 2, "purchase_order_id": po["id"]}
+    p = ok(api.put(f"/api/admin/products/{b}", json=body))
+    assert p["purchase_qty"] == 3 and ok(api.get(f"/api/admin/products/{b}"))["purchase_sold"] == 1
+    p = ok(api.put(f"/api/admin/products/{b}", json={**body, "purchase_sold": 2, "purchase_sold_price": 45}))
+    assert (p["purchase_qty"], p["purchase_sold"], p["purchase_sold_price"]) == (4, 2, 45)
 
 
 def test_reference_can_be_typed_and_renamed(api):

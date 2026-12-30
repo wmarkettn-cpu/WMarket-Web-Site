@@ -154,7 +154,7 @@ export default function AdminProducts({ onOpenPurchase }) {
     } catch (e) { toast.error(errMsg(e)); }
   };
 
-  const duplicate = ({ id, created_at, updated_at, sku, order_count, purchase_order_id, purchase_qty, ...p }) =>
+  const duplicate = ({ id, created_at, updated_at, sku, order_count, purchase_order_id, purchase_qty, purchase_sold, purchase_sold_price, ...p }) =>
     setEditing({ ...p, name: `${p.name} (copie)`, status: p.status === "archived" ? "inactive" : p.status, duplicateOf: id });
 
   return (

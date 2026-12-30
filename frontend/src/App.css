@@ -424,6 +424,13 @@ input[type="date"].orders-select { padding-right: 10px; color-scheme: dark; }
 .img-remove { position: absolute; top: 3px; right: 3px; }
 .img-tools { position: absolute; left: 0; right: 0; bottom: 3px; display: flex; justify-content: center; gap: 4px; }
 .pdp-ar { font-size: 20px; color: var(--texte-2); margin: -4px 0 14px; }
+.pdp-fold { margin-top: 28px; border-top: 1px solid var(--ligne); }
+.pdp-fold > div { border-bottom: 1px solid var(--ligne); }
+.pdp-fold-btn { padding: 22px 0; font-size: 16px; font-weight: 600; text-transform: uppercase; color: var(--blanc); }
+.pdp-fold-btn:hover { text-decoration: none; }
+.pdp-fold-btn i { display: inline-block; width: 9px; height: 9px; margin-left: 10px; border-radius: 50%; background: var(--jaune); vertical-align: middle; }
+.pdp-fold-btn svg { width: 20px; height: 20px; color: var(--blanc); }
+.pdp-fold-text { padding-bottom: 22px; font-size: 15px; line-height: 1.7; color: var(--texte-2); white-space: pre-line; overflow-wrap: anywhere; }
 .unavailable { padding: 10px 14px; margin-bottom: 18px; border: 1px solid #7a2d2d; border-radius: 6px; color: #ff7b7b; font-family: var(--mono); font-size: 13px; }
 
 /* ---------- Espace client: wishlist, addresses, order tracking ---------- */

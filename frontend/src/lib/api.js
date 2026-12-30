@@ -99,6 +99,7 @@ export const CREDIT_DOC_LABELS = { facture: "Facture", contrat: "Contrat signé"
 
 // Supplier purchase orders (backend/purchases.py)
 export const PURCHASE_STATUS_LABELS = { brouillon: "Brouillon", commande: "Commandé", recu: "Reçu", cloture: "Clôturé" };
+export const OUTSIDE_SALE = "hors_site"; // units sold outside the site, without an order
 export const SALE_STATE_LABELS = { vendu: "Vendu", partiel: "Vendu en partie", non_vendu: "Non vendu" };
 
 export const PRODUCT_STATUS_LABELS ={ active: "Actif", inactive: "Inactif", archived: "Archivé" };

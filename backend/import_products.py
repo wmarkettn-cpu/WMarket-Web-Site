@@ -88,6 +88,8 @@ async def classify(db, rows: List[dict], duplicates: str) -> None:
                         r["errors"].append("Quantité (stock) manquante ou nulle")
                 elif "stock" in r["filled"]:
                     r["warnings"].append("Stock du fichier ignoré : la mise à jour ne change pas le stock")
+                if "purchase_sold" in r["filled"] and r["product"]["purchase_sold"]:
+                    r["warnings"].append("Colonne Vendu ignorée : elle ne sert qu'à créer un produit")
         elif not sku and name and name.lower() in by_name:
             r["warnings"].append("Un produit du même nom existe déjà au catalogue")
         if sku:

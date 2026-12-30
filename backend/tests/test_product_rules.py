@@ -74,6 +74,15 @@ def test_public_view_prices(monkeypatch):
     assert (expired["price"], expired["old_price"]) == (100.0, None)
 
 
+def test_details_saved_and_shown_in_the_shop():
+    f = fields(details="  Matière : cuir\nSemelle : gomme\n")
+    assert f["details"] == "Matière : cuir\nSemelle : gomme"
+    assert server.public_view({**BASE, **f})["details"] == f["details"]
+    assert server.public_view(BASE)["details"] == "" and server.admin_view(BASE)["details"] == ""  # older products
+    with pytest.raises(ValidationError):
+        fields(details="x" * 5001)
+
+
 def test_inactive_never_available():
     p = server.public_view({**BASE, "status": "inactive"})
     assert p["available"] is False and p["stock"] == 0

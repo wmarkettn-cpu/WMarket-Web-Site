@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ArrowLeft, FileSpreadsheet, FileText, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
-import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, STATUS_LABELS, PURCHASE_STATUS_LABELS, SALE_STATE_LABELS } from "@/lib/api";
+import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, STATUS_LABELS, PURCHASE_STATUS_LABELS, SALE_STATE_LABELS, OUTSIDE_SALE } from "@/lib/api";
 import ImportProducts from "@/pages/admin/ImportProducts";
 
 const URL = "/admin/purchase-orders";
@@ -16,7 +16,7 @@ const Totals = ({ t }) => (
     <Stat k="Total achat" v={tnd(t.purchase_total)} hint={`${t.articles} article(s) · ${t.units} pièce(s)`} />
     <Stat k="Pièces vendues" v={`${t.sold_units} / ${t.units}`} hint={`${t.stock_units} en stock${t.pending_units ? ` · ${t.pending_units} en attente` : ""}`} />
     <Stat k="Chiffre d'affaires" v={tnd(t.revenue)} hint={`dont livré : ${tnd(t.delivered_revenue)}`} />
-    <Stat k="Bénéfice" v={tnd(t.profit)} hint={t.missing_cost ? `${t.missing_cost} article(s) sans prix d'achat non comptés` : "ventes − achat des pièces vendues"} />
+    <Stat k="Bénéfice" v={tnd(t.profit)} hint={t.missing_cost || t.missing_sale_price ? [t.missing_cost && `${t.missing_cost} article(s) sans prix d'achat`, t.missing_sale_price && `${t.missing_sale_price} sans prix vendu`].filter(Boolean).join(" et ") + " non comptés" : "ventes − achat des pièces vendues"} />
     <Stat k="Articles vendus" v={t.vendu} hint={`${t.partiel} en partie · ${t.non_vendu} non vendu(s)`} />
   </div>
 );
@@ -155,12 +155,14 @@ function CostCells({ line, onSave }) {
   );
 }
 
-const Sales = ({ sales }) => (sales.length === 0 ? <span className="meta">Aucune vente</span> : sales.map((s, i) => (
+const Sales = ({ sales }) => (sales.length === 0 ? <span className="meta">Aucune vente</span> : sales.map((s, i) => (s.status === OUTSIDE_SALE ? (
+  <div key={OUTSIDE_SALE} className="po-sale"><span className="mono">{s.qty} × {s.price == null ? "prix inconnu" : tnd(s.price)}</span> <span className="status livree">Hors site</span></div>
+) : (
   <div key={`${s.order_id}-${i}`} className="po-sale">
     <b>{s.client || "Client"}</b> <span className="meta">{[s.phone, s.number, fmtDate(s.date), s.option].filter(Boolean).join(" · ")}</span>
     <div><span className="mono">{s.qty} × {tnd(s.price)}</span> <span className={`status ${s.status}`}>{STATUS_LABELS[s.status]}</span>{s.returned > 0 && <span className="meta"> · {s.returned} retourné(s)</span>}</div>
   </div>
-)));
+))));
 
 function Detail({ id, suppliers, onBack }) {
   const api = useAuthedApi();
@@ -245,7 +247,7 @@ function Detail({ id, suppliers, onBack }) {
                 <td><span className={`status sale-${p.sale_state}`}>{SALE_STATE_LABELS[p.sale_state]}</span><div className="meta mt-1 whitespace-nowrap">{p.sold_qty} vendu(s) · {p.stock} en stock</div></td>
                 <td style={{ minWidth: 230 }}><Sales sales={p.sales} /></td>
                 <td className="mono whitespace-nowrap">{tnd(p.revenue)}</td>
-                <td className="mono whitespace-nowrap">{p.profit == null ? <span title="Prix d'achat manquant">—</span> : tnd(p.profit)}</td>
+                <td className="mono whitespace-nowrap">{p.profit == null ? <span title={p.purchase_price == null ? "Prix d'achat manquant" : "Prix vendu manquant"}>—</span> : tnd(p.profit)}</td>
                 {real && <td><button className="icon-btn sm" onClick={() => detach(p)} title="Retirer du bon" data-testid={`purchase-detach-${p.id}`}><X size={14} /></button></td>}
               </tr>
             ))}

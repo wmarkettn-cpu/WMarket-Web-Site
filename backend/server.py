@@ -520,6 +520,7 @@ class ProductIn(BaseModel):
     images: List[str] = []  # the first one is the main image
     description: str = ""
     description_ar: str = ""
+    details: str = Field(default="", max_length=5000)  # "Détail produit": folding section of the product page
     stock: int = Field(ge=0, default=10)
     stock_seen: Optional[int] = None  # stock shown when the form was opened: unchanged in the form = the stock is not written
     low_stock_threshold: int = Field(ge=0, le=100000, default=DEFAULT_LOW_STOCK)
@@ -533,6 +534,8 @@ class ProductIn(BaseModel):
     purchase_price: Optional[float] = Field(default=None, ge=0)  # unit cost (DT)
     purchase_order_id: Optional[str] = Field(default=None, max_length=64)
     purchase_qty: Optional[int] = Field(default=None, ge=0, le=1000000)  # units bought; empty = stock + sold
+    purchase_sold: int = Field(default=0, ge=0, le=1000000)  # units sold outside the site (no order here)
+    purchase_sold_price: Optional[float] = Field(default=None, ge=0)  # what one of them was really sold for (DT); empty = unknown
 
 
 class PurchaseOrderIn(BaseModel):
@@ -737,10 +740,10 @@ def delivery_for(subtotal: float, point: Optional[dict] = None) -> float:
 
 # ---------- Products: rules shared by the shop and the back-office ----------
 PRODUCT_DEFAULTS = {"sku": "", "name_ar": "", "brand": "", "subcategory": "", "promo_price": None, "promo_start": None,
-                    "promo_end": None, "images": [], "description": "", "description_ar": "", "stock": 0,
+                    "promo_end": None, "images": [], "description": "", "description_ar": "", "details": "", "stock": 0,
                     "low_stock_threshold": DEFAULT_LOW_STOCK, "options": [], "featured": False, "condition": "neuf",
                     "gender": "", "status": "active", "loyalty_eligible": True, "purchase_price": None,
-                    "purchase_order_id": None, "purchase_qty": None}
+                    "purchase_order_id": None, "purchase_qty": None, "purchase_sold": 0, "purchase_sold_price": None}
 
 
 def today_tn() -> str:
@@ -777,7 +780,7 @@ def effective_price_expr(today: str) -> dict:
 
 
 PUBLIC_FIELDS = ["id", "sku", "name", "name_ar", "brand", "category", "subcategory", "images", "description",
-                 "description_ar", "stock", "options", "featured", "condition", "gender", "loyalty_eligible", "created_at"]
+                 "description_ar", "details", "stock", "options", "featured", "condition", "gender", "loyalty_eligible", "created_at"]
 
 
 def public_view(p: dict) -> dict:
@@ -822,7 +825,7 @@ def product_fields(body: ProductIn, slugs=CATEGORY_SLUGS) -> dict:
         d["price"], d["promo_price"] = float(legacy), d["price"]
     if d["category"] not in slugs:
         raise HTTPException(status_code=400, detail="Catégorie invalide")
-    for k in ("sku", "name", "name_ar", "brand", "subcategory"):
+    for k in ("sku", "name", "name_ar", "brand", "subcategory", "details"):
         d[k] = d[k].strip()
     if not d["name"]:
         raise HTTPException(status_code=400, detail="Le nom est obligatoire")
@@ -835,6 +838,8 @@ def product_fields(body: ProductIn, slugs=CATEGORY_SLUGS) -> dict:
         if d["promo_start"] and d["promo_end"] and d["promo_end"] < d["promo_start"]:
             raise HTTPException(status_code=400, detail="La fin de la promotion doit être après son début")
     d["purchase_order_id"] = d["purchase_order_id"] or None
+    if not d["purchase_sold"]:
+        d["purchase_sold_price"] = None
     if not d["purchase_order_id"]:
         d["purchase_qty"] = None  # a quantity bought only means something inside a purchase order
     return d
@@ -1601,7 +1606,7 @@ async def create_product(body: ProductIn, admin: dict = Depends(products_only)):
         await check_sku(fields["sku"])
     await check_purchase_order(fields["purchase_order_id"])
     if fields["purchase_order_id"] and fields["purchase_qty"] is None:
-        fields["purchase_qty"] = fields["stock"]
+        fields["purchase_qty"] = fields["stock"] + fields["purchase_sold"]
     doc = new_product_doc(fields)
     await db.products.insert_one(dict(doc))
     await stock.record(db, [stock.line(doc, doc["stock"], "creation", _by(admin))])
@@ -1775,7 +1780,7 @@ async def _save_import(rows: list, admin: dict, filename: str, purchase_order: s
             if purchase_order == "new":
                 po_id = (await new_purchase_order(admin, status="recu", source="import", **new_order))["id"]
             for r in new:
-                r["doc"].update(purchase_order_id=po_id, purchase_qty=r["doc"]["stock"])
+                r["doc"].update(purchase_order_id=po_id, purchase_qty=r["doc"]["stock"] + r["doc"]["purchase_sold"])
         try:
             await db.products.insert_many([r["doc"] for r in new], ordered=False)
         except BulkWriteError as e:  # the other rows are saved: only these are reported
@@ -1817,13 +1822,16 @@ async def update_product(product_id: str, body: ProductIn, admin: dict = Depends
     fields = product_fields(body, await category_slugs())
     fields["sku"] = fields["sku"] or product_ref(product_id)
     await check_sku(fields["sku"], exclude_id=product_id)
+    if "purchase_sold" not in body.model_fields_set:  # same for the sales outside the site
+        fields = {k: v for k, v in fields.items() if k not in ("purchase_sold", "purchase_sold_price")}
     if "purchase_order_id" not in body.model_fields_set:  # a caller that ignores purchases must not erase them
         fields = {k: v for k, v in fields.items() if k not in ("purchase_price", "purchase_order_id", "purchase_qty")}
     elif fields["purchase_order_id"]:
         await check_purchase_order(fields["purchase_order_id"])
         if fields["purchase_qty"] is None:
             sales = (await purchases.sales_by_product(db, [product_id])).get(product_id, [])
-            fields["purchase_qty"] = fields["stock"] + sum(s["sold"] for s in sales)
+            outside = fields if "purchase_sold" in fields else await db.products.find_one({"id": product_id}, {"_id": 0, "purchase_sold": 1}) or {}
+            fields["purchase_qty"] = fields["stock"] + (outside.get("purchase_sold") or 0) + sum(s["sold"] for s in sales)
     if body.stock_seen == fields["stock"]:  # not touched in the form: a sale made meanwhile must not be erased
         fields.pop("stock")
     fields["updated_at"] = now_iso()

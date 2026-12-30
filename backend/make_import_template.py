@@ -33,6 +33,9 @@ COLUMNS = [
     ("Début promo", "promo_start", 12, "non", "Premier jour de la promo (JJ/MM/AAAA). Vide = dès l'import.", None),
     ("Fin promo", "promo_end", 12, "non", "Dernier jour de la promo (JJ/MM/AAAA). Vide = sans fin.", None),
     ("Stock", "stock", 8, "non", "Quantité disponible (10 si vide).", None),
+    ("Vendu", "purchase_sold", 8, "non", "Quantité déjà vendue hors du site (0 si vide). Elle s'ajoute au Stock pour donner la quantité achetée.", None),
+    ("Prix vendu", "purchase_sold_price", 11, "non", "Prix réellement encaissé pour une pièce vendue hors du site, en DT. Vide = inconnu : la vente n'entre "
+     "pas dans le bénéfice. Jamais affiché aux clients.", None),
     ("Seuil d'alerte", "low_stock_threshold", 13, "non", "Stock à partir duquel le produit est signalé « stock faible » (3 si vide).", None),
     ("Options", "options", 18, "non", "Tailles, pointures ou couleurs séparées par des virgules (ex. 40, 41, 42).", None),
     ("Description", "description", 40, "non", "Texte libre.", None),
@@ -63,7 +66,7 @@ EXAMPLES = [
 NOTES = [
     "Supprimer les lignes d'exemple de la feuille Produits avant l'import.",
     "Garder la ligne des titres en ligne 1. L'ordre des colonnes est libre, les colonnes facultatives peuvent être supprimées.",
-    "Chaque import crée automatiquement un bon de commande (référence unique BC-date-numéro) ; le Stock y devient la quantité achetée.",
+    "Chaque import crée automatiquement un bon de commande (référence unique BC-date-numéro) ; le Stock (plus les pièces vendues) y devient la quantité achetée.",
     "Maximum 1000 produits par fichier. Une ligne en erreur est ignorée, les autres sont importées.",
     "Ancien fichier : la colonne « Ancien prix » (prix barré, plus élevé que le Prix) est toujours acceptée.",
     "Depuis Google Sheets : Fichier → Télécharger → Microsoft Excel (.xlsx).",

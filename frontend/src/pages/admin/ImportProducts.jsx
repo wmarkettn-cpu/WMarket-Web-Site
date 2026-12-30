@@ -5,7 +5,7 @@ import { downloadCsv } from "@/pages/admin/orderUtils";
 import { useAuthedApi, apiError, fmtDateTime, imgUrl, tnd } from "@/lib/api";
 
 const COLUMN_LABELS = {
-  sku: "Référence", name: "Nom", name_ar: "Nom (arabe)", brand: "Marque", subcategory: "Sous-catégorie", category: "Catégorie", price: "Prix", purchase_price: "Prix d'achat", old_price: "Prix normal (promo)", stock: "Stock", low_stock_threshold: "Seuil d'alerte",
+  sku: "Référence", name: "Nom", name_ar: "Nom (arabe)", brand: "Marque", subcategory: "Sous-catégorie", category: "Catégorie", price: "Prix", purchase_price: "Prix d'achat", old_price: "Prix normal (promo)", stock: "Stock", purchase_sold: "Vendu (hors site)", purchase_sold_price: "Prix vendu", low_stock_threshold: "Seuil d'alerte",
   description: "Description", description_ar: "Description (arabe)", images: "Images", options: "Options", featured: "En avant", condition: "État", gender: "Genre",
   promo_price: "Prix promo", promo_start: "Début promo", promo_end: "Fin promo", status: "Statut", loyalty_eligible: "Fidélité",
 };
@@ -187,7 +187,8 @@ export default function ImportProducts({ cats, purchaseOrders = [], newOrderOnly
 
   const valid = preview?.rows.filter((r) => !r.errors.length) || [];
   const created = valid.filter((r) => r.action === "create");
-  const purchaseTotal = created.reduce((s, r) => s + (r.product.purchase_price || 0) * r.product.stock, 0);
+  const purchaseTotal = created.reduce((s, r) => s + (r.product.purchase_price || 0) * (r.product.stock + r.product.purchase_sold), 0);
+  const soldUnits = created.reduce((s, r) => s + r.product.purchase_sold, 0);
   const invalid = (preview?.rows.length || 0) - valid.length;
 
   const confirm = async () => {
@@ -224,7 +225,7 @@ export default function ImportProducts({ cats, purchaseOrders = [], newOrderOnly
         <div style={{ padding: 22 }}>
           <p className="meta mb-4">
             Fichier .xlsx ou .csv, avec une ligne de titres. Les colonnes sont reconnues par leur titre, ou à choisir à la main : <b>Nom</b> et <b>Prix</b> obligatoires, <b>Catégorie</b> sauf si une catégorie par défaut est choisie ;
-            les autres sont facultatives : Référence, Nom (arabe), Marque, Sous-catégorie, Genre, Prix d'achat, Prix promo, Début promo, Fin promo (JJ/MM/AAAA), Stock, Seuil d'alerte,
+            les autres sont facultatives : Référence, Nom (arabe), Marque, Sous-catégorie, Genre, Prix d'achat, Prix promo, Début promo, Fin promo (JJ/MM/AAAA), Stock, Vendu, Prix vendu, Seuil d'alerte,
             Options/Tailles, Description, Description (arabe), Images (liens, séparés par des virgules), État, Statut (actif/inactif), En avant, Fidélité (oui/non).
             L'onglet « Aide » du modèle détaille chaque colonne. Depuis Google Drive : Fichier → Télécharger → Microsoft Excel (.xlsx).{" "}
             <a href="/modele-import-produits.xlsx" download className="y underline" data-testid="import-products-template">Télécharger le modèle Excel</a>
@@ -272,7 +273,7 @@ export default function ImportProducts({ cats, purchaseOrders = [], newOrderOnly
               </div>
               <div className="panel overflow-auto mb-4" style={{ padding: 0, maxHeight: 420 }}>
                 <table className="table">
-                  <thead><tr><th>Ligne</th><th></th><th>Produit</th><th>Catégorie</th><th>Prix</th><th>Achat</th><th>Stock</th><th>Statut</th></tr></thead>
+                  <thead><tr><th>Ligne</th><th></th><th>Produit</th><th>Catégorie</th><th>Prix</th><th>Achat</th><th>Stock</th><th>Vendu</th><th>Statut</th></tr></thead>
                   <tbody>
                     {preview.rows.map((r) => (
                       <tr key={r.line} style={r.errors.length ? { opacity: 0.6 } : undefined}>
@@ -285,6 +286,7 @@ export default function ImportProducts({ cats, purchaseOrders = [], newOrderOnly
                           {r.product.promo_price && <div className="y">{tnd(r.product.promo_price)}</div>}</td>
                         <td className="mono">{r.product.purchase_price == null ? "—" : tnd(r.product.purchase_price)}</td>
                         <td className="mono">{r.action === "update" ? <span className="meta">inchangé</span> : <>{r.action === "stock" && "+"}{r.product.stock}</>}</td>
+                        <td className="mono">{r.action === "create" && r.product.purchase_sold > 0 ? <>{r.product.purchase_sold}<div className="meta">{r.product.purchase_sold_price == null ? "prix ?" : tnd(r.product.purchase_sold_price)}</div></> : "—"}</td>
                         <td className="text-xs">
                           {r.errors.map((e) => <div key={e} style={{ color: "#ff6b6b" }}>✕ {e}</div>)}
                           {r.warnings.map((w) => <div key={w} className="meta">! {w}</div>)}
@@ -307,7 +309,7 @@ export default function ImportProducts({ cats, purchaseOrders = [], newOrderOnly
                 {target === "new" && <div className="field"><label>Fournisseur (facultatif)</label><input className="input" maxLength={120} value={supplier} onChange={(e) => setSupplier(e.target.value)} data-testid="import-products-supplier" /></div>}
               </div>
               {target === "new" && <div className="field"><label>Note (facultatif)</label><textarea className="input" rows={2} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} data-testid="import-products-note" /></div>}
-              {target !== "none" && <div className="form-hint">Total achat de cet import : {tnd(purchaseTotal)} (prix d'achat × stock). Le stock de chaque ligne devient la quantité achetée.</div>}</>}
+              {target !== "none" && <div className="form-hint">Total achat de cet import : {tnd(purchaseTotal)} (prix d'achat × quantité). La quantité achetée de chaque ligne est son stock{soldUnits > 0 && ` plus les pièces vendues (${soldUnits} dans ce fichier)`}.</div>}</>}
               <button className="btn btn-primary w-full" disabled={busy || !valid.length} onClick={confirm} data-testid="import-products-submit">
                 {busy ? "Patiente…" : `Importer ${valid.length} ligne${valid.length > 1 ? "s" : ""}`}
               </button>

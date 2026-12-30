@@ -63,6 +63,8 @@ HEADERS: Dict[str, List[str]] = {
     "promo_start": ["debutpromo", "datedebutpromo", "debutpromotion", "promodebut", "promostart"],
     "promo_end": ["finpromo", "datefinpromo", "finpromotion", "promofin", "promoend"],
     "stock": ["stock", "quantite", "qte", "qty", "quantity", "qtestock", "enstock"],
+    "purchase_sold": ["vendu", "vendus", "venduhorssite", "quantitevendue", "qtevendue", "sold"],
+    "purchase_sold_price": ["prixvendu", "prixvenduhorssite", "venduentnd", "venduendt", "soldprice"],
     "low_stock_threshold": ["seuil", "seuilalerte", "seuildalerte", "alertestock", "stockmin", "stockminimum"],
     "description": ["description", "desc", "details", "descriptif"],
     "description_ar": ["descriptionarabe", "descriptionar", "descar", "arabicdescription"],
@@ -344,7 +346,15 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
         elif cost and price and cost >= (promo_price or price):
             warnings.append("Prix d'achat supérieur ou égal au prix de vente")
         stock_n = parse_number(raw.get("stock", ""))
-        stock = max(0, int(stock_n)) if stock_n is not None else 10
+        sold_text = raw.get("purchase_sold", "")
+        sold_n = parse_number(sold_text)
+        sold = max(0, int(sold_n)) if sold_n is not None else int(norm(sold_text) in _TRUE or norm(sold_text) == "vendu")
+        sold_price = parse_number(raw.get("purchase_sold_price", "")) or None  # 0 = not written down
+        if sold_price is not None and sold_price < 0:
+            sold_price = None
+        if sold and sold_price is None:
+            warnings.append("Prix vendu inconnu : vente non comptée dans le chiffre d'affaires ni le bénéfice")
+        stock = max(0, int(stock_n)) if stock_n is not None else 0 if sold else 10
         seuil_n = parse_number(raw.get("low_stock_threshold", ""))
         cat_text = raw.get("category", "")
         category = match_category(cat_text, categories) or (default_category if not norm(cat_text) else None)
@@ -373,6 +383,8 @@ def rows_to_products(rows: List[List[str]], categories: List[dict], default_cate
             **dates,
             "purchase_price": round(cost, 3) if cost is not None else None,
             "stock": stock,
+            "purchase_sold": sold,
+            "purchase_sold_price": round(sold_price, 3) if sold and sold_price is not None else None,
             "low_stock_threshold": max(0, int(seuil_n)) if seuil_n is not None else 3,
             "description": raw.get("description", "").strip(),
             "description_ar": raw.get("description_ar", "").strip(),

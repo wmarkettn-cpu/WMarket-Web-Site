@@ -6,8 +6,8 @@ import { shrinkPhoto } from "@/lib/photo";
 
 const EMPTY = {
   sku: "", name: "", name_ar: "", brand: "", category: "electronique", subcategory: "", price: "", promo_price: "", promo_start: "", promo_end: "",
-  stock: 10, low_stock_threshold: 3, description: DEFAULT_DESCRIPTION, description_ar: "", images: [], options: [], featured: false,
-  condition: "neuf", gender: "", status: "active", loyalty_eligible: true, purchase_price: "", purchase_order_id: "", purchase_qty: "",
+  stock: 10, low_stock_threshold: 3, description: DEFAULT_DESCRIPTION, description_ar: "", details: "", images: [], options: [], featured: false,
+  condition: "neuf", gender: "", status: "active", loyalty_eligible: true, purchase_price: "", purchase_order_id: "", purchase_qty: "", purchase_sold: "", purchase_sold_price: "",
 };
 
 const MAX_PHOTOS = 4; // read by the AI at once (same limit as the backend)
@@ -35,6 +35,7 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
     promo_price: product.promo_price ?? "", promo_start: product.promo_start || "", promo_end: product.promo_end || "",
     status: product.status === "inactive" ? "inactive" : "active", options: product.options || [],
     purchase_price: product.purchase_price ?? "", purchase_order_id: product.purchase_order_id || "", purchase_qty: product.purchase_qty ?? "",
+    purchase_sold: product.purchase_sold || "", purchase_sold_price: product.purchase_sold_price ?? "",
   });
   const [optText, setOptText] = useState((product.options || []).join(", "));
   const [busy, setBusy] = useState(false);
@@ -132,13 +133,14 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
     const hasPromo = f.promo_price !== "" && Number(f.promo_price) > 0;
     const body = {
       sku: f.sku.trim(), name: f.name, name_ar: f.name_ar, brand: f.brand, category: f.category, subcategory: f.subcategory,
-      description: f.description, description_ar: f.description_ar, images: f.images, featured: f.featured, condition: f.condition || "neuf",
+      description: f.description, description_ar: f.description_ar, details: f.details, images: f.images, featured: f.featured, condition: f.condition || "neuf",
       gender: gendered ? f.gender || "" : "",
       price: Number(f.price), promo_price: hasPromo ? Number(f.promo_price) : null,
       promo_start: hasPromo ? f.promo_start || null : null, promo_end: hasPromo ? f.promo_end || null : null,
       stock: Number(f.stock), stock_seen: product.id ? product.stock : null, low_stock_threshold: Number(f.low_stock_threshold || 0), status: f.status, loyalty_eligible: f.loyalty_eligible !== false,
       purchase_price: f.purchase_price === "" ? null : Number(f.purchase_price), purchase_order_id: f.purchase_order_id || null,
       purchase_qty: f.purchase_order_id && f.purchase_qty !== "" ? Number(f.purchase_qty) : null,
+      purchase_sold: Number(f.purchase_sold || 0), purchase_sold_price: Number(f.purchase_sold) > 0 && f.purchase_sold_price !== "" ? Number(f.purchase_sold_price) : null,
       options: optText.split(",").map((s) => s.trim()).filter(Boolean),
     };
     try {
@@ -256,6 +258,8 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
               </select>
             </div>
             {f.purchase_order_id && <div className="field"><label>Quantité achetée</label><input className="input" type="number" step="1" min="0" placeholder="Stock + vendus si vide" value={f.purchase_qty} onChange={set("purchase_qty")} data-testid="product-form-purchase-qty" /></div>}
+            <div className="field"><label>Vendu hors site (quantité)</label><input className="input" type="number" step="1" min="0" placeholder="0" value={f.purchase_sold} onChange={set("purchase_sold")} title="Pièces vendues sans commande sur le site" data-testid="product-form-sold" /></div>
+            {Number(f.purchase_sold) > 0 && <div className="field"><label>Prix vendu (DT, par pièce)</label><input className="input" type="number" step="0.001" min="0" placeholder="Inconnu si vide" value={f.purchase_sold_price} onChange={set("purchase_sold_price")} data-testid="product-form-sold-price" /></div>}
           </div>
           {margin !== null && <div className={`form-hint ${margin < 0 ? "error" : ""}`} data-testid="product-form-margin">Bénéfice par pièce : {tnd(margin)}{promo && !promo.error && " (au prix promotionnel)"}</div>}
 
@@ -269,6 +273,11 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
           <div className="form-section">Descriptions</div>
           <div className="field"><label>Description (français)</label><textarea className="input" rows={4} value={f.description} onChange={set("description")} data-testid="product-form-description" /></div>
           <div className="field"><label>Description (arabe)</label><textarea className="input" rows={3} dir="rtl" lang="ar" value={f.description_ar} onChange={set("description_ar")} data-testid="product-form-description-ar" /></div>
+          <div className="field">
+            <label>Détail produit</label>
+            <textarea className="input" rows={5} maxLength={5000} dir="auto" placeholder={"Matière : cuir\nSemelle : gomme\nFermeture : lacets"} value={f.details} onChange={set("details")} data-testid="product-form-details" />
+            <p className="meta mt-1">Affiché dans la fiche produit sous « Détail produit », un menu que le client ouvre et ferme. Vide = menu masqué.</p>
+          </div>
 
           <div className="form-section">Images</div>
           <div className="field">

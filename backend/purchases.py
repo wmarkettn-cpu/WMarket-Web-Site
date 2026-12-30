@@ -7,6 +7,8 @@
   deletion. Products point to the id of the purchase order: renaming it breaks no link.
 - Sales are read from the orders, never stored: a unit counts as sold once its order is confirmed, shipped or
   delivered, minus the units returned. A pending order is shown but not counted; a cancelled one is ignored.
+- Units sold outside the site (in the shop, before the site) have no order: `purchase_sold` on the product, at
+  `purchase_sold_price` each. When that price is unknown the units count as sold, but not in the turnover nor the profit.
 - Turnover is what clients really pay for the articles: the loyalty or promo discount is prorated, delivery excluded.
 
 Purchase prices are internal: server.public_view() only lets a fixed list of fields out to the shop.
@@ -24,13 +26,14 @@ except ModuleNotFoundError:
 
 STATUSES = ["brouillon", "commande", "recu", "cloture"]
 SOLD_STATUSES = ("confirmee", "en_preparation", "expediee", "livree")
+OUTSIDE = "hors_site"  # status of the sale line that stands for the units sold outside the site
 NO_ORDER = "none"  # pseudo id: the products that are in no purchase order
 ORDER_FIELDS = {"_id": 0, "id": 1, "number": 1, "created_at": 1, "status": 1, "customer.full_name": 1, "customer.phone": 1,
                 "loyalty_discount": 1, "promo_discount": 1, "admin_discount": 1, "items.product_id": 1, "items.option": 1, "items.price": 1, "items.qty": 1,
                 "items.returned_qty": 1}
 PRODUCT_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "brand": 1, "images": 1, "price": 1, "stock": 1, "status": 1,
                   "is_deleted": 1, "created_at": 1, "purchase_order_id": 1, "purchase_price": 1, "purchase_qty": 1,
-                  "purchase_paid": 1}
+                  "purchase_paid": 1, "purchase_sold": 1, "purchase_sold_price": 1}
 
 
 def money(n) -> float:
@@ -91,8 +94,19 @@ async def sales_by_product(db, product_ids: Iterable[str]) -> Dict[str, List[dic
     return out
 
 
+def outside_sales(p: dict) -> List[dict]:
+    """The units sold outside the site, as a sale line."""
+    qty, price = p.get("purchase_sold") or 0, p.get("purchase_sold_price")
+    if qty <= 0:
+        return []
+    return [{"order_id": OUTSIDE, "number": "", "date": None, "status": OUTSIDE, "client": "", "phone": "", "option": "",
+             "price": price, "qty": qty, "returned": 0, "sold": qty, "amount": money((price or 0) * qty)}]
+
+
 def product_line(p: dict, sales: List[dict]) -> dict:
     """A product as a purchase order shows it: what was bought, what was sold, to whom and for how much."""
+    sales = sales + outside_sales(p)
+    unpriced = any(s["price"] is None for s in sales)  # sold, but nobody knows for how much
     stock, cost = max(0, p.get("stock") or 0), p.get("purchase_price")
     sold = sum(s["sold"] for s in sales)
     qty = p.get("purchase_qty")
@@ -108,13 +122,14 @@ def product_line(p: dict, sales: List[dict]) -> dict:
         "status": "archived" if p.get("is_deleted") else p.get("status") or "active",
         "purchase_price": cost, "purchase_qty": qty, "purchase_total": money(total),
         "sale_state": state, "sold_qty": sold, "pending_qty": sum(s["qty"] for s in sales if s["status"] == "en_attente"),
-        "revenue": money(revenue), "delivered_revenue": money(sum(s["amount"] for s in sales if s["status"] == "livree")),
-        "profit": None if cost is None else money(revenue - average * sold), "sales": sales,
+        "revenue": money(revenue), "delivered_revenue": money(sum(s["amount"] for s in sales if s["status"] in ("livree", OUTSIDE))),
+        "profit": None if cost is None or unpriced else money(revenue - average * sold), "missing_sale_price": unpriced, "sales": sales,
     }
 
 
 def totals(lines: List[dict]) -> dict:
-    """Figures of a purchase order. Profit leaves out the products without a purchase price (`missing_cost`)."""
+    """Figures of a purchase order. Profit leaves out the products without a purchase price (`missing_cost`)
+    and those sold at an unknown price (`missing_sale_price`)."""
     def add(key):
         return sum(x[key] or 0 for x in lines)
     return {
@@ -122,6 +137,7 @@ def totals(lines: List[dict]) -> dict:
         "sold_units": add("sold_qty"), "pending_units": add("pending_qty"), "stock_units": add("stock"),
         "revenue": money(add("revenue")), "delivered_revenue": money(add("delivered_revenue")),
         "profit": money(add("profit")), "missing_cost": sum(1 for x in lines if x["purchase_price"] is None),
+        "missing_sale_price": sum(1 for x in lines if x["missing_sale_price"]),
         **{state: sum(1 for x in lines if x["sale_state"] == state) for state in ("vendu", "partiel", "non_vendu")},
     }
 
@@ -180,12 +196,12 @@ async def assign(db, order_id: str, product_ids: List[str], now: str) -> int:
     """Puts products in a purchase order (moving them from another one). A product with no quantity bought yet
     gets the units it has in stock plus those already sold."""
     products = await db.products.find({"id": {"$in": product_ids}, "purchase_order_id": {"$ne": order_id}},
-                                      {"_id": 0, "id": 1, "stock": 1, "purchase_qty": 1}).to_list(None)
+                                      {"_id": 0, "id": 1, "stock": 1, "purchase_qty": 1, "purchase_sold": 1}).to_list(None)
     sales = await sales_by_product(db, [p["id"] for p in products if p.get("purchase_qty") is None])
     for p in products:
         fields = {"purchase_order_id": order_id, "updated_at": now}
         if p.get("purchase_qty") is None:
-            fields["purchase_qty"] = max(0, p.get("stock") or 0) + sum(s["sold"] for s in sales.get(p["id"], []))
+            fields["purchase_qty"] = max(0, p.get("stock") or 0) + (p.get("purchase_sold") or 0) + sum(s["sold"] for s in sales.get(p["id"], []))
         await db.products.update_one({"id": p["id"]}, {"$set": fields})
     return len(products)
 

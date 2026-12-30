@@ -8,6 +8,7 @@ import { useCart } from "@/context/CartContext";
 import { trackViewItem } from "@/lib/analytics";
 import { Stamp } from "@/components/shop/ProductCard";
 import { groupKey, sizesOf } from "@/lib/variants";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import WishlistButton from "@/components/shop/WishlistButton";
 import PreorderDialog from "@/components/preorder/PreorderDialog";
 
@@ -125,6 +126,14 @@ export default function ProductPage() {
             <div className="flex gap-2 items-center"><Banknote size={14} className="y" /> Paiement en espèces à la livraison</div>
             <div className="flex gap-2 items-center"><ShieldCheck size={14} className="y" /> Produit neuf · retour sous 7 jours</div>
           </div>
+          {p.details && (
+            <Accordion key={p.id} type="single" collapsible className="pdp-fold" data-testid="product-details">
+              <AccordionItem value="details">
+                <AccordionTrigger className="pdp-fold-btn" data-testid="product-details-toggle"><span>Détail produit<i aria-hidden="true" /></span></AccordionTrigger>
+                <AccordionContent className="pdp-fold-text" dir="auto" data-testid="product-details-text">{p.details}</AccordionContent>
+              </AccordionItem>
+            </Accordion>
+          )}
         </div>
       </div>
       {preorder && out && !unavailable && <PreorderDialog product={p} option={option} onClose={closePreorder} />}
