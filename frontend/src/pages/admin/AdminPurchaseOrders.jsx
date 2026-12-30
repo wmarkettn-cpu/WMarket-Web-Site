@@ -165,6 +165,18 @@ const Sales = ({ sales }) => (sales.length === 0 ? <span className="meta">Aucune
   </div>
 ))));
 
+/** The figures of these lines of a purchase order: same rules as `totals` in backend/purchases.py. */
+const lineTotals = (lines) => {
+  const add = (key) => Math.round(lines.reduce((n, p) => n + (p[key] || 0), 0) * 1000) / 1000;
+  const count = (test) => lines.filter(test).length;
+  return {
+    articles: lines.length, units: add("purchase_qty"), purchase_total: add("purchase_total"), sold_units: add("sold_qty"), pending_units: add("pending_qty"), stock_units: add("stock"),
+    revenue: add("revenue"), delivered_revenue: add("delivered_revenue"), profit: add("profit"),
+    missing_cost: count((p) => p.purchase_price == null), missing_sale_price: count((p) => p.missing_sale_price),
+    ...Object.fromEntries(Object.keys(SALE_STATE_LABELS).map((k) => [k, count((p) => p.sale_state === k)])),
+  };
+};
+
 function Detail({ id, suppliers, onBack }) {
   const api = useAuthedApi();
   const [po, setPo] = useState(null);
@@ -228,7 +240,8 @@ function Detail({ id, suppliers, onBack }) {
           </div>
         )}
       </div>
-      <Totals t={po.totals} />
+      <Totals t={lineTotals(shown)} />
+      {state && <p className="meta mb-3" data-testid="purchase-detail-filtered">Chiffres des {shown.length} produit(s) « {SALE_STATE_LABELS[state]} » sur {po.products.length}.</p>}
       <div className="pills mb-3">
         <button className={`pill ${state === "" ? "active" : ""}`} onClick={() => setState("")}>Tous<span className="pill-count">{po.products.length}</span></button>
         {Object.entries(SALE_STATE_LABELS).map(([k, l]) => (
