@@ -67,7 +67,7 @@ def test_admin_keeps_everything_but_the_super_admin_routes(ask):
     ("service_client", ("/api/admin/orders", "/api/admin/preorders", "/api/admin/whatsapp", "/api/v1/whatsapp", "/api/v1/admin/reviews", "/api/admin/loyalty")),
 ])
 def test_employees_only_open_their_own_routes(ask, role, prefixes):
-    common = {"POST /api/v1/whatsapp/orders/{order_id}/notify", "GET /api/admin/stats", "GET /api/admin/products", "GET /api/admin/products/{product_id}"}
+    common = {"POST /api/v1/whatsapp/orders/{order_id}/notify", "GET /api/admin/stats", "GET /api/admin/products", "GET /api/admin/products/stats", "GET /api/admin/products/{product_id}"}
     mine = allowed(ask, role)
     assert common <= mine
     assert all(r.split(" ")[1].startswith(prefixes) for r in mine - common), mine

@@ -765,11 +765,14 @@ def light(v: dict) -> dict:
     return {k: x for k, x in v.items() if k not in ("history", "documents", "messages", "payments", "installments")}
 
 
-def statistics(rows: List[dict], today: str) -> dict:
+def statistics(rows: List[dict], today: str, start: str = "", end: str = "") -> dict:
+    """by_month: the months of the period, three years at most; without a start, the last twelve."""
     granted = [c for c in rows if c["status"] in ("active", "soldee")]
     active = [c for c in granted if c["status"] == "active"]
-    months, first = {}, date.fromisoformat(today).replace(day=1)
-    for _ in range(12):
+    months, first = {}, date.fromisoformat(end or today).replace(day=1)
+    for _ in range(36 if start else 12):
+        if first.isoformat()[:7] < start[:7]:
+            break
         months[first.isoformat()[:7]] = {"granted": 0.0, "paid": 0.0}
         first = (first - timedelta(days=1)).replace(day=1)
 
@@ -812,7 +815,7 @@ def settled_on(c: dict) -> str:
 
 
 def analysis(rows: List[dict], today: str, start: str = "", end: str = "") -> dict:
-    """The statistics page. `period`: what happened between the two dates; everything else is the situation of today."""
+    """The statistics page. `period`: what happened between the two dates, by_month: its months; everything else is the situation of today."""
     def within(d: str) -> bool:
         return (start or "0") <= d <= (end or "9")
     granted = [c for c in rows if c["status"] in ("active", "soldee")]
@@ -834,7 +837,7 @@ def analysis(rows: List[dict], today: str, start: str = "", end: str = "") -> di
         forecast.append({"key": key, "amount": money(sum(r["rest"] for r in found)), "count": len(found)})
     free = [c for c in active if not waiting(c)]
     forecast.append({"key": "sans_date", "amount": money(sum(c["balance"] for c in free)), "count": len(free)})
-    return {**statistics(rows, today), "forecast": forecast, "period": {
+    return {**statistics(rows, today, start, end), "forecast": forecast, "period": {
         "granted": total, "count": len(new), "average": money(total / len(new)) if new else 0, "paid": money(sum(p["amount"] for p in payments)),
         "payments": len(payments), "waived": money(sum(h["amount"] for c in granted for h in c["history"] if h["action"] == "remise" and within(day(h["at"])))),
         "closed": len(closed), "days_to_pay": round(sum(delays) / len(delays)) if delays else None,
@@ -842,15 +845,18 @@ def analysis(rows: List[dict], today: str, start: str = "", end: str = "") -> di
 
 
 async def overview(db, today: str, status: str = "", q: str = "", sort: str = "", **filters) -> dict:
-    """`counts`: the whole shop. `hidden`: credits the other filters accept, that the status leaves out."""
+    """`stats`, `totals`: the credits shown. `counts`: each status, with the other filters. `hidden`: what the status leaves
+    out. `shop`: the figures of the whole shop, whatever the filters. `todo`: the badge of the tab, also for the whole shop."""
     rows = await find(db, today, sort=sort)
-    counts = {k: sum(1 for c in rows if has_status(c, k)) for k in (*STATUSES, "ouvert", "retard")}
     fitting = [c for c in rows if matches(c, q, today, **filters)]
+    counts = {k: sum(1 for c in fitting if has_status(c, k)) for k in (*STATUSES, "ouvert", "retard")}
     shown = [c for c in fitting if has_status(c, status)]
+    asked = sum(1 for c in rows if c["status"] == "demande")
     return {"items": [light(c) for c in shown[:500]], "total": len(shown), "hidden": len(fitting) - len(shown), "counts": counts,
             "totals": {k: money(sum(c[k] for c in shown)) for k in ("amount", "paid", "balance", "late_amount")},
             "due_clients": len({c["client_id"] for c in rows if DUE["venue"](c, today)}),
-            "stats": statistics(rows, today), "settings": await load_settings(db)}
+            "stats": {**statistics(shown, today), "asked": sum(1 for c in shown if c["status"] == "demande")},
+            "shop": {**statistics(rows, today), "asked": asked}, "todo": asked + sum(1 for c in rows if c["late_amount"]), "settings": await load_settings(db)}
 
 
 async def todo(db, today: str) -> int:

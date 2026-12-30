@@ -129,6 +129,7 @@ function Shipments({ overview, reload }) {
   useEffect(() => { setSelected(new Set()); }, [f, page]);
 
   const items = data?.items || [];
+  const sent = data?.by_status || overview.by_status; // with the other filters
   const chosen = items.filter((s) => selected.has(s.id));
   const toggle = (id) => setSelected((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const run = async (fn) => { setBusy(true); try { await fn(); } catch (e) { toast.error(apiError(e, "Opération impossible")); } finally { setBusy(false); load(); reload(); } };
@@ -183,7 +184,7 @@ function Shipments({ overview, reload }) {
       <div className="pills mb-3">
         {["", ...Object.keys(SHIPMENT_STATUS_LABELS)].map((s) => (
           <button key={s} className={`pill ${f.status === s ? "active" : ""}`} onClick={() => set("status")(s)}>
-            {s ? SHIPMENT_STATUS_LABELS[s] : "Toutes"}<span className="pill-count">{s ? overview.by_status[s] : Object.values(overview.by_status).reduce((a, b) => a + b, 0)}</span>
+            {s ? SHIPMENT_STATUS_LABELS[s] : "Toutes"}<span className="pill-count">{s ? sent[s] : Object.values(sent).reduce((a, b) => a + b, 0)}</span>
           </button>
         ))}
       </div>

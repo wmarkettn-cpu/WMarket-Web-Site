@@ -329,7 +329,7 @@ export default function AdminCredits({ me, view, onView, openId = "", onTodo }) 
       const r = await api("get", URL, undefined, { params: given(f) });
       if (n !== last.current) return;
       setData(r);
-      onTodo(r.counts.demande + r.counts.retard);
+      onTodo(r.todo);
     } catch (e) { if (n === last.current) toast.error(apiError(e)); }
   }, [api, f, onTodo]);
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); }, [load, version]);
@@ -341,15 +341,15 @@ export default function AdminCredits({ me, view, onView, openId = "", onTodo }) 
   const show = (filters) => { setF({ ...CREDIT_FILTERS, ...filters }); onView("credits"); }; // the credits behind a figure
 
   if (!data) return <div className="empty">Chargement…</div>;
-  const { stats: s, counts } = data;
+  const s = view === "credits" ? data.stats : data.shop; // the filters of the list only apply to the list
   return (
     <div data-testid="admin-credits">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+      {!["clients", "stats"].includes(view) && <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4" data-testid="credit-tiles">
         {[["Reste à recevoir", tnd(s.balance), `${s.active} crédit(s) en cours`, {}], ["En retard", tnd(s.late), `${s.late_count} crédit(s)`, { status: "retard" }],
-          ["Sous 7 jours", tnd(s.soon), `${s.soon_count} échéance(s)${s.today_count ? `, dont ${s.today_count} aujourd'hui` : ""}`, { due: "7" }], ["Demandes à traiter", counts.demande, "en attente de réponse", { status: "demande" }]].map(([k, v, sub, filters]) => (
+          ["Sous 7 jours", tnd(s.soon), `${s.soon_count} échéance(s)${s.today_count ? `, dont ${s.today_count} aujourd'hui` : ""}`, { due: "7" }], ["Demandes à traiter", s.asked, "en attente de réponse", { status: "demande" }]].map(([k, v, sub, filters]) => (
           <button type="button" className="stat stat-link text-left" key={k} onClick={() => show(filters)} title="Voir ces crédits"><div className="k">{k}</div><div className="v po-v">{v}</div><div className="meta mt-1">{sub}</div></button>
         ))}
-      </div>
+      </div>}
       {data.due_clients > 0 && view !== "campaigns" && <div className="od-note mb-4 flex items-center justify-between gap-3 flex-wrap" data-testid="credit-due-banner">
         <span><BellRing size={14} className="inline" /> <b>{data.due_clients} client{data.due_clients > 1 ? "s ont" : " a"}</b> une échéance venue, aujourd'hui ou en retard.</span>
         <button type="button" className="btn btn-primary btn-sm" onClick={() => onView("campaigns")} data-testid="credit-due-campaign">Préparer la relance</button></div>}

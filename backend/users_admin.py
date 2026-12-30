@@ -237,16 +237,17 @@ async def export_users(db, env_filter: dict, q=None, role=None, status=None, sor
     return rows
 
 
-async def summary(db, env_filter: dict) -> dict:
+async def summary(db, flt: dict) -> dict:
+    """The figures of the accounts of this filter (user_filter)."""
     since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
     by_role = {r: 0 for r in ROLES}
-    async for g in db.users.aggregate([{"$match": env_filter}, {"$group": {"_id": "$role", "n": {"$sum": 1}}}]):
+    async for g in db.users.aggregate([{"$match": flt}, {"$group": {"_id": "$role", "n": {"$sum": 1}}}]):
         by_role[effective_role(g["_id"])] += g["n"]
     return {
         "total": sum(by_role.values()), "by_role": by_role,
-        "blocked": await db.users.count_documents({**env_filter, "blocked": True}),
-        "new_30d": await db.users.count_documents({**env_filter, "created_at": {"$gte": since}}),
-        "active_30d": await db.users.count_documents({**env_filter, "last_seen_at": {"$gte": since}}),
+        "blocked": await db.users.count_documents({"$and": [flt, {"blocked": True}]}),
+        "new_30d": await db.users.count_documents({"$and": [flt, {"created_at": {"$gte": since}}]}),
+        "active_30d": await db.users.count_documents({"$and": [flt, {"last_seen_at": {"$gte": since}}]}),
     }
 
 

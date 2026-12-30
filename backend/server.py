@@ -1525,16 +1525,15 @@ def _promo_cond(today: str) -> dict:
     return {"$expr": {"$ne": [effective_price_expr(today), "$price"]}}
 
 
-@api_router.get("/admin/products")
-async def admin_products(q: Optional[str] = None, category: Optional[str] = None, subcategory: Optional[str] = None,
-                         status: str = "", stock: str = "", promo: str = "", featured: Optional[bool] = None,
-                         purchase_order: str = Query("", max_length=64),
-                         sort: str = "new", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
-                         member: dict = Depends(staff_only)):
-    """Back-office product table: search, filters, sort and pagination done by the database."""
-    today = today_tn()
-    conds: list = [{"active": VISIBLE, "inactive": {"status": "inactive", "is_deleted": {"$ne": True}},
-                    "archived": ARCHIVED, "all": {}}.get(status, NOT_ARCHIVED)]
+INACTIVE = {"status": "inactive", "is_deleted": {"$ne": True}}
+STOCK_STATES = {"out": {"stock": {"$lte": 0}}, "in": {"stock": {"$gt": 0}}, "low": {"$expr": LOW_STOCK_EXPR}}
+
+
+def product_filters(q: Optional[str] = None, category: Optional[str] = None, subcategory: Optional[str] = None,
+                    status: str = "", stock: str = "", promo: str = "", featured: Optional[bool] = None,
+                    purchase_order: str = Query("", max_length=64), member: dict = Depends(staff_only)) -> dict:
+    """The filters of the product table, as conditions: `shown` (state and stock, counted on their own buttons) and `base` (the others)."""
+    today, conds = today_tn(), []
     if q and q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
         conds.append({"$or": [{f: rx} for f in ("name", "name_ar", "sku", "brand", "subcategory")]})
@@ -1542,12 +1541,6 @@ async def admin_products(q: Optional[str] = None, category: Optional[str] = None
         conds.append({"category": category})
     if subcategory:
         conds.append({"subcategory": subcategory})
-    if stock == "out":
-        conds.append({"stock": {"$lte": 0}})
-    elif stock == "in":
-        conds.append({"stock": {"$gt": 0}})
-    elif stock == "low":
-        conds.append({"$expr": LOW_STOCK_EXPR})
     if promo == "yes":
         conds.append(_promo_cond(today))
     elif promo == "no":
@@ -1560,7 +1553,16 @@ async def admin_products(q: Optional[str] = None, category: Optional[str] = None
         conds.append({"purchase_order_id": None})
     elif purchase_order:
         conds.append({"purchase_order_id": purchase_order})
-    query = {"$and": conds}
+    shown = [{"active": VISIBLE, "inactive": INACTIVE, "archived": ARCHIVED, "all": {}}.get(status, NOT_ARCHIVED)]
+    return {"shown": [*shown, *([STOCK_STATES[stock]] if stock in STOCK_STATES else [])], "base": conds}
+
+
+@api_router.get("/admin/products")
+async def admin_products(sort: str = "new", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+                         filters: dict = Depends(product_filters), member: dict = Depends(staff_only)):
+    """Back-office product table: search, filters, sort and pagination done by the database."""
+    today = today_tn()
+    query = {"$and": [*filters["shown"], *filters["base"]]}
     total = await db.products.count_documents(query)
     docs = await db.products.aggregate([
         {"$match": query}, {"$addFields": {"_price": effective_price_expr(today)}},
@@ -1583,17 +1585,29 @@ async def admin_products(q: Optional[str] = None, category: Optional[str] = None
                 "sale_state": line["sale_state"], "purchase_order_ref": refs.get(p.get("purchase_order_id"))}
     return {"items": [staff_view(row(p), member) for p in docs],
             "total": total, "page": page, "page_size": page_size, "pages": max(1, -(-total // page_size)),
-            "counts": await product_counts(), "subcategories": subs}
+            "counts": await product_counts(filters["base"]), "subcategories": subs}
 
 
-async def product_counts() -> dict:
-    return {
-        "active": await db.products.count_documents(VISIBLE),
-        "inactive": await db.products.count_documents({"status": "inactive", "is_deleted": {"$ne": True}}),
-        "archived": await db.products.count_documents(ARCHIVED),
-        "low_stock": await db.products.count_documents({**NOT_ARCHIVED, "$expr": LOW_STOCK_EXPR}),
-        "out_of_stock": await db.products.count_documents({**NOT_ARCHIVED, "stock": {"$lte": 0}}),
-    }
+@api_router.get("/admin/products/stats")
+async def admin_product_stats(filters: dict = Depends(product_filters), member: dict = Depends(staff_only)):
+    """The figures above the product table: every product its filters keep, not only the page shown. Sales since the beginning."""
+    docs = await db.products.find({"$and": [*filters["shown"], *filters["base"]]}, purchases.PRODUCT_FIELDS).to_list(None)
+    sales = await purchases.sales_by_product(db, [p["id"] for p in docs])
+    t = purchases.totals([purchases.product_line(p, sales.get(p["id"], [])) for p in docs])
+    out = {k: t[k] for k in ("articles", "stock_units", "sold_units", "pending_units", "vendu", "partiel", "non_vendu")}
+    out["sale_value"] = purchases.money(sum(max(0, p.get("stock") or 0) * (p.get("price") or 0) for p in docs))
+    if users_admin.has(member, "finance.view"):
+        out.update({k: t[k] for k in ("revenue", "delivered_revenue", "profit", "missing_cost", "missing_sale_price")})
+        out["cost_value"] = purchases.money(sum(max(0, p.get("stock") or 0) * (p.get("purchase_price") or 0) for p in docs))
+    return out
+
+
+async def product_counts(base: Optional[list] = None) -> dict:
+    """How many products in each state, among those the other filters keep (`base`)."""
+    async def count(cond: dict) -> int:
+        return await db.products.count_documents({"$and": [cond, *(base or [])]})
+    return {"active": await count(VISIBLE), "inactive": await count(INACTIVE), "archived": await count(ARCHIVED),
+            "low_stock": await count({**NOT_ARCHIVED, **STOCK_STATES["low"]}), "out_of_stock": await count({**NOT_ARCHIVED, **STOCK_STATES["out"]})}
 
 
 @api_router.get("/admin/products/{product_id}")
@@ -2082,11 +2096,9 @@ ORDER_SORTS = {"new": [("created_at", -1)], "old": [("created_at", 1)],
                "total_desc": [("total", -1)], "total_asc": [("total", 1)]}
 
 
-@api_router.get("/admin/orders")
-async def admin_orders(status: Optional[str] = None, q: Optional[str] = None, sort: str = "new",
-                       date_from: Optional[str] = None, date_to: Optional[str] = None,
-                       _: dict = Depends(orders_only)):
-    query: dict = {"status": status} if status else {}
+def order_filters(q: Optional[str] = None, date_from: Optional[str] = None, date_to: Optional[str] = None) -> dict:
+    """The filters of the list of orders, except the status."""
+    query: dict = {}
     if q and q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
         query["$or"] = [{"number": rx}, {"email": rx}, {"customer.full_name": rx}, {"customer.phone": rx},
@@ -2094,15 +2106,27 @@ async def admin_orders(status: Optional[str] = None, q: Optional[str] = None, so
     if date_from or date_to:
         query["created_at"] = {**({"$gte": date_from} if date_from else {}),
                                **({"$lte": date_to + "T23:59:59.999999+00:00"} if date_to else {})}
+    return query
+
+
+@api_router.get("/admin/orders")
+async def admin_orders(status: Optional[str] = None, sort: str = "new", filters: dict = Depends(order_filters), _: dict = Depends(orders_only)):
+    query = {**filters, **({"status": status} if status else {})}
     orders = await db.orders.find(query, {"_id": 0}).sort(ORDER_SORTS.get(sort, ORDER_SORTS["new"])).to_list(500)
     asked = await credits.requests_of(db, [o["id"] for o in orders])
     return [{**with_refs(o), **({"credit_request": asked[o["id"]]} if o["id"] in asked else {})} for o in await risk.attach(db, orders)]
 
 
 @api_router.get("/admin/orders/summary")
-async def admin_orders_summary(_: dict = Depends(orders_only)):
-    counts = {d["_id"]: d["n"] async for d in db.orders.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
-    return {"counts": {s: counts.get(s, 0) for s in ORDER_STATUSES}, "total": sum(counts.values()),
+async def admin_orders_summary(filters: dict = Depends(order_filters), _: dict = Depends(orders_only)):
+    """`counts`, `total`: the whole shop. `shown`: {status: {n, amount}} of the orders the search and the dates keep."""
+    async def by_status(flt: dict) -> dict:
+        found = {d["_id"]: d async for d in db.orders.aggregate([
+            {"$match": flt}, {"$group": {"_id": "$status", "n": {"$sum": 1}, "amount": {"$sum": "$total"}}}])}
+        return {s: {"n": found.get(s, {}).get("n", 0), "amount": purchases.money(found.get(s, {}).get("amount"))} for s in ORDER_STATUSES}
+    everything = await by_status({})
+    return {"counts": {s: x["n"] for s, x in everything.items()}, "total": sum(x["n"] for x in everything.values()),
+            "shown": await by_status(filters) if filters else everything,
             "notifications": notify.config()}
 
 
@@ -3097,10 +3121,12 @@ def _report_period(start: str, end: str) -> None:
 
 
 @api_router.get("/admin/catalogue/stats")
-async def catalogue_statistics(start: str = Query(pattern=DATE_RX), end: str = Query(pattern=DATE_RX), _: dict = Depends(finance_only)):
+async def catalogue_statistics(start: str = Query(pattern=DATE_RX), end: str = Query(pattern=DATE_RX), category: str = Query("", max_length=80),
+                               supplier: str = Query("", max_length=120), q: str = Query("", max_length=80), _: dict = Depends(finance_only)):
     _report_period(start, end)
     names = {c["slug"]: c["name"] for c in await shop_categories.load(db)}
-    out = await catalogue_stats.report(db, start, end, DEFAULT_LOW_STOCK)
+    out = await catalogue_stats.report(db, start, end, DEFAULT_LOW_STOCK, category, supplier, q)
+    out["choices"]["categories"] = [{"slug": k, "name": v} for k, v in names.items()]
     for part in (out["stock"], out["sales"]):
         part["categories"] = [{**c, "name": names.get(c["category"], c["category"])} for c in part["categories"]]
     return out
@@ -4060,7 +4086,7 @@ async def list_users(q: Optional[str] = Query(default=None, max_length=80), role
     for u in out["users"]:
         u["can"] = user_rights(admin, u)
     return {**out, "roles": users_admin.assignable_roles(admin), "all_roles": ROLES,
-            "summary": await users_admin.summary(db, IN_ENV),
+            "summary": await users_admin.summary(db, users_admin.user_filter(IN_ENV, q, role, status)),
             "permissions": users_admin.PERMISSIONS, "permission_labels": users_admin.PERMISSION_LABELS}
 
 
@@ -4208,7 +4234,7 @@ async def admin_loyalty_accounts(q: Optional[str] = None, _: dict = Depends(loya
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
         query["$or"] = [{"email": rx}, {"name": rx}, {"card_number": rx}]
     accounts = await db.loyalty_accounts.find(query, loyalty.ACCOUNT_HIDDEN).sort("updated_at", -1).to_list(300)
-    totals = await db.loyalty_accounts.aggregate([{"$group": {"_id": None, "n": {"$sum": 1}, "balance": {"$sum": "$balance"},
+    totals = await db.loyalty_accounts.aggregate([{"$match": query}, {"$group": {"_id": None, "n": {"$sum": 1}, "balance": {"$sum": "$balance"},
                                                               "earned": {"$sum": "$earned_total"}, "used": {"$sum": "$used_total"}}}]).to_list(1)
     t = totals[0] if totals else {}
     return {"accounts": accounts, "summary": {"accounts": t.get("n", 0), "balance": t.get("balance", 0),
@@ -4421,8 +4447,6 @@ async def admin_shipments(status: Optional[str] = None, state: Optional[int] = N
                           _: dict = Depends(shipping_only)):
     """FD-05/06: shipments known to WMARKET, by send status, carrier state, period, barcode or order number."""
     query: dict = {}
-    if status:
-        query["status"] = status
     if state is not None:
         query["state_code"] = state
     if q and q.strip():
@@ -4434,9 +4458,13 @@ async def admin_shipments(status: Optional[str] = None, state: Optional[int] = N
         query["pickup_id"] = None
     elif pickup == "any":
         query["pickup_id"] = {"$type": "string"}
+    sent = {d["_id"]: d["n"] async for d in db.shipments.aggregate([{"$match": query}, {"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
+    if status:
+        query["status"] = status
     total = await db.shipments.count_documents(query)
     items = await db.shipments.find(query, SHIPMENT_LIST_HIDDEN).sort("created_at", -1).skip((page - 1) * limit).to_list(limit)
-    return {"items": await with_customers(items), "total": total, "page": page, "pages": max(1, -(-total // limit)), "limit": limit}
+    return {"items": await with_customers(items), "total": total, "page": page, "pages": max(1, -(-total // limit)), "limit": limit,
+            "by_status": {s: sent.get(s, 0) for s in fd.SEND_STATUSES}}
 
 
 @api_router.get("/admin/shipments/{shipment_id}")
@@ -4943,16 +4971,17 @@ async def my_reviews(member: dict = Depends(current_member)):
 async def admin_reviews(status: Optional[str] = None, rating: Optional[int] = Query(default=None, ge=1, le=5),
                         page: int = Query(default=1, ge=1), limit: int = Query(default=20, ge=1, le=100),
                         _: dict = Depends(reviews_only)):
-    """US-06.2: moderation queue (pending first by default), with counts per status."""
+    """US-06.2: moderation queue (pending first by default), with counts per status and the average of the rating shown."""
     if status and status not in reviews.STATUSES:
         raise HTTPException(status_code=400, detail="Statut invalide")
-    flt = {**({"status": status} if status else {}), **({"rating": rating} if rating else {})}
+    rated = {"rating": rating} if rating else {}
+    flt = {**({"status": status} if status else {}), **rated}
     total = await db.order_reviews.count_documents(flt)
     items = await db.order_reviews.find(flt, reviews.ADMIN_FIELDS).sort("created_at", 1 if status == "pending" else -1) \
         .skip((page - 1) * limit).limit(limit).to_list(limit)
-    counts = {d["_id"]: d["n"] async for d in db.order_reviews.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
+    counts = {d["_id"]: d["n"] async for d in db.order_reviews.aggregate([{"$match": rated}, {"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
     return {"items": items, "total": total, "page": page, "pages": max(1, -(-total // limit)),
-            "counts": {s: counts.get(s, 0) for s in reviews.STATUSES}, "stats": await reviews.stats(db)}
+            "counts": {s: counts.get(s, 0) for s in reviews.STATUSES}, "stats": await reviews.stats(db, {**reviews.APPROVED, **rated})}
 
 
 @api_v1.patch("/admin/reviews/{review_id}/moderation")

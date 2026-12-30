@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Download } from "lucide-react";
+import { Download, Search, X } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import PeriodPicker, { thisMonth, tick } from "@/pages/admin/PeriodPicker";
 import { downloadCsv } from "@/pages/admin/orderUtils";
 import { useAuthedApi, apiError, fmtDate, imgUrl, tnd, STOCK_REASON_LABELS } from "@/lib/api";
 import ProductLink from "@/pages/admin/ProductLink";
+
+const NO_FILTERS = { category: "", supplier: "", q: "" };
 
 const Stat = ({ k, v, hint }) => <div className="stat"><div className="k">{k}</div><div className="v po-v">{v}</div><div className="meta mt-1">{hint}</div></div>;
 
@@ -38,18 +40,25 @@ const Table = ({ title, head, rows, empty }) => (
 export default function AdminCatalogueStats() {
   const api = useAuthedApi();
   const [range, setRange] = useState(thisMonth);
+  const [f, setF] = useState(NO_FILTERS);
+  const [q, setQ] = useState(""); // f.q once the typing stops
   const [r, setR] = useState(null);
   const [tries, setTries] = useState(0); // read again after a product is changed
   const [start, end] = range;
+  useEffect(() => { const t = setTimeout(() => setQ(f.q.trim()), 300); return () => clearTimeout(t); }, [f.q]);
   useEffect(() => {
     if (!start || !end || end < start) return undefined;
     let live = true;
-    api("get", "/admin/catalogue/stats", undefined, { params: { start, end } }).then((x) => live && setR(x)).catch((e) => live && toast.error(apiError(e)));
+    api("get", "/admin/catalogue/stats", undefined, { params: { start, end, category: f.category, supplier: f.supplier, q } }).then((x) => live && setR(x)).catch((e) => live && toast.error(apiError(e)));
     return () => { live = false; };
-  }, [api, start, end, tries]);
+  }, [api, start, end, f.category, f.supplier, q, tries]);
   if (!r) return <div className="empty">Chargement…</div>;
   const { stock: s, purchases: b, sales: v } = r;
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const filtered = f.category || f.supplier || f.q;
+  const categoryName = r.choices.categories.find((c) => c.slug === f.category)?.name || "";
   const exportCsv = () => downloadCsv(`statistiques-${r.start}-${r.end}.csv`, [
+    ...(filtered ? [["Filtres", categoryName, f.supplier, f.q], []] : []),
     ["Stock actuel"], ["Produits", s.products], ["Pièces", s.units], ["Valeur au prix d'achat", s.cost_value], ["Valeur au prix de vente", s.sale_value], ["Épuisés", s.out], ["Stock faible", s.low], [],
     ["Du", r.start, "Au", r.end], ["Achats", b.amount], ["Pièces achetées", b.units], ["Ventes", v.amount], ["Pièces vendues", v.units], ["Commandes", v.orders], [],
     ["Date", "Ventes", "Achats", "Pièces vendues"], ...r.series.map((x) => [x.date, x.sales, x.purchases, x.units]), [],
@@ -60,7 +69,14 @@ export default function AdminCatalogueStats() {
   ]);
   return (
     <div data-testid="admin-catalogue-stats">
-      <h4 className="od-title">Stock aujourd'hui <span className="meta">(sans les produits archivés)</span></h4>
+      <div className="orders-toolbar">
+        <div className="search orders-search"><Search size={15} /><input placeholder="Un produit : nom, référence, marque…" maxLength={80} value={f.q} onChange={set("q")} data-testid="catalogue-stats-search" /></div>
+        <select className="input orders-select" value={f.category} onChange={set("category")} aria-label="Catégorie" data-testid="catalogue-stats-category"><option value="">Toutes catégories</option>{r.choices.categories.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}</select>
+        <select className="input orders-select" value={f.supplier} onChange={set("supplier")} aria-label="Fournisseur" data-testid="catalogue-stats-supplier"><option value="">Tous les fournisseurs</option>{r.choices.suppliers.map((x) => <option key={x} value={x}>{x}</option>)}</select>
+        {filtered && <button className="icon-btn" onClick={() => setF(NO_FILTERS)} title="Effacer les filtres" data-testid="catalogue-stats-clear"><X size={15} /></button>}
+      </div>
+      {filtered && <p className="meta mb-3">Tous les chiffres de la page ne comptent que les produits de ce filtre.</p>}
+      <h4 className="od-title">Stock aujourd'hui <span className="meta">(sans les produits archivés, quelle que soit la période)</span></h4>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
         <Stat k="Pièces en stock" v={s.units} hint={`${s.products} produit(s)`} />
         <Stat k="Valeur au prix d'achat" v={tnd(s.cost_value)} hint={s.missing_cost ? `${s.missing_cost} produit(s) sans prix d'achat non comptés` : "tous les prix d'achat sont connus"} />

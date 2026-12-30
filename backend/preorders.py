@@ -140,17 +140,17 @@ def build_offer(doc: dict, prices: List[Optional[float]], delivery_fee: float, e
 
 
 async def listing(db, status: str, kind: str, q: str) -> dict:
-    flt: dict = {**({"status": status} if status else {}), **({"kind": kind} if kind else {})}
+    flt: dict = {"kind": kind} if kind else {}
     if q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
         flt["$or"] = [{k: rx} for k in ("number", "email", "customer.full_name", "customer.phone", "items.name", "items.ref", "items.url")]
-    items = await db.preorders.find(flt, {"_id": 0}).sort("created_at", -1).to_list(MAX_LISTED)
-    return {"items": await with_stock(db, items), "counts": await counts(db, kind)}
+    items = await db.preorders.find({**flt, **({"status": status} if status else {})}, {"_id": 0}).sort("created_at", -1).to_list(MAX_LISTED)
+    return {"items": await with_stock(db, items), "counts": await counts(db, flt)}
 
 
-async def counts(db, kind: str = "") -> dict:
+async def counts(db, flt: dict) -> dict:
     found = {d["_id"]: d["n"] async for d in db.preorders.aggregate([
-        {"$match": {"kind": kind} if kind else {}}, {"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
+        {"$match": flt}, {"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
     return {s: found.get(s, 0) for s in STATUSES}
 
 

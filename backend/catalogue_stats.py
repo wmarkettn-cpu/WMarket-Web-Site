@@ -4,6 +4,8 @@
 - Purchases: the purchase orders dated in the period, drafts left out, with their figures of today (purchases.py).
 - Sales: orders of the period once confirmed, returns and discounts taken off, delivery excluded (same rule as the
   purchase orders). The profit report (finance.py) counts them on the delivery day instead.
+- With a filter (category, supplier, product), every figure only counts the products it keeps: an order or a purchase order
+  counts when it has one of them, for their part only. A product deleted for good belongs to no filter.
 """
 from datetime import date, timedelta
 from typing import Dict, List
@@ -39,9 +41,15 @@ def stock_figures(products: List[dict], default_low: int) -> dict:
     return {**t, "categories": sorted(categories.values(), key=lambda c: -c["units"])}
 
 
-async def report(db, start: str, end: str, default_low: int) -> dict:
-    fields = {**purchases.PRODUCT_FIELDS, "category": 1, "low_stock_threshold": 1}
-    products = {p["id"]: p async for p in db.products.find({}, fields)}
+async def report(db, start: str, end: str, default_low: int, category: str = "", supplier: str = "", q: str = "") -> dict:
+    fields = {**purchases.PRODUCT_FIELDS, "name_ar": 1, "category": 1, "low_stock_threshold": 1}
+    suppliers_of = {o["id"]: o.get("supplier") or "" async for o in db.purchase_orders.find({}, {"_id": 0, "id": 1, "supplier": 1})}
+    filtered, text = bool(category or supplier or q.strip()), q.strip().lower()
+
+    def kept(p: dict) -> bool:
+        return ((not category or p.get("category") == category) and (not supplier or suppliers_of.get(p.get("purchase_order_id")) == supplier)
+                and (not text or any(text in (p.get(k) or "").lower() for k in ("name", "name_ar", "sku", "brand"))))
+    products = {p["id"]: p async for p in db.products.find({}, fields) if kept(p)}
     current = [p for p in products.values() if not p.get("is_deleted") and p.get("status") != "archived"]
 
     a, b = date.fromisoformat(start), date.fromisoformat(end)
@@ -52,10 +60,12 @@ async def report(db, start: str, end: str, default_low: int) -> dict:
     bought = {"orders": 0, "units": 0, "amount": 0.0, "missing_cost": 0}
     suppliers: Dict[str, dict] = {}
     pos = await db.purchase_orders.find({"date": {"$gte": start, "$lte": end}, "status": {"$ne": "brouillon"}}, {"_id": 0}).to_list(None)
-    lines: Dict[str, List[dict]] = {}
+    lines: Dict[str, List[dict]] = {}  # purchase order -> its products
     for p in products.values():
         if p.get("purchase_order_id"):
             lines.setdefault(p["purchase_order_id"], []).append(p)
+    if filtered:
+        pos = [o for o in pos if o["id"] in lines]
     ids = [p["id"] for o in pos for p in lines.get(o["id"], [])]
     sold_ever = await purchases.sales_by_product(db, ids)  # a quantity never typed is the stock plus the units sold
     for o in pos:
@@ -77,9 +87,10 @@ async def report(db, start: str, end: str, default_low: int) -> dict:
         d = day(o["created_at"])
         if not start <= d <= end:
             continue
-        sold["orders"] += 1
         names = {i.get("product_id"): i.get("name", "") for i in o["items"]}
-        for pid, sales in purchases.order_sales(o).items():
+        mine = {pid: sales for pid, sales in purchases.order_sales(o).items() if not filtered or pid in products}
+        sold["orders"] += bool(mine) or not filtered
+        for pid, sales in mine.items():
             units, amount, p = sum(s["sold"] for s in sales), sum(s["amount"] for s in sales), products.get(pid) or {}
             row = top.setdefault(pid, {"id": pid, "name": p.get("name") or names.get(pid, ""), "sku": p.get("sku", ""),
                                        "image": (p.get("images") or [""])[0], "stock": max(0, p.get("stock") or 0), "units": 0, "amount": 0.0})
@@ -93,11 +104,11 @@ async def report(db, start: str, end: str, default_low: int) -> dict:
         x["amount"] = money(x["amount"])
 
     moves: Dict[str, dict] = {}
-    async for m in db.stock_moves.find({"at": finance.bounds(start, end)}, {"_id": 0, "at": 1, "reason": 1, "delta": 1}):
-        if start <= day(m["at"]) <= end:
+    async for m in db.stock_moves.find({"at": finance.bounds(start, end)}, {"_id": 0, "at": 1, "reason": 1, "delta": 1, "product_id": 1}):
+        if start <= day(m["at"]) <= end and (not filtered or m.get("product_id") in products):
             x = moves.setdefault(m["reason"], {"reason": m["reason"], "in": 0, "out": 0})
             x["in" if m["delta"] > 0 else "out"] += abs(m["delta"])
-    return {"start": start, "end": end, "stock": stock_figures(current, default_low),
+    return {"start": start, "end": end, "choices": {"suppliers": sorted({s for s in suppliers_of.values() if s}, key=str.lower)}, "stock": stock_figures(current, default_low),
             "purchases": {**bought, "suppliers": sorted(suppliers.values(), key=lambda s: -s["amount"])},
             "sales": {**sold, "categories": sorted(categories.values(), key=lambda c: -c["amount"]),
                       "products": sorted((r for r in top.values() if r["units"]), key=lambda r: (-r["units"], -r["amount"]))[:TOP]},

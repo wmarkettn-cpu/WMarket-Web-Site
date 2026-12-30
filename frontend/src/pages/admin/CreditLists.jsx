@@ -130,6 +130,12 @@ export function ClientsView({ version, onClient, onNew }) {
   const items = t?.items || [];
   return (
     <>
+      {t && <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4" data-testid="credit-clients-tiles">
+        {[["Doivent", tnd(t.totals.balance), `${items.length} client(s) affiché(s)`], ["En retard", tnd(t.totals.late_amount), `${items.filter((x) => x.late_amount > 0).length} client(s)`],
+          ["Accordé", tnd(t.totals.granted), t.totals.waived > 0 ? `dont ${tnd(t.totals.waived)} de remises` : "crédits en cours et soldés"], ["Réglé", tnd(t.totals.paid), "par ces clients"]].map(([k, v, sub]) => (
+          <div className="stat" key={k}><div className="k">{k}</div><div className="v po-v">{v}</div><div className="meta mt-1">{sub}</div></div>
+        ))}
+      </div>}
       <div className="flex gap-2 flex-wrap mb-3" role="group" aria-label="Situation">
         {[...Object.entries(SITUATIONS), ["", "Tous"]].map(([k, l]) => (
           <button key={k} type="button" className={`pill pill-sm ${f.situation === k ? "active" : ""}`} aria-pressed={f.situation === k} onClick={() => set("situation")(k)} data-testid={`credit-clients-${k || "tous"}`}>{l}{t && <span className="pill-count">{k ? t.counts[k] : t.all}</span>}</button>

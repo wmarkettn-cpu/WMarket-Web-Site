@@ -60,13 +60,14 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
 
   useEffect(() => { const t = setTimeout(() => setQuery(q), 300); return () => clearTimeout(t); }, [q]);
 
+  const chosen = useMemo(() => ({ q: query || undefined, date_from: dateFrom || undefined, date_to: dateTo || undefined }), [query, dateFrom, dateTo]);
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
       const [list, sum] = await Promise.all([
-        api("get", "/admin/orders", null, { params: { status: filter || undefined, q: query || undefined, sort, date_from: dateFrom || undefined, date_to: dateTo || undefined } }),
+        api("get", "/admin/orders", null, { params: { ...chosen, status: filter || undefined, sort } }),
         // Optional: the list must still show if the summary endpoint fails (e.g. older backend)
-        api("get", "/admin/orders/summary").catch(() => null),
+        api("get", "/admin/orders/summary", null, { params: chosen }).catch(() => null),
       ]);
       setOrders(list);
       setSummary(sum);
@@ -82,7 +83,7 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
     } finally {
       setLoading(false);
     }
-  }, [api, filter, query, sort, dateFrom, dateTo]);
+  }, [api, filter, sort, chosen]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
@@ -94,8 +95,8 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
   const onUpdated = useCallback((u) => {
     // The order stays visible (even if it no longer matches the filter) until the next refresh
     setOrders((list) => (list || []).map((o) => (o.id === u.id ? { risk: o.risk, credit_request: u.credit || u.status === "annulee" ? undefined : o.credit_request, ...u } : o)));
-    api("get", "/admin/orders/summary").then((s) => { known.current = s.counts.en_attente; setSummary(s); }).catch(() => {});
-  }, [api]);
+    api("get", "/admin/orders/summary", null, { params: chosen }).then((s) => { known.current = s.counts.en_attente; setSummary(s); }).catch(() => {});
+  }, [api, chosen]);
   const changeStatus = useOrderActions(api, onUpdated);
 
   const shown = useMemo(() => (compact ? (orders || []).slice(0, 5) : orders || []), [orders, compact]);
@@ -131,7 +132,10 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
     } catch (e) { toast.error(apiError(e, "Création en masse impossible")); }
   };
 
-  const pageTotal = shown.filter((o) => o.status !== "annulee").reduce((s, o) => s + o.total, 0);
+  // Counted by the server: the list stops at 500 orders. Cancelled ones are left out of the amount.
+  const kept = Object.entries(summary?.shown || {}).filter(([k]) => !filter || k === filter);
+  const number = summary?.shown ? kept.reduce((n, [, x]) => n + x.n, 0) : shown.length;
+  const pageTotal = summary?.shown ? kept.reduce((n, [k, x]) => n + (k === "annulee" ? 0 : x.amount), 0) : shown.filter((o) => o.status !== "annulee").reduce((s, o) => s + o.total, 0);
   const notif = summary?.notifications;
 
   return (
@@ -165,7 +169,7 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
             {["", ...Object.keys(STATUS_LABELS)].map((s) => (
               <button key={s} className={`pill ${filter === s ? "active" : ""}`} onClick={() => setFilter(s)} data-testid={`admin-orders-filter-${s || "all"}`}>
                 {s ? STATUS_LABELS[s] : "Toutes"}
-                {summary && <span className="pill-count">{s ? summary.counts[s] : summary.total}</span>}
+                {summary?.shown && <span className="pill-count">{s ? summary.shown[s].n : Object.values(summary.shown).reduce((n, x) => n + x.n, 0)}</span>}
               </button>
             ))}
           </div>
@@ -173,7 +177,7 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
           <div className="orders-bar">
             <label className="check">
               <input type="checkbox" checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(shown.map((o) => o.id)))} />
-              {selectedOrders.length ? `${selectedOrders.length} sélectionnée(s)` : `${shown.length} commande(s) · ${tnd(pageTotal)}`}
+              {selectedOrders.length ? `${selectedOrders.length} sélectionnée(s)` : `${number} commande(s) · ${tnd(pageTotal)}`}
             </label>
             {selectedOrders.length > 0 && (
               <div className="flex gap-2 flex-wrap">
@@ -254,7 +258,7 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
       </div>
 
       {creating && <NewOrder onClose={() => setCreating(false)} onCreated={(o) => { setCreating(false); setOrders((list) => [o, ...(list || [])]); setOpenId(o.id);
-        api("get", "/admin/orders/summary").then((sm) => { known.current = sm.counts.en_attente; setSummary(sm); }).catch(() => {}); }} />}
+        api("get", "/admin/orders/summary", null, { params: chosen }).then((sm) => { known.current = sm.counts.en_attente; setSummary(sm); }).catch(() => {}); }} />}
       {open && <OrderDetail order={open} me={me} onChat={onChat} onCredit={onCredit} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus}
         canDelete={can(me, "orders.delete")} onDeleted={(id) => { setOpenId(null); setOrders((list) => (list || []).filter((x) => x.id !== id)); load(true); }} />}
     </div>

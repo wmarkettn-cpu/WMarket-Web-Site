@@ -51,6 +51,18 @@ const StockCell = ({ p }) => (
   </div>
 );
 
+/** Every product the filters keep, not only those of the page. Money made needs finance.view: `revenue` is then missing. */
+const Figures = ({ s }) => (
+  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4" data-testid="admin-products-stats">
+    {[["Pièces en stock", s.stock_units, `${s.articles} produit(s) · ${tnd(s.sale_value)} au prix de vente`],
+      ["Total vendu", `${s.sold_units} pièce(s)`, `${s.vendu} produit(s) vendu(s) · ${s.partiel} en partie · ${s.non_vendu} non vendu(s)`],
+      ...(s.revenue === undefined ? [] : [["Chiffre d'affaires", tnd(s.revenue), `dont livré : ${tnd(s.delivered_revenue)}`],
+        ["Bénéfice", tnd(s.profit), s.missing_cost ? `${s.missing_cost} produit(s) sans prix d'achat non compté(s)` : `stock : ${tnd(s.cost_value)} au prix d'achat`]])].map(([k, v, hint]) => (
+      <div className="stat" key={k}><div className="k">{k}</div><div className="v po-v">{v}</div><div className="meta mt-1">{hint}</div></div>
+    ))}
+  </div>
+);
+
 function Pager({ data, page, setPage, pageSize, setPageSize }) {
   if (!data) return null;
   const from = data.total ? (page - 1) * pageSize + 1 : 0;
@@ -103,6 +115,8 @@ function PhotoZoom({ product: p, onClose }) {
 export default function AdminProducts({ onOpenPurchase }) {
   const api = useAuthedApi();
   const [data, setData] = useState(null);
+  const [figures, setFigures] = useState(null);
+  const [changes, setChanges] = useState(0); // products saved, moved or deleted on this page
   const [loading, setLoading] = useState(false);
   const [cats, setCats] = useState([]);
   const [orders, setOrders] = useState([]); // purchase orders: [{id, reference, supplier}]
@@ -130,10 +144,19 @@ export default function AdminProducts({ onOpenPurchase }) {
   }, [api, flt.category, flt.subcategory, flt.status, flt.stock, flt.promo, flt.purchase_order, flt.sort, q, page, pageSize]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load(); }, [load]);
+  // Read again with the products, so that a change shows at once; only the latest answer is kept
+  const chosen = JSON.stringify(Object.fromEntries(Object.entries({ ...flt, q, sort: "" }).filter(([, v]) => v !== "")));
+  useEffect(() => {
+    let on = true;
+    api("get", "/admin/products/stats", undefined, { params: JSON.parse(chosen) }).then((r) => on && setFigures(r)).catch((e) => on && toast.error(errMsg(e)));
+    return () => { on = false; };
+  }, [api, chosen, changes]);
   useEffect(() => { setSelected(new Set()); }, [flt.status, flt.category, flt.subcategory, flt.stock, flt.promo, flt.purchase_order, q, page, pageSize]);
   useEffect(() => { axios.get(`${API}/categories`).then((r) => setCats(r.data)); }, []);
   // Read again with the products: an import or an assignment may create a purchase order
   useEffect(() => { api("get", "/admin/purchase-orders/choices").then(setOrders).catch(() => {}); }, [api, data]);
+
+  const refresh = () => { load(); setChanges((n) => n + 1); };
 
   const items = data?.items || [];
   const counts = data?.counts;
@@ -147,7 +170,7 @@ export default function AdminProducts({ onOpenPurchase }) {
     try {
       await api("patch", `/admin/products/${p.id}/status`, { status });
       toast.success({ active: "Produit activé", inactive: "Produit désactivé", archived: "Produit archivé" }[status]);
-      load();
+      refresh();
     } catch (e) { toast.error(errMsg(e)); }
   };
 
@@ -159,7 +182,7 @@ export default function AdminProducts({ onOpenPurchase }) {
       const r = await api("post", "/admin/products/status", { ids, status });
       toast.success(`${r.updated} produit(s) : ${PRODUCT_STATUS_LABELS[status]}`);
       setSelected(new Set());
-      load();
+      refresh();
     } catch (e) { toast.error(errMsg(e)); }
   };
 
@@ -171,7 +194,7 @@ export default function AdminProducts({ onOpenPurchase }) {
         : await api("post", `/admin/purchase-orders/${target}/products`, { ids });
       toast.success(`${ids.length} produit(s) dans le bon ${po.reference}`);
       setSelected(new Set());
-      load();
+      refresh();
     } catch (e) { toast.error(errMsg(e)); }
   };
 
@@ -183,7 +206,7 @@ export default function AdminProducts({ onOpenPurchase }) {
     try {
       const r = await api("delete", `/admin/products/${p.id}`);
       toast.success(r.archived ? "Produit archivé (lié à des commandes)" : "Produit supprimé");
-      load();
+      refresh();
     } catch (e) { toast.error(errMsg(e)); }
   };
 
@@ -193,12 +216,14 @@ export default function AdminProducts({ onOpenPurchase }) {
   return (
     <div data-testid="admin-products">
       <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
-        <div className="meta">{counts ? `${counts.active + counts.inactive} produits au catalogue · ${counts.active} en vente` : "…"}</div>
+        <div className="meta">{counts ? `${counts.active + counts.inactive} produit(s) ${filtered ? "avec ces filtres" : "au catalogue"} · ${counts.active} en vente` : "…"}</div>
         <div className="flex gap-2">
           <button className="btn btn-ghost btn-sm" onClick={() => setImporting(true)} data-testid="admin-import-products-button"><FileSpreadsheet size={14} /> Importer Excel</button>
           <button className="btn btn-primary btn-sm" onClick={() => setEditing({})} data-testid="admin-add-product-button"><Plus size={14} /> Nouveau produit</button>
         </div>
       </div>
+
+      {figures && <Figures s={figures} />}
 
       <div className="pills mb-3">
         {STATUS_TABS.map(([k, l]) => (
@@ -206,12 +231,12 @@ export default function AdminProducts({ onOpenPurchase }) {
             {l}{counts && <span className="pill-count">{k ? counts[k] : counts.active + counts.inactive}</span>}
           </button>
         ))}
-        {counts?.low_stock > 0 && (
+        {(counts?.low_stock > 0 || flt.stock === "low") && counts && (
           <button className={`pill pill-warn ${flt.stock === "low" ? "active" : ""}`} onClick={() => setFilter("stock", flt.stock === "low" ? "" : "low")} data-testid="admin-products-alert-low">
             <AlertTriangle size={12} /> Stock faible<span className="pill-count">{counts.low_stock}</span>
           </button>
         )}
-        {counts?.out_of_stock > 0 && (
+        {(counts?.out_of_stock > 0 || flt.stock === "out") && counts && (
           <button className={`pill pill-warn ${flt.stock === "out" ? "active" : ""}`} onClick={() => setFilter("stock", flt.stock === "out" ? "" : "out")} data-testid="admin-products-alert-out">
             Épuisés<span className="pill-count">{counts.out_of_stock}</span>
           </button>
@@ -259,7 +284,7 @@ export default function AdminProducts({ onOpenPurchase }) {
           <option value="stock_desc">Stock ↓</option>
         </select>
         {filtered && <button className="icon-btn" onClick={() => { setFlt((s) => ({ ...NO_FILTERS, sort: s.sort, status: s.status })); setPage(1); }} title="Effacer les filtres" data-testid="admin-products-clear-filters"><X size={15} /></button>}
-        <button className="icon-btn" onClick={load} title="Actualiser" data-testid="admin-products-refresh"><RefreshCw size={15} className={loading ? "spin" : ""} /></button>
+        <button className="icon-btn" onClick={refresh} title="Actualiser" data-testid="admin-products-refresh"><RefreshCw size={15} className={loading ? "spin" : ""} /></button>
       </div>
 
       <div className="orders-bar">
@@ -299,7 +324,7 @@ export default function AdminProducts({ onOpenPurchase }) {
                   <td>{p.images?.[0] && <button type="button" style={{ cursor: "zoom-in", minWidth: 48 }} onClick={() => setZoomed(p)} title="Agrandir la photo" data-testid={`admin-product-photo-${p.id}`}><img src={imgUrl(p.images[0])} alt="" className="w-12 h-12 object-cover rounded-sm bg-white" /></button>}{p.images?.length > 1 && <div className="meta text-center">{p.images.length} img</div>}</td>
                   <td style={{ minWidth: 170 }}>
                     <div className="brand">{p.brand}</div>
-                    <ProductLink id={p.id} onSaved={load}>{p.name}</ProductLink>
+                    <ProductLink id={p.id} onSaved={refresh}>{p.name}</ProductLink>
                     {p.name_ar && <div className="meta" dir="rtl" lang="ar">{p.name_ar}</div>}
                     <div className="meta mt-1" title="Référence / SKU, visible dans les commandes">{p.sku || productRef(p.id)}{p.featured && " · ★ en avant"}</div>
                   </td>
@@ -338,8 +363,8 @@ export default function AdminProducts({ onOpenPurchase }) {
       <Pager data={data} page={page} setPage={setPage} pageSize={pageSize} setPageSize={setPageSize} />
 
       {zoomed && <PhotoZoom product={zoomed} onClose={closeZoom} />}
-      {editing && <ProductForm product={editing} cats={cats} purchaseOrders={orders} subcategories={data?.subcategories} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
-      {importing && <ImportProducts cats={cats} purchaseOrders={orders} onClose={() => setImporting(false)} onSaved={() => { setImporting(false); load(); }} />}
+      {editing && <ProductForm product={editing} cats={cats} purchaseOrders={orders} subcategories={data?.subcategories} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); refresh(); }} />}
+      {importing && <ImportProducts cats={cats} purchaseOrders={orders} onClose={() => setImporting(false)} onSaved={() => { setImporting(false); refresh(); }} />}
     </div>
   );
 }

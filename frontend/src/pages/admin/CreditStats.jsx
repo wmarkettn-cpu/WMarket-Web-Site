@@ -65,8 +65,8 @@ export default function CreditStats({ version, onClient, onList }) {
       <Tiles list={[["Reste à recevoir", tnd(s.balance), `${s.active} crédit(s) en cours`], ["Part en retard", `${share} %`, `${tnd(s.late)} sur ${s.late_count} crédit(s)`],
         ["Déjà recouvré", `${s.rate} %`, "de tout ce qui a été accordé"], ["À recevoir aujourd'hui", tnd(s.today), `${s.today_count} échéance(s)`]]} />
       <div className="panel mb-4">
-        <h4 className="display mb-3" style={{ fontSize: 16 }}>Accordé et réglé, 12 derniers mois (DT)</h4>
-        <div className="viz" role="img" aria-label="Crédits accordés et montants réglés sur 12 mois">
+        <h4 className="display mb-3" style={{ fontSize: 16 }}>Accordé et réglé, {start ? "mois de la période" : "12 derniers mois"} (DT)</h4>
+        <div className="viz" role="img" aria-label="Crédits accordés et montants réglés par mois">
           <ResponsiveContainer width="100%" height={240}>
             <BarChart data={s.by_month} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} barGap={2}>
               <CartesianGrid vertical={false} stroke="var(--ligne)" />

@@ -585,6 +585,8 @@ def test_filters_of_the_two_lists(api):
     r = ok(api.get(URL, params={"status": "ouvert", "sort": "due"}))
     assert [c["number"] for c in r["items"]] == [asked["number"], late["number"], today["number"], free["number"]]  # settled left out, urgent first
     assert (r["total"], r["hidden"], r["due_clients"], r["counts"]["ouvert"], r["counts"]["soldee"]) == (4, 1, 2, 4, 1)
+    f = ok(api.get(URL, params={"status": "ouvert", "due": "aujourdhui"}))  # every figure follows the filters, but the badge of the tab
+    assert (f["stats"]["balance"], f["stats"]["late"], f["stats"]["asked"], f["counts"]["ouvert"], f["shop"]["balance"], f["shop"]["asked"], f["todo"]) == (108, 0, 0, 1, 324, 1, 2)
     assert r["totals"] == {"amount": 324, "paid": 0, "balance": 324, "late_amount": 54}
     assert len(numbers()) == 5 and numbers(status="soldee") == [done["number"]]
     assert set(numbers(due="venue")) == {late["number"], today["number"]} and numbers(due="aujourdhui") == [today["number"]]
@@ -617,6 +619,8 @@ def test_statistics_of_a_period_and_every_export(api):
     assert {f["key"]: f["amount"] for f in s["forecast"]} == {"retard": 54, "7": 158, "30": 0, "60": 0, "90": 0, "plus": 0, "sans_date": 108}
     assert sum(f["amount"] for f in s["forecast"]) == s["balance"] == 320 and s["today"] == 108
     assert ok(api.get(f"{URL}/stats", params={"start": d(1)}))["period"]["count"] == 0
+    assert len(s["by_month"]) == 1 and len(ok(api.get(f"{URL}/stats", params={"start": "2025-01-01", "end": "2025-06-30"}))["by_month"]) == 6
+    assert len(ok(api.get(f"{URL}/stats"))["by_month"]) == 12
     for path, params in (("export", {"status": "ouvert", "sort": "due"}), ("export", {"client_id": late["client_id"]}), ("clients/export", {}), ("stats/export", {"start": d()}),
                          ("campaigns/export", {"target": "venue"}), ("export", {"format": "pdf"}), ("clients/export", {"format": "pdf", "situation": ""})):
         r = api.get(f"{URL}/{path}", params=params)

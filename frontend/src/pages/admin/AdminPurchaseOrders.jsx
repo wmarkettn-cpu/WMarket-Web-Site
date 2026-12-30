@@ -262,6 +262,9 @@ function Detail({ id, suppliers, onBack }) {
   );
 }
 
+/** The figures of these purchase orders together; `keys`: the figures to give, 0 without any order. */
+const sumTotals = (orders, keys) => Object.fromEntries(keys.map((k) => [k, Math.round(orders.reduce((n, o) => n + (o.totals[k] || 0), 0) * 1000) / 1000]));
+
 /** Supplier purchase orders: list with figures, then the detail of one (`openId`, kept by the parent). */
 export default function AdminPurchaseOrders({ openId, setOpenId }) {
   const api = useAuthedApi();
@@ -288,7 +291,8 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
 
   return (
     <div data-testid="admin-purchase-orders">
-      <Totals t={data.totals} />
+      <Totals t={sumTotals(shown, Object.keys(data.totals))} />
+      {shown.length < data.items.length && <p className="meta mb-3" data-testid="purchase-filtered">Chiffres des {shown.length} bon(s) affiché(s) sur {data.items.length}.</p>}
       <div className="orders-toolbar">
         <div className="search orders-search"><Search size={15} /><input placeholder="Référence, fournisseur, note…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="purchase-search" /></div>
         <select className="input orders-select" value={supplier} onChange={(e) => setSupplier(e.target.value)} aria-label="Fournisseur">
