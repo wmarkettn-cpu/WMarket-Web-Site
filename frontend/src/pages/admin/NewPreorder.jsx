@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { X, Search, Plus, Trash2, UserCheck } from "lucide-react";
 import { useAuthedApi, tnd, imgUrl, GOUVERNORATS, apiError } from "@/lib/api";
+import ProductLink from "@/pages/admin/ProductLink";
 
 const MAX_ITEMS = 10;
 const BLANK = { name: "", url: "", option: "", qty: 1 };
@@ -86,7 +87,7 @@ export default function NewPreorder({ onClose, onCreated }) {
                 <>
                   <div className="flex gap-3 items-center mt-2 mb-3" data-testid="new-preorder-product">
                     <img src={imgUrl(product.images?.[0])} alt="" className="w-10 h-10 object-cover rounded-sm" />
-                    <div className="flex-1 min-w-0 text-sm"><b>{product.name}</b><div className="meta">{tnd(product.price)} · {product.stock > 0 ? `${product.stock} en stock` : "Rupture de stock"}</div></div>
+                    <div className="flex-1 min-w-0 text-sm"><b><ProductLink id={product.id} onSaved={() => api("get", `/products/${product.id}`).then(setProduct).catch(() => { setProduct(null); toast.warning("Ce produit n'est plus en vente"); })}>{product.name}</ProductLink></b><div className="meta">{tnd(product.price)} · {product.stock > 0 ? `${product.stock} en stock` : "Rupture de stock"}</div></div>
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => setProduct(null)}>Changer</button>
                   </div>
                   {product.stock > 0 && <div className="od-note mb-3">Ce produit est en stock. Continue seulement si la taille ou la quantité voulue manque ; sinon, saisis plutôt une commande.</div>}

@@ -6,6 +6,7 @@ import { PreorderStatus, PreorderItems, OfferTotals } from "@/components/preorde
 import NewOrder from "@/pages/admin/NewOrder";
 import NewPreorder from "@/pages/admin/NewPreorder";
 import { timeAgo, waPhone } from "@/pages/admin/orderUtils";
+import ProductLink from "@/pages/admin/ProductLink";
 
 const REFRESH_MS = 60000;
 const OPEN = ["en_attente", "en_cours"];
@@ -127,6 +128,7 @@ function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
 
           <h4 className="od-title">{web ? "Articles demandés" : "Article précommandé"}</h4>
           <div className="od-box">
+            {!web && <div className="mb-2"><ProductLink id={p.items[0].product_id} className="meta">Ouvrir la fiche produit</ProductLink></div>}
             <PreorderItems preorder={p} offer={p.offer} />
             {p.offer ? <OfferTotals offer={p.offer} /> : !web && <div className="meta mt-2">Réf. {p.items[0].ref} · prix au moment de la demande</div>}
           </div>

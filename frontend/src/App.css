@@ -292,6 +292,8 @@ input[type="date"].orders-select { padding-right: 10px; color-scheme: dark; }
 .ref-chip { font: 700 11px var(--mono); letter-spacing: .06em; color: var(--sur-accent); background: var(--jaune); padding: 3px 7px; border-radius: 3px; border: 0; cursor: copy; }
 .opt-chip { font: 11px var(--mono); color: var(--texte-2); border: 1px solid var(--ligne); padding: 2px 7px; border-radius: 3px; }
 .od-link { display: inline-flex; align-items: center; gap: 3px; }
+.product-link { text-align: left; color: inherit; font: inherit; cursor: pointer; text-decoration: underline; text-decoration-color: var(--ligne); text-underline-offset: 3px; }
+.product-link:hover, .product-link:focus-visible { color: var(--jaune); text-decoration-color: currentColor; }
 .od-link:hover { color: var(--jaune); }
 .stepper { display: grid; grid-template-columns: repeat(5, 1fr); position: relative; }
 .stepper-step { display: flex; flex-direction: column; align-items: center; gap: 6px; position: relative; }

@@ -127,7 +127,7 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
 
   const save = async (e) => {
     e.preventDefault();
-    if (!f.images.length) return toast.error("Ajoute au moins une image");
+    if (!f.images.length && f.status === "active") return toast.error("Ajoute au moins une image, ou passe le produit en « Inactif »");
     if (promo?.error) return toast.error(promo.error);
     setBusy(true);
     const hasPromo = f.promo_price !== "" && Number(f.promo_price) > 0;

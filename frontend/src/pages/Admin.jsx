@@ -17,6 +17,7 @@ import AdminCredits from "@/pages/admin/AdminCredits";
 import AdminFinance from "@/pages/admin/AdminFinance";
 import AdminPromos from "@/pages/admin/AdminPromos";
 import AdminShipping from "@/pages/admin/AdminShipping";
+import { ProductProvider } from "@/pages/admin/ProductLink";
 
 // [key, label, permission needed]: each role only sees its own tabs (the server checks every request too)
 const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits", "stock.manage"], ["orders", "Commandes", "orders.manage"],
@@ -111,7 +112,7 @@ const Panel = () => {
   const chatLink = can(me, "messages.manage") ? openChat : undefined;
   const creditLink = can(me, "credits.manage") ? openCredit : undefined;
   return (
-    <div className="wrap admin-wrap" style={{ paddingTop: 48 }} data-testid="admin-page">
+    <ProductProvider me={me}><div className="wrap admin-wrap" style={{ paddingTop: 48 }} data-testid="admin-page">
       <span className="eyebrow">Administration</span>
       <h1 className="section-title">Gérer WMARKET</h1>
       {/* <div className="meta mb-4" style={{ marginTop: -20 }} data-testid="admin-role">Connecté en tant que <span className={`status role-${me.role}`}>{ROLE_LABELS[me.role]}</span> {me.email}</div> */}
@@ -135,7 +136,7 @@ const Panel = () => {
           {shown === "settings" && <SiteSettings />}
         </div>
       </div>
-    </div>
+    </div></ProductProvider>
   );
 };
 

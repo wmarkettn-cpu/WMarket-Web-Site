@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ChevronLeft, ChevronRight, Download, ClipboardList, PackagePlus, PackageMinus, Search, X } from "lucide-react";
 import { useAuthedApi, apiError, can, fmtDateTime, imgUrl, tnd, STOCK_REASON_LABELS } from "@/lib/api";
+import ProductLink from "@/pages/admin/ProductLink";
 
 const URL = "/admin/stock";
 
@@ -74,7 +75,7 @@ function MoveForm({ kind, me, onClose, onSaved }) {
             </>
           ) : (
             <>
-              <div className="od-box mb-4 flex justify-between items-center gap-3"><span>{p.name}<div className="meta">{p.sku} · {p.stock} en stock</div></span>
+              <div className="od-box mb-4 flex justify-between items-center gap-3"><span><ProductLink id={p.id}>{p.name}</ProductLink><div className="meta">{p.sku} · {p.stock} en stock</div></span>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => setP(null)}>Changer</button></div>
               {!receive && (
                 <div className="field"><label>Motif</label>
@@ -126,7 +127,7 @@ function Moves({ me }) {
             {(data?.items || []).map((m) => (
               <tr key={m.id}>
                 <td className="meta whitespace-nowrap">{fmtDateTime(m.at)}</td>
-                <td>{m.name}<div className="meta">{m.sku}</div></td>
+                <td><ProductLink id={m.product_id} onSaved={load}>{m.name}</ProductLink><div className="meta">{m.sku}</div></td>
                 <td>{STOCK_REASON_LABELS[m.reason] || m.reason}<div className="meta">{[m.order_number, m.note].filter(Boolean).join(" · ")}</div></td>
                 <td className={`mono text-right ${m.delta > 0 ? "y" : ""}`}>{m.delta > 0 ? "+" : ""}{m.delta}</td>
                 <td className="mono text-right">{m.stock_after}</td>
@@ -180,7 +181,7 @@ function Inventory() {
       <p className="meta mb-3">Compte les articles et tape la quantité trouvée. Laisse vide ce que tu n'as pas compté.</p>
       {conflicts.length > 0 && (
         <div className="od-note mb-4" data-testid="stock-inventory-conflicts">
-          Non corrigés, car leur stock a changé pendant le comptage : {conflicts.map((c) => `${c.name}${c.stock == null ? "" : ` (${c.stock} en stock)`}`).join(", ")}. Recompte-les.
+          Non corrigés, car leur stock a changé pendant le comptage : {conflicts.map((c, i) => <span key={c.product_id}>{i > 0 && ", "}<ProductLink id={c.stock == null ? "" : c.product_id}>{c.name}</ProductLink>{c.stock != null && ` (${c.stock} en stock)`}</span>)}. Recompte-les.
         </div>
       )}
       <div className="orders-toolbar">
@@ -196,7 +197,7 @@ function Inventory() {
               return (
                 <tr key={p.id}>
                   <td><img src={imgUrl(p.images?.[0])} alt="" className="w-10 h-10 object-cover rounded-sm bg-white" /></td>
-                  <td>{p.name}<div className="meta">{p.sku}</div></td>
+                  <td><ProductLink id={p.id} onSaved={() => setTick((t) => t + 1)}>{p.name}</ProductLink><div className="meta">{p.sku}</div></td>
                   <td className="mono text-right">{c?.expected ?? p.stock}</td>
                   <td><input className="input po-input po-qty" type="number" min={0} step={1} value={c?.counted ?? ""} onChange={(e) => count(p, e.target.value)} aria-label={`Quantité comptée : ${p.name}`} data-testid={`stock-count-${p.id}`} /></td>
                   <td className={`mono text-right ${gap ? "y" : "meta"}`}>{c ? `${gap > 0 ? "+" : ""}${gap}` : "—"}</td>
@@ -210,7 +211,7 @@ function Inventory() {
       {lines.length > 0 && (
         <div className="od-box grid gap-3" data-testid="stock-inventory-review">
           <b>{lines.length} produit(s) compté(s) · {gaps.length} écart(s)</b>
-          {gaps.map(([id, c]) => <div className="line" key={id}><span>{c.name}</span><span>{c.expected} → {c.counted}</span></div>)}
+          {gaps.map(([id, c]) => <div className="line" key={id}><ProductLink id={id} onSaved={() => setTick((t) => t + 1)}>{c.name}</ProductLink><span>{c.expected} → {c.counted}</span></div>)}
           <input className="input" maxLength={300} placeholder="Note (facultatif)" value={note} onChange={(e) => setNote(e.target.value)} />
           <div className="flex gap-2">
             <button className="btn btn-primary btn-sm" disabled={busy} onClick={apply} data-testid="stock-inventory-apply"><ClipboardList size={14} /> Appliquer</button>
@@ -229,7 +230,8 @@ function Reorder({ me }) {
   const [cover, setCover] = useState("");
   const [busy, setBusy] = useState(false);
   const show = (r) => { setData(r); setCover(r.cover_days); };
-  useEffect(() => { api("get", `${URL}/reorder`).then(show).catch((e) => toast.error(apiError(e))); }, [api]);
+  const load = useCallback(() => api("get", `${URL}/reorder`).then(show).catch((e) => toast.error(apiError(e))), [api]);
+  useEffect(() => { load(); }, [load]);
   const save = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -268,7 +270,7 @@ function Reorder({ me }) {
                 {rows.map((x) => (
                   <tr key={x.id}>
                     <td>{x.image && <img src={imgUrl(x.image)} alt="" className="w-10 h-10 object-cover rounded-sm bg-white" />}</td>
-                    <td>{x.name}<div className="meta">{x.sku}{x.low && " · sous le seuil"}</div></td>
+                    <td><ProductLink id={x.id} onSaved={load}>{x.name}</ProductLink><div className="meta">{x.sku}{x.low && " · sous le seuil"}</div></td>
                     <td className="mono text-right">{x.stock}</td><td className="mono text-right">{x.sold_30d}</td>
                     <td className="mono text-right">{x.days_left === null ? "—" : `${x.days_left} j`}</td>
                     <td className="mono text-right"><b className={x.suggested ? "y" : "meta"}>{x.suggested || "—"}</b></td>

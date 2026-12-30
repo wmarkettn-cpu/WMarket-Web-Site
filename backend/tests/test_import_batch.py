@@ -58,6 +58,8 @@ def test_duplicates_skipped_updated_or_added_to_the_stock(api):
     r = send(api, text, duplicates="skip")
     assert [x["result"] for x in r["report"]["rows"]] == ["skip", "error", "skip", "create"]
     assert get(api, p["id"])["name"] == "Sac" and r["report"]["counts"] == {"created": 1, "updated": 0, "restocked": 0, "skipped": 2, "failed": 1}
+    names = {x["name"]: x["product_id"] for x in r["report"]["rows"] if x["result"] in ("create", "skip")}
+    assert all(get(api, pid) for pid in names.values()) and [x["product_id"] for x in r["report"]["rows"] if x["result"] == "error"] == [None]
 
     r = send(api, text.replace("N-1", "N-2"), duplicates="update")
     assert [x["action"] for x in r["rows"]] == ["update", "error", "error", "create"]

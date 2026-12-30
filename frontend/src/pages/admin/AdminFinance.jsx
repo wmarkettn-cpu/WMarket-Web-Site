@@ -8,6 +8,7 @@ import PeriodPicker, { thisMonth, tick } from "@/pages/admin/PeriodPicker";
 import { useAuthedApi, apiError, fmtDate, imgUrl, tnd, EXPENSE_LABELS } from "@/lib/api";
 import { downloadCsv } from "@/pages/admin/orderUtils";
 import { viewsOf } from "@/pages/admin/views";
+import ProductLink from "@/pages/admin/ProductLink";
 
 const signed = (n) => (n < 0 ? `−${tnd(-n)}` : tnd(n));
 const axis = (n) => Number(n).toLocaleString("fr-TN");
@@ -34,7 +35,7 @@ function ChartTip({ active, payload, label }) {
   );
 }
 
-function Profit({ r }) {
+function Profit({ r, onChanged }) {
   const t = r.totals;
   const p = r.previous.totals;
   const exportCsv = () => downloadCsv(`benefices-${r.start}-${r.end}.csv`, [
@@ -93,7 +94,7 @@ function Profit({ r }) {
           <thead><tr><th></th><th>Produit</th><th className="text-right">Vendus</th><th className="text-right">Ventes</th><th className="text-right">Coût</th><th className="text-right">Marge</th></tr></thead>
           <tbody>
             {r.products.slice(0, 15).map((x) => (
-              <tr key={x.id}><td>{x.image && <img src={imgUrl(x.image)} alt="" className="w-10 h-10 object-cover rounded-sm bg-white" />}</td><td>{x.name}<div className="meta">{x.sku}</div></td>
+              <tr key={x.id}><td>{x.image && <img src={imgUrl(x.image)} alt="" className="w-10 h-10 object-cover rounded-sm bg-white" />}</td><td><ProductLink id={x.id} onSaved={onChanged}>{x.name}</ProductLink><div className="meta">{x.sku}</div></td>
                 <td className="mono text-right">{x.qty}</td><td className="mono text-right">{tnd(x.revenue)}</td><td className="mono text-right">{x.missing ? "—" : tnd(x.cost)}</td>
                 <td className="mono text-right">{x.margin === null ? <span className="meta">prix d'achat manquant</span> : signed(x.margin)}</td></tr>
             ))}
@@ -104,7 +105,7 @@ function Profit({ r }) {
       <h4 className="od-title">Sans vente depuis 60 jours <span className="meta">({r.dormant_count} produit(s) · {tnd(r.dormant_value)} de stock au prix d'achat)</span></h4>
       <div className="panel overflow-x-auto" style={{ padding: 0, maxHeight: 360, overflowY: "auto" }}>
         <table className="table"><tbody>
-          {r.dormant.map((x) => <tr key={x.id}><td>{x.name}<div className="meta">{x.sku}</div></td><td className="mono text-right">{x.stock} en stock</td><td className="mono text-right">{x.value === null ? <span className="meta">prix d'achat manquant</span> : tnd(x.value)}</td></tr>)}
+          {r.dormant.map((x) => <tr key={x.id}><td><ProductLink id={x.id} onSaved={onChanged}>{x.name}</ProductLink><div className="meta">{x.sku}</div></td><td className="mono text-right">{x.stock} en stock</td><td className="mono text-right">{x.value === null ? <span className="meta">prix d'achat manquant</span> : tnd(x.value)}</td></tr>)}
           {!r.dormant.length && <tr><td className="meta text-center" style={{ padding: 24 }}>Aucun.</td></tr>}
         </tbody></table>
       </div>
@@ -117,19 +118,20 @@ export default function AdminFinance({ me, view, onView }) {
   const api = useAuthedApi();
   const [range, setRange] = useState(thisMonth);
   const [r, setR] = useState(null);
+  const [tries, setTries] = useState(0); // read again after a product is changed
   const [start, end] = range;
   useEffect(() => {
     if (view !== "profit" || !start || !end || end < start) return undefined;
     let live = true;
     api("get", "/admin/finance/report", undefined, { params: { start, end } }).then((x) => live && setR(x)).catch((e) => live && toast.error(apiError(e)));
     return () => { live = false; };
-  }, [api, view, start, end]);
+  }, [api, view, start, end, tries]);
   return (
     <div data-testid="admin-finance">
       <div className="pills mb-5">{viewsOf("finance", me).map(([k, l]) => <button key={k} className={`pill ${view === k ? "active" : ""}`} onClick={() => onView(k)} data-testid={`finance-view-${k}`}>{l}</button>)}</div>
       {view === "settlements" && <AdminSettlements />}
       {view === "expenses" && <AdminExpenses range={range} setRange={setRange} />}
-      {view === "profit" && <><PeriodPicker range={range} setRange={setRange} />{r ? <Profit r={r} /> : <div className="empty">Chargement…</div>}</>}
+      {view === "profit" && <><PeriodPicker range={range} setRange={setRange} />{r ? <Profit r={r} onChanged={() => setTries((n) => n + 1)} /> : <div className="empty">Chargement…</div>}</>}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAx
 import PeriodPicker, { thisMonth, tick } from "@/pages/admin/PeriodPicker";
 import { downloadCsv } from "@/pages/admin/orderUtils";
 import { useAuthedApi, apiError, fmtDate, imgUrl, tnd, STOCK_REASON_LABELS } from "@/lib/api";
+import ProductLink from "@/pages/admin/ProductLink";
 
 const Stat = ({ k, v, hint }) => <div className="stat"><div className="k">{k}</div><div className="v po-v">{v}</div><div className="meta mt-1">{hint}</div></div>;
 
@@ -38,13 +39,14 @@ export default function AdminCatalogueStats() {
   const api = useAuthedApi();
   const [range, setRange] = useState(thisMonth);
   const [r, setR] = useState(null);
+  const [tries, setTries] = useState(0); // read again after a product is changed
   const [start, end] = range;
   useEffect(() => {
     if (!start || !end || end < start) return undefined;
     let live = true;
     api("get", "/admin/catalogue/stats", undefined, { params: { start, end } }).then((x) => live && setR(x)).catch((e) => live && toast.error(apiError(e)));
     return () => { live = false; };
-  }, [api, start, end]);
+  }, [api, start, end, tries]);
   if (!r) return <div className="empty">Chargement…</div>;
   const { stock: s, purchases: b, sales: v } = r;
   const exportCsv = () => downloadCsv(`statistiques-${r.start}-${r.end}.csv`, [
@@ -96,7 +98,7 @@ export default function AdminCatalogueStats() {
       </div>
       <div className="grid lg:grid-cols-2 gap-4">
         <Table title="Produits les plus vendus" head={["Produit", "Vendus", "Ventes", "Stock"]} empty="Aucune vente sur cette période."
-          rows={v.products.map((x) => [x.id, <div className="flex items-center gap-3">{x.image && <img src={imgUrl(x.image)} alt="" className="w-10 h-10 object-cover rounded-sm bg-white" />}<div>{x.name}<div className="meta">{x.sku}</div></div></div>, x.units, tnd(x.amount), x.stock])} />
+          rows={v.products.map((x) => [x.id, <div className="flex items-center gap-3">{x.image && <img src={imgUrl(x.image)} alt="" className="w-10 h-10 object-cover rounded-sm bg-white" />}<div><ProductLink id={x.id} onSaved={() => setTries((n) => n + 1)}>{x.name}</ProductLink><div className="meta">{x.sku}</div></div></div>, x.units, tnd(x.amount), x.stock])} />
         <Table title="Achats par fournisseur" head={["Fournisseur", "Bons", "Pièces", "Montant"]} empty="Aucun achat sur cette période."
           rows={b.suppliers.map((x) => [x.supplier, x.supplier || "Non précisé", x.orders, x.units, tnd(x.amount)])} />
         <Table title="Ventes par catégorie" head={["Catégorie", "Vendus", "Ventes"]} empty="Aucune vente sur cette période."

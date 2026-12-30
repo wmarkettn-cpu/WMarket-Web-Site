@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { ArrowLeft, Download, FileSpreadsheet, History, Save, Trash2, X } from "lucide-react";
 import { downloadCsv } from "@/pages/admin/orderUtils";
 import { useAuthedApi, apiError, fmtDateTime, imgUrl, tnd } from "@/lib/api";
+import ProductLink from "@/pages/admin/ProductLink";
 
 const COLUMN_LABELS = {
   sku: "Référence", name: "Nom", name_ar: "Nom (arabe)", brand: "Marque", subcategory: "Sous-catégorie", category: "Catégorie", price: "Prix", purchase_price: "Prix d'achat", old_price: "Prix normal (promo)", stock: "Stock", purchase_sold: "Vendu (hors site)", purchase_sold_price: "Prix vendu", low_stock_threshold: "Seuil d'alerte",
@@ -41,7 +42,7 @@ function Report({ report }) {
       </div>
       <div className="panel overflow-auto mb-4" style={{ padding: 0, maxHeight: 420 }}>
         <table className="table"><thead><tr><th>Ligne</th><th>Produit</th><th>Résultat</th><th>Détail</th></tr></thead>
-          <tbody>{rows.map((r) => <tr key={r.line}><td className="mono">{r.line}</td><td>{r.name || "—"}<div className="meta">{r.sku}</div></td><td style={r.result === "error" ? { color: "#ff6b6b" } : undefined}>{RESULT_LABELS[r.result]}</td><td className="text-xs">{r.messages.map((m) => <div key={m}>{m}</div>)}</td></tr>)}</tbody></table>
+          <tbody>{rows.map((r) => <tr key={r.line}><td className="mono">{r.line}</td><td><ProductLink id={r.product_id}>{r.name || "—"}</ProductLink><div className="meta">{r.sku}</div></td><td style={r.result === "error" ? { color: "#ff6b6b" } : undefined}>{RESULT_LABELS[r.result]}</td><td className="text-xs">{r.messages.map((m) => <div key={m}>{m}</div>)}</td></tr>)}</tbody></table>
       </div>
     </div>
   );

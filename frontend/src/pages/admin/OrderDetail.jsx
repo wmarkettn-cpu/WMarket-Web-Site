@@ -7,6 +7,7 @@ import RiskBadge from "@/pages/admin/RiskBadge";
 import DiscountPanel from "@/pages/admin/DiscountPanel";
 import CollectPanel from "@/pages/admin/CollectPanel";
 import ShipmentPanel from "@/pages/admin/ShipmentPanel";
+import ProductLink from "@/pages/admin/ProductLink";
 
 const NO_DELIVERY = { carrier: "", tracking_number: "", tracking_url: "", expected_date: "", note: "" };
 
@@ -34,7 +35,7 @@ function Returns({ order: o, onUpdated }) {
     <form onSubmit={save} className="od-box" data-testid="admin-order-returns">
       {o.items.map((i, k) => (
         <div key={k} className="line items-center gap-3">
-          <span className="min-w-0">{i.name}{i.option && ` · ${i.option}`} <span className="meta">(× {i.qty})</span></span>
+          <span className="min-w-0"><ProductLink id={i.product_id}>{i.name}</ProductLink>{i.option && ` · ${i.option}`} <span className="meta">(× {i.qty})</span></span>
           <span className="flex items-center gap-2 meta">Retourné
             <input className="input" type="number" min={0} max={i.qty} value={qty[k]} style={{ width: 70, padding: "6px 8px" }}
               onChange={(e) => setQty(put(qty, k, i.qty, e.target.value))} data-testid={`admin-order-return-qty-${k}`} />
@@ -274,13 +275,13 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
                 <button className="od-img" onClick={() => setZoom(i)} title="Agrandir l'image"><img src={imgUrl(i.image)} alt={i.name} /></button>
                 <div className="min-w-0">
                   {i.brand && <div className="brand">{i.brand}</div>}
-                  <div className="od-name">{i.name}</div>
+                  <div className="od-name"><ProductLink id={i.product_id}>{i.name}</ProductLink></div>
                   <div className="flex gap-2 flex-wrap items-center mt-1">
                     <button className="ref-chip" onClick={() => copy(itemRef(i), "Référence")} title="Identifiant unique du produit — cliquer pour copier">{itemRef(i)}</button>
                     {i.option && <span className="opt-chip">{i.option}</span>}
                     {i.returned_qty > 0 && <span className="opt-chip">{i.returned_qty} retourné{i.returned_qty > 1 ? "s" : ""}</span>}
                     {i.loyalty_eligible === false && <span className="meta">sans points</span>}
-                    <a className="meta od-link" href={`/produit/${i.product_id}`} target="_blank" rel="noreferrer">Fiche <ExternalLink size={11} /></a>
+                    <a className="meta od-link" href={`/produit/${i.product_id}`} target="_blank" rel="noreferrer">Boutique <ExternalLink size={11} /></a>
                   </div>
                 </div>
                 <div className="text-right mono whitespace-nowrap">
@@ -375,7 +376,7 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
           <div className="zoom-box" onClick={(e) => e.stopPropagation()}>
             <img src={imgUrl(zoom.image)} alt={zoom.name} />
             <div className="flex justify-between items-center gap-3 mt-3">
-              <div><div className="od-name">{zoom.name}{zoom.option && ` · ${zoom.option}`}</div><span className="ref-chip">{itemRef(zoom)}</span></div>
+              <div><div className="od-name"><ProductLink id={zoom.product_id}>{zoom.name}</ProductLink>{zoom.option && ` · ${zoom.option}`}</div><span className="ref-chip">{itemRef(zoom)}</span></div>
               <button className="icon-btn" onClick={() => setZoom(null)}><X size={16} /></button>
             </div>
           </div>

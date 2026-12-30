@@ -5,6 +5,7 @@ import { useAuthedApi, tnd, imgUrl, GOUVERNORATS, apiError } from "@/lib/api";
 import DeliveryChoice, { useDelivery } from "@/components/shop/DeliveryChoice";
 import LocalityPicker from "@/components/shop/LocalityPicker";
 import { notifFailures } from "@/pages/admin/orderUtils";
+import ProductLink from "@/pages/admin/ProductLink";
 
 const Field = ({ label, children }) => <div className="field"><label>{label}</label>{children}</div>;
 const BLANK = { full_name: "", phone: "", city: "Tunis", delegation: "", locality: "", postal_code: "", address: "", locality_id: null, note: "" };
@@ -60,6 +61,10 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
   const update = (k, change) => setLines(lines.map((l, j) => (j === k ? { ...l, ...change } : l)));
   const remove = (k) => setLines(lines.filter((_, j) => j !== k));
 
+  // Changed from its page: the line must show the price and stock the order will use
+  const refresh = (id) => api("get", `/products/${id}`)
+    .then((p) => setLines((all) => all.map((l) => (l.product.id === id ? { ...l, product: p } : l))))
+    .catch(() => toast.warning("Ce produit n'est plus en vente : retire-le de la commande"));
   const subtotal = lines.reduce((s, l) => s + l.product.price * l.qty, 0);
   const choice = useDelivery(customer.city, subtotal);
   const { way, fee: delivery } = choice;
@@ -123,7 +128,7 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
                 {lines.map((l, k) => (
                   <div key={`${l.product.id}-${k}`} className="flex gap-3 items-center py-2 border-b border-[var(--ligne)]" data-testid={`admin-new-order-line-${k}`}>
                     <img src={imgUrl(l.product.images?.[0])} alt="" className="w-10 h-10 object-cover rounded-sm" />
-                    <div className="flex-1 min-w-0 text-sm">{l.product.name}<div className="meta">{tnd(l.product.price)} · {l.product.stock} en stock</div></div>
+                    <div className="flex-1 min-w-0 text-sm"><ProductLink id={l.product.id} onSaved={() => refresh(l.product.id)}>{l.product.name}</ProductLink><div className="meta">{tnd(l.product.price)} · {l.product.stock} en stock</div></div>
                     {(l.product.options?.length > 0 || l.option) && (
                       <select className="input" style={{ width: 90, padding: "6px 8px" }} value={l.option} onChange={(e) => update(k, { option: e.target.value })} aria-label="Option">
                         {/* a pre-order may ask for a size the product does not list */}

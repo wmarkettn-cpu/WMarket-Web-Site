@@ -9,6 +9,7 @@ import { API, useAuthedApi, apiError, imgUrl, tnd, fmtDate, fmtDateTime, todayTn
 import ProductForm from "@/pages/admin/ProductForm";
 import ImportProducts from "@/pages/admin/ImportProducts";
 import { productRef } from "@/pages/admin/orderUtils";
+import ProductLink from "@/pages/admin/ProductLink";
 
 const NO_FILTERS = { q: "", category: "", subcategory: "", status: "", stock: "", promo: "", purchase_order: "", sort: "new" };
 const STATUS_TABS = [["", "Catalogue"], ["active", "Actifs"], ["inactive", "Inactifs"], ["archived", "Archivés"]];
@@ -69,6 +70,36 @@ function Pager({ data, page, setPage, pageSize, setPageSize }) {
   );
 }
 
+/** The photos of a product in large, one at a time. */
+function PhotoZoom({ product: p, onClose }) {
+  const [at, setAt] = useState(0);
+  const n = p.images.length;
+  const go = useCallback((step) => setAt((i) => (i + step + n) % n), [n]);
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") onClose(); else if (e.key === "ArrowLeft") go(-1); else if (e.key === "ArrowRight") go(1); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, go]);
+  return (
+    <div className="modal" style={{ alignItems: "center" }} onClick={onClose}>
+      <div className="zoom-box" role="dialog" aria-modal="true" aria-label={`Photo de ${p.name}`} onClick={(e) => e.stopPropagation()} data-testid="product-photo-zoom">
+        <img src={imgUrl(p.images[at])} alt={p.name} />
+        <div className="flex justify-between items-center gap-3 mt-3">
+          <div className="min-w-0"><div className="od-name">{p.name}</div><div className="meta">{p.sku || productRef(p.id)}</div></div>
+          <div className="flex items-center gap-2">
+            {n > 1 && <>
+              <button className="icon-btn sm" onClick={() => go(-1)} title="Photo précédente"><ChevronLeft size={15} /></button>
+              <span className="mono text-sm" data-testid="product-photo-count">{at + 1} / {n}</span>
+              <button className="icon-btn sm" onClick={() => go(1)} title="Photo suivante" data-testid="product-photo-next"><ChevronRight size={15} /></button>
+            </>}
+            <button className="icon-btn sm" autoFocus onClick={onClose} title="Fermer" data-testid="product-photo-close"><X size={15} /></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function AdminProducts({ onOpenPurchase }) {
   const api = useAuthedApi();
   const [data, setData] = useState(null);
@@ -77,6 +108,8 @@ export default function AdminProducts({ onOpenPurchase }) {
   const [orders, setOrders] = useState([]); // purchase orders: [{id, reference, supplier}]
   const [editing, setEditing] = useState(null);
   const [importing, setImporting] = useState(false);
+  const [zoomed, setZoomed] = useState(null); // product whose photos are shown in large
+  const closeZoom = useCallback(() => setZoomed(null), []);
   const [flt, setFlt] = useState(NO_FILTERS);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -256,20 +289,21 @@ export default function AdminProducts({ onOpenPurchase }) {
 
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
-          <thead><tr><th></th><th></th><th>Produit</th><th>Catégorie</th><th>Prix</th><th>Achat</th><th>Stock</th><th>Ventes</th><th>Statut</th><th>Modifié</th><th></th></tr></thead>
+          <thead><tr><th></th><th></th><th>Produit</th><th>Pointure</th><th>Catégorie</th><th>Prix</th><th>Achat</th><th>Stock</th><th>Ventes</th><th>Statut</th><th>Modifié</th><th></th></tr></thead>
           <tbody>
             {items.map((p) => {
               const archived = p.status === "archived";
               return (
                 <tr key={p.id} className={`product-row ${p.status} ${selected.has(p.id) ? "selected" : ""}`} data-testid={`admin-product-row-${p.id}`}>
                   <td><input type="checkbox" className="order-check" checked={selected.has(p.id)} onChange={() => toggle(p.id)} aria-label={`Sélectionner ${p.name}`} /></td>
-                  <td><img src={imgUrl(p.images?.[0])} alt="" className="w-12 h-12 object-cover rounded-sm bg-white" />{p.images?.length > 1 && <div className="meta text-center">{p.images.length} img</div>}</td>
-                  <td>
+                  <td>{p.images?.[0] && <button type="button" style={{ cursor: "zoom-in", minWidth: 48 }} onClick={() => setZoomed(p)} title="Agrandir la photo" data-testid={`admin-product-photo-${p.id}`}><img src={imgUrl(p.images[0])} alt="" className="w-12 h-12 object-cover rounded-sm bg-white" /></button>}{p.images?.length > 1 && <div className="meta text-center">{p.images.length} img</div>}</td>
+                  <td style={{ minWidth: 170 }}>
                     <div className="brand">{p.brand}</div>
-                    {p.name}
+                    <ProductLink id={p.id} onSaved={load}>{p.name}</ProductLink>
                     {p.name_ar && <div className="meta" dir="rtl" lang="ar">{p.name_ar}</div>}
                     <div className="meta mt-1" title="Référence / SKU, visible dans les commandes">{p.sku || productRef(p.id)}{p.featured && " · ★ en avant"}</div>
                   </td>
+                  <td data-testid={`admin-product-sizes-${p.id}`}>{p.options?.length ? <div className="flex gap-1 flex-wrap" style={{ maxWidth: 170 }}>{p.options.map((o) => <span key={o} className="opt-chip">{o}</span>)}</div> : <span className="meta">—</span>}</td>
                   <td className="meta">{cats.find((c) => c.slug === p.category)?.name}{p.subcategory && <div>› {p.subcategory}</div>}</td>
                   <td className="whitespace-nowrap"><PriceCell p={p} /></td>
                   <td className="whitespace-nowrap">
@@ -296,13 +330,14 @@ export default function AdminProducts({ onOpenPurchase }) {
                 </tr>
               );
             })}
-            {data && !items.length && <tr><td colSpan={11} className="meta text-center" style={{ padding: 24 }}>Aucun produit ne correspond aux filtres</td></tr>}
-            {!data && <tr><td colSpan={11} className="meta text-center" style={{ padding: 24 }}>Chargement…</td></tr>}
+            {data && !items.length && <tr><td colSpan={12} className="meta text-center" style={{ padding: 24 }}>Aucun produit ne correspond aux filtres</td></tr>}
+            {!data && <tr><td colSpan={12} className="meta text-center" style={{ padding: 24 }}>Chargement…</td></tr>}
           </tbody>
         </table>
       </div>
       <Pager data={data} page={page} setPage={setPage} pageSize={pageSize} setPageSize={setPageSize} />
 
+      {zoomed && <PhotoZoom product={zoomed} onClose={closeZoom} />}
       {editing && <ProductForm product={editing} cats={cats} purchaseOrders={orders} subcategories={data?.subcategories} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
       {importing && <ImportProducts cats={cats} purchaseOrders={orders} onClose={() => setImporting(false)} onSaved={() => { setImporting(false); load(); }} />}
     </div>

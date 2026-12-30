@@ -123,6 +123,7 @@ async def save_report(db, rows: List[dict], filename: str, sheet: str, duplicate
     doc = {"id": str(uuid.uuid4()), "at": now_iso(), "by": by, "filename": filename, "sheet": sheet, "duplicates": duplicates,
            "purchase_order": po and {"id": po["id"], "reference": po["reference"]}, "counts": counts(rows),
            "rows": [{"line": r["line"], "sku": r["product"].get("sku") or "", "name": r["product"].get("name") or "", "result": r["action"],
+                     "product_id": r["doc"]["id"] if r["action"] == "create" else r.get("product_id") if r["action"] != "error" else None,
                      "messages": r["errors"] + r["warnings"]} for r in rows]}
     await db.import_reports.insert_one(dict(doc))
     old = await db.import_reports.find({}, {"_id": 1}).sort("at", -1).skip(MAX_REPORTS).to_list(None)

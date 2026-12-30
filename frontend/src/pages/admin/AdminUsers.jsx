@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { X, Search, RefreshCw, Download, ChevronLeft, ChevronRight, Ban, CheckCircle2, StickyNote, ShieldCheck, Award, Plus, Minus } from "lucide-react";
 import { useAuthedApi, apiError, tnd, pts, fmtDate, fmtDateTime, can, ROLE_LABELS, AUDIT_LABELS, STATUS_LABELS, LOYALTY_TX_LABELS, PRODUCT_STATUS_LABELS } from "@/lib/api";
 import { viewsOf } from "@/pages/admin/views";
+import ProductLink from "@/pages/admin/ProductLink";
 
 const SORTS = [["new", "Inscription récente"], ["old", "Inscription ancienne"], ["active", "Activité récente"], ["spent", "Montant dépensé"], ["orders", "Nombre de commandes"], ["name", "Nom (A-Z)"]];
 const ROLE_FILTERS = [["", "Tous"], ["member", "Clients"], ["staff", "Équipe"], ["admin", "Admins"], ["preparateur", "Préparateurs"], ["service_client", "Service client"], ["superadmin", "Super admins"]];
@@ -284,7 +285,7 @@ function AuditLog() {
                 <td>{AUDIT_LABELS[e.action] || e.action}</td>
                 <td>{e.actor_email}{e.actor_role !== "system" && <div><RoleBadge role={e.actor_role} /></div>}</td>
                 <td>{e.target_email || e.target_id || "—"}</td>
-                <td className="meta">{auditText(e)}</td>
+                <td className="meta"><ProductLink id={e.action === "product.delete" ? "" : e.details?.product_id}>{auditText(e)}</ProductLink></td>
               </tr>
             ))}
             {data && !data.items.length && <tr><td colSpan={5} className="meta text-center">Aucune action.</td></tr>}

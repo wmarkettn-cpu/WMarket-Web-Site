@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { ArrowLeft, FileSpreadsheet, FileText, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, STATUS_LABELS, PURCHASE_STATUS_LABELS, SALE_STATE_LABELS, OUTSIDE_SALE } from "@/lib/api";
 import ImportProducts from "@/pages/admin/ImportProducts";
+import ProductLink from "@/pages/admin/ProductLink";
 
 const URL = "/admin/purchase-orders";
 const NO_ORDER = "none"; // the products that are in no purchase order
@@ -119,7 +120,7 @@ function AddProducts({ order, onClose, onSaved }) {
                 <tr key={p.id} onClick={() => toggle(p.id)} style={{ cursor: "pointer" }}>
                   <td><input type="checkbox" className="order-check" checked={picked.has(p.id)} onChange={() => toggle(p.id)} onClick={(e) => e.stopPropagation()} aria-label={`Sélectionner ${p.name}`} /></td>
                   <td><img src={imgUrl(p.images?.[0])} alt="" className="w-10 h-10 object-cover rounded-sm bg-white" /></td>
-                  <td>{p.name}<div className="meta">{[p.sku, p.purchase_order_ref && `actuellement dans ${p.purchase_order_ref}`].filter(Boolean).join(" · ")}</div></td>
+                  <td><ProductLink id={p.id}>{p.name}</ProductLink><div className="meta">{[p.sku, p.purchase_order_ref && `actuellement dans ${p.purchase_order_ref}`].filter(Boolean).join(" · ")}</div></td>
                   <td className="mono whitespace-nowrap">{tnd(p.price)}</td>
                   <td className="meta whitespace-nowrap">{p.stock} en stock</td>
                 </tr>
@@ -240,8 +241,8 @@ function Detail({ id, suppliers, onBack }) {
           <tbody>
             {shown.map((p) => (
               <tr key={p.id} data-testid={`purchase-line-${p.id}`}>
-                <td><img src={imgUrl(p.image)} alt="" className="w-12 h-12 object-cover rounded-sm bg-white" /></td>
-                <td><div className="brand">{p.brand}</div>{p.name}<div className="meta">{p.sku}</div></td>
+                <td>{p.image && <ProductLink id={p.id} onSaved={load}><img src={imgUrl(p.image)} alt="" className="w-12 h-12 object-cover rounded-sm bg-white" /></ProductLink>}</td>
+                <td><div className="brand">{p.brand}</div><ProductLink id={p.id} onSaved={load}>{p.name}</ProductLink><div className="meta">{p.sku}</div></td>
                 {real && <><CostCells line={p} onSave={saveLine} /><td className="mono whitespace-nowrap">{p.purchase_price == null ? "—" : tnd(p.purchase_total)}</td></>}
                 <td className="mono whitespace-nowrap">{tnd(p.price)}</td>
                 <td><span className={`status sale-${p.sale_state}`}>{SALE_STATE_LABELS[p.sale_state]}</span><div className="meta mt-1 whitespace-nowrap">{p.sold_qty} vendu(s) · {p.stock} en stock</div></td>
