@@ -31,10 +31,13 @@ arrive, ou une fois par jour (`CRON_SECRET` doit être défini). Un refus défin
 | Crédit accordé ou refusé, paiement reçu, nouvelles dates | - | site, e-mail, WhatsApp |
 | Échéance proche ou en retard (une fois par jour) | e-mail récapitulatif | site, e-mail, WhatsApp |
 | Message écrit dans la fiche du crédit | - | site, e-mail |
+| Campagne lancée dans **Admin > Crédits > Relances** | - | site, e-mail, WhatsApp, au choix |
 
 - Les notifications du site n'existent que pour les clients qui ont un compte.
 - WhatsApp a besoin des six nouveaux modèles `wmarket_credit_…` : envoie-les à Meta avec le bouton des modèles, puis attends leur accord.
 - Peuvent demander un crédit en ligne : les clients livrés dans une ville ouverte (Kelibia par défaut, voir **Réglages**) et ceux de la liste **Admin > Crédits > Clients autorisés**.
+- Une campagne écrit une fois à chaque client, avec le bilan de ses propres crédits (modèle WhatsApp `wmarket_credit_bilan`) ou un message libre. Si la page est fermée pendant l'envoi, il se reprend dans « Dernières campagnes », sans écrire deux fois au même client.
+- Un client sans e-mail ni compte se relance avec le bouton WhatsApp de sa ligne : le message est prêt, il reste à l'envoyer.
 - Les délais des rappels se règlent dans **Admin > Crédits > Réglages**. Ils partent avec la tâche quotidienne (`CRON_SECRET` doit être défini).
 
 ## Répondre aux clients sur WhatsApp

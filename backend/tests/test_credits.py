@@ -565,3 +565,109 @@ def test_credit_without_order_for_an_article_not_on_the_site(api):
     direct(403, amount=1)
     api.as_(PREP)
     direct(403)
+
+
+def three(api):
+    """Late and due again soon (Hela), due today (Sami), no date (Nour), and a settled credit of Hela."""
+    late = backdate(api, accept(api, new(api), mode="echeancier", installments=rows((10, 54), (40, 54))), (-40, 54), (5, 54))
+    today = accept(api, new(api, full_name="Sami", phone="55666777"), due_date=d())
+    free = accept(api, new(api, full_name="Nour", phone="99888777"))
+    done = pay(api, accept(api, new(api)), 108)
+    return late, today, free, done
+
+
+def test_filters_of_the_two_lists(api):
+    late, today, free, done = three(api)
+    asked = new(api, full_name="Ali", phone="44555666")
+
+    def numbers(**params):
+        return [c["number"] for c in ok(api.get(URL, params=params))["items"]]
+    r = ok(api.get(URL, params={"status": "ouvert", "sort": "due"}))
+    assert [c["number"] for c in r["items"]] == [asked["number"], late["number"], today["number"], free["number"]]  # settled left out, urgent first
+    assert (r["total"], r["hidden"], r["due_clients"], r["counts"]["ouvert"], r["counts"]["soldee"]) == (4, 1, 2, 4, 1)
+    assert r["totals"] == {"amount": 324, "paid": 0, "balance": 324, "late_amount": 54}
+    assert len(numbers()) == 5 and numbers(status="soldee") == [done["number"]]
+    assert set(numbers(due="venue")) == {late["number"], today["number"]} and numbers(due="aujourdhui") == [today["number"]]
+    assert set(numbers(due="7")) == {late["number"], today["number"]} and numbers(due="sans_date") == [free["number"]]
+    assert numbers(age="31-60") == [late["number"]] and numbers(age="1-30") == []
+    assert numbers(kind="article") == [] and len(numbers(kind="commande")) == 5 and numbers(start=d(1)) == [] and len(numbers(start=d(), end=d())) == 5
+    assert len(numbers(least=108)) == 3 and numbers(sort="-client")[0] == today["number"]
+    assert api.get(URL, params={"due": "x"}).status_code == 422
+
+    def clients(**params):
+        return ok(api.get(f"{URL}/clients/table", params=params))
+    ok(api.post(f"{URL}/clients", json={"name": "Zero", "phone": "21000000", "limit": 0}), 201)
+    t = clients()
+    assert [x["name"] for x in t["items"]] == ["Hela", "Sami", "Nour"] and (t["hidden"], t["all"]) == (2, 5)  # nothing owed: left out
+    hela = t["items"][0]
+    assert (hela["active"], hela["granted"], hela["paid"], hela["balance"], hela["due_now"], hela["next_due"]) == (1, 216, 108, 108, 54, {"due": d(5), "amount": 54})
+    assert t["totals"]["balance"] == 324 and t["counts"]["venue"] == 2 and t["counts"]["zero"] == 2
+    assert [x["name"] for x in clients(situation="sans_date")["items"]] == ["Nour"] and {x["name"] for x in clients(situation="zero")["items"]} == {"Ali", "Zero"}
+    assert clients(account="avec")["items"] == [] and [x["name"] for x in clients(sort="-name")["items"]] == ["Sami", "Nour", "Hela"]
+    assert clients(q="zero")["hidden"] == 1
+
+
+def test_statistics_of_a_period_and_every_export(api):
+    late, *_ = three(api)
+    do(api, late, "waive", amount=4, reason="Geste")
+    s = ok(api.get(f"{URL}/stats", params={"start": d(), "end": d()}))
+    p = s["period"]
+    assert (p["granted"], p["count"], p["average"], p["paid"], p["payments"], p["waived"], p["closed"], p["days_to_pay"]) == (432, 4, 108, 108, 1, 4, 1, 0)
+    assert p["methods"] == [{"method": "especes", "count": 1, "amount": 108}]
+    assert {f["key"]: f["amount"] for f in s["forecast"]} == {"retard": 54, "7": 158, "30": 0, "60": 0, "90": 0, "plus": 0, "sans_date": 108}
+    assert sum(f["amount"] for f in s["forecast"]) == s["balance"] == 320 and s["today"] == 108
+    assert ok(api.get(f"{URL}/stats", params={"start": d(1)}))["period"]["count"] == 0
+    for path, params in (("export", {"status": "ouvert", "sort": "due"}), ("export", {"client_id": late["client_id"]}), ("clients/export", {}), ("stats/export", {"start": d()}),
+                         ("campaigns/export", {"target": "venue"}), ("export", {"format": "pdf"}), ("clients/export", {"format": "pdf", "situation": ""})):
+        r = api.get(f"{URL}/{path}", params=params)
+        assert r.status_code == 200, r.text
+        if params.get("format") == "pdf":
+            assert r.content.startswith(b"%PDF-")
+            continue
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            strings = z.read("xl/sharedStrings.xml").decode()
+        assert path == "stats/export" or late["client_name"] in strings
+        assert ("Nour" in strings) == (path != "campaigns/export" and "client_id" not in params)
+    api.as_(PREP)
+    for path in ("stats", "stats/export", "clients/table", "clients/export", "campaigns", "campaigns/export"):
+        assert api.get(f"{URL}/{path}").status_code == 403
+
+
+def test_campaign_to_the_clients_whose_date_has_come(api, monkeypatch):
+    late, today, free, _ = three(api)
+    mails = []
+    monkeypatch.setattr(server, "run_notifications", REAL_SEND)
+    monkeypatch.setattr(notify, "email_enabled", lambda: True)
+    monkeypatch.setattr(notify, "send_email", lambda to, *x: mails.append((to, x)) or {"channel": "email", "to": to, "ok": True})
+    ok(api.put(f"{URL}/clients/{late['client_id']}", json={"name": "Hela", "phone": "22333444", "email": "hela@x.tn"}))
+    r = ok(api.get(f"{URL}/campaigns"))
+    assert [(c["name"], c["due_now"], c["problems"]["email"], c["last_notice"]) for c in r["clients"]] == [("Hela", 54, "", None), ("Sami", 108, "aucune adresse e-mail sur la fiche", None)]
+    assert "54 DT en retard" in r["clients"][0]["text"] and r["campaigns"] == []
+    everyone = [late["client_id"], today["client_id"], free["client_id"]]
+
+    def create(code=201, **body):
+        return ok(api.post(f"{URL}/campaigns", json={"target": "venue", "kind": "bilan", "channels": ["email", "whatsapp"], "client_ids": everyone, **body}), code)
+    c = create()
+    assert [x["name"] for x in c["clients"]] == ["Hela", "Sami"] and c["counts"]["en_attente"] == 2 and mails == []  # no date: not concerned
+    c = ok(api.post(f"{URL}/campaigns/{c['id']}/send"))
+    assert [(x["state"], x["via"]) for x in c["clients"]] == [("envoye", ["email"]), ("echec", [])] and "aucune adresse" in c["clients"][1]["error"]
+    ok(api.post(f"{URL}/campaigns/{c['id']}/send"))
+    assert [m[0] for m in mails] == ["hela@x.tn"]  # once, whatever the number of calls
+    r = ok(api.get(f"{URL}/campaigns"))
+    assert r["clients"][0]["last_notice"] and r["campaigns"][0]["counts"]["envoye"] == 1
+    # Written by hand on WhatsApp
+    ok(api.post(f"{URL}/clients/{today['client_id']}/opened"))
+    assert ok(api.get(f"{URL}/campaigns"))["clients"][1]["last_notice"]
+    # Paid between the two steps: nothing leaves
+    c = create(client_ids=[late["client_id"]])
+    pay(api, ok(api.get(f"{URL}/{late['id']}")), 54, notify=False)
+    n = len(mails)
+    assert ok(api.post(f"{URL}/campaigns/{c['id']}/send"))["clients"][0]["state"] == "ignore" and len(mails) == n
+    # Free words: WhatsApp only takes them within 24 hours
+    c = create(kind="libre", text="Fermé lundi", target="doit", client_ids=[late["client_id"]])
+    assert ok(api.post(f"{URL}/campaigns/{c['id']}/send"))["clients"][0]["via"] == ["email"] and "Fermé lundi" in mails[-1][1][2]
+    create(400, kind="libre", text=" ")
+    create(409, client_ids=["x"])
+    create(422, channels=[])
+    assert api.post(f"{URL}/campaigns/x/send").status_code == 404
+    assert api.as_(PREP).post(f"{URL}/campaigns/{c['id']}/send").status_code == 403

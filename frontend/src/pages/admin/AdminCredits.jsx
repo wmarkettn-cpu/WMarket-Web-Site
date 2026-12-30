@@ -1,20 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Download, FileText, MessageCircle, Plus, Search, Send, Trash2, Upload, X } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { BellRing, Download, FileText, MessageCircle, Plus, Search, Send, Trash2, X } from "lucide-react";
 import { useAuthedApi, can, apiError, fmtDate, tnd, todayTn, CREDIT_STATUS_LABELS, CREDIT_TONES, STATUS_LABELS } from "@/lib/api";
 import CreditDetail, { CREDITS_URL as URL, SentMessages, saveBlob } from "@/pages/admin/CreditDetail";
+import CreditCampaigns from "@/pages/admin/CreditCampaigns";
 import CreditImport from "@/pages/admin/CreditImport";
+import { ClientsView, CREDIT_FILTERS, CreditsView, Due, given, Paid, useExport } from "@/pages/admin/CreditLists";
+import CreditStats from "@/pages/admin/CreditStats";
 import DirectCredit from "@/pages/admin/DirectCredit";
-import { tick } from "@/pages/admin/PeriodPicker";
 import { notifFailures, notifSentVia, waPhone } from "@/pages/admin/orderUtils";
 import { viewsOf } from "@/pages/admin/views";
 
 const NO_CLIENT = { name: "", phone: "", email: "", address: "", note: "", user_id: null, limit: null, blocked: false, allowed: false };
-const AGES = { "1-30": "1 à 30 jours", "31-60": "31 à 60 jours", "61-90": "61 à 90 jours", "90+": "Plus de 90 jours" };
 
-const Modal = ({ title, onClose, children, testid }) => (
-  <div className="modal" style={{ zIndex: 70 }}><div className="modal-box" data-testid={testid}>
+const Modal = ({ title, onClose, children, testid, wide }) => (
+  <div className="modal" style={{ zIndex: 70 }}><div className={`modal-box ${wide ? "modal-wide" : ""}`} data-testid={testid}>
     <div className="modal-head"><h3>{title}</h3><button type="button" onClick={onClose} title="Fermer"><X size={20} /></button></div>
     <div style={{ padding: 22 }}>{children}</div>
   </div></div>
@@ -59,68 +59,6 @@ function OrderCredit({ onCreated }) {
         </div>
       ))}
       {list?.length === 0 && <div className="meta">Aucune commande possible. Une commande annulée, déjà encaissée ou déjà à crédit n'apparaît pas.</div>}
-    </>
-  );
-}
-
-function CreditTable({ items, onOpen }) {
-  return (
-    <div className="panel overflow-x-auto" style={{ padding: 0 }}>
-      <table className="table">
-        <thead><tr><th>Crédit</th><th>Client</th><th>État</th><th>Prochaine échéance</th><th className="text-right">Montant</th><th className="text-right">Réglé</th><th className="text-right">Reste</th></tr></thead>
-        <tbody>
-          {items.map((c) => (
-            <tr key={c.id} className="user-row" onClick={() => onOpen(c.id)} data-testid={`credit-row-${c.number}`}>
-              <td><button className="mono y" style={{ fontWeight: 700 }}>{c.number}</button><div className="meta">{c.order_number || c.article}</div></td>
-              <td>{c.client_name}<div className="meta mono">{c.client_phone}</div></td>
-              <td><span className={`status ${CREDIT_TONES[c.status]}`}>{CREDIT_STATUS_LABELS[c.status]}</span></td>
-              <td>{c.late_amount > 0 ? <span className="status risk-high">{tnd(c.late_amount)} en retard</span> : c.next_due ? <>{fmtDate(c.next_due.due)}<div className="meta">{tnd(c.next_due.amount)}</div></> : <span className="meta">{c.status === "active" ? "Libre" : "—"}</span>}</td>
-              {c.status === "demande" ? <td colSpan={3} className="mono text-right meta">commande de {tnd(c.order_total)}{c.split && ` · en ${c.split} fois`}</td>
-                : [c.amount, c.paid, c.balance].map((n, i) => <td key={i} className="mono text-right whitespace-nowrap">{tnd(n)}</td>)}
-            </tr>
-          ))}
-          {!items.length && <tr><td colSpan={7} className="meta text-center" style={{ padding: 24 }}>Aucun crédit ne correspond.</td></tr>}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-const Tip = ({ active, payload }) => (active && payload?.length ? (
-  <div className="chart-tip"><b>{tick(payload[0].payload.month)}</b>{payload.map((p) => <div className="line" key={p.dataKey}><span><i style={{ background: p.color }} />{p.name}</span><b>{tnd(p.value)}</b></div>)}</div>
-) : null);
-
-function Stats({ s, onClient }) {
-  return (
-    <>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4" data-testid="credit-stats">
-        {[["Crédits accordés", tnd(s.granted), `${s.count} crédit(s)`], ["Montants réglés", tnd(s.paid), `${s.rate} % de ce qui est dû`], ["Remises", tnd(s.waived), "retirées de la dette"],
-          ["À recevoir sous 7 jours", tnd(s.soon), `${s.soon_count} échéance(s)`]].map(([k, v, sub]) => <div className="stat" key={k}><div className="k">{k}</div><div className="v po-v">{v}</div><div className="meta mt-1">{sub}</div></div>)}
-      </div>
-      <div className="panel mb-4">
-        <h4 className="display mb-3" style={{ fontSize: 16 }}>Accordé et réglé, par mois (DT)</h4>
-        <div className="viz" role="img" aria-label="Crédits accordés et montants réglés sur 12 mois">
-          <ResponsiveContainer width="100%" height={240}>
-            <BarChart data={s.by_month} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} barGap={2}>
-              <CartesianGrid vertical={false} stroke="var(--ligne)" />
-              <XAxis dataKey="month" tickFormatter={tick} tick={{ fill: "var(--gris)", fontSize: 11 }} tickLine={false} axisLine={{ stroke: "var(--ligne)" }} minTickGap={12} />
-              <YAxis tickFormatter={(n) => Number(n).toLocaleString("fr-TN")} tick={{ fill: "var(--gris)", fontSize: 11 }} tickLine={false} axisLine={false} width={56} />
-              <Tooltip content={<Tip />} cursor={{ fill: "var(--ligne)", fillOpacity: 0.35 }} />
-              <Legend iconType="square" iconSize={9} formatter={(v) => <span style={{ color: "var(--texte-2)", fontSize: 12 }}>{v}</span>} />
-              <Bar dataKey="granted" name="Accordé" fill="var(--viz-1)" maxBarSize={20} radius={[4, 4, 0, 0]} isAnimationActive={false} />
-              <Bar dataKey="paid" name="Réglé" fill="var(--viz-2)" maxBarSize={20} radius={[4, 4, 0, 0]} isAnimationActive={false} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-        <details className="mt-3"><summary className="meta" style={{ cursor: "pointer" }}>Voir les chiffres</summary>
-          <table className="table"><thead><tr><th>Mois</th><th className="text-right">Accordé</th><th className="text-right">Réglé</th></tr></thead><tbody>{s.by_month.map((m) => <tr key={m.month}><td>{tick(m.month)}</td><td className="mono text-right">{tnd(m.granted)}</td><td className="mono text-right">{tnd(m.paid)}</td></tr>)}</tbody></table></details>
-      </div>
-      <div className="grid lg:grid-cols-2 gap-4">
-        <div className="panel"><h4 className="display mb-3" style={{ fontSize: 16 }}>Retards par ancienneté</h4>{Object.entries(AGES).map(([k, l]) => <div className="line" key={k}><span>{l}</span><span className="mono">{tnd(s.ages[k])}</span></div>)}</div>
-        <div className="panel"><h4 className="display mb-3" style={{ fontSize: 16 }}>Clients qui doivent le plus</h4>
-          {s.debtors.map((d) => <div className="line" key={d.id}><button className="y" onClick={() => onClient(d.id)}>{d.name}</button><span className="mono">{tnd(d.balance)}{d.late > 0 && <span className="meta"> dont {tnd(d.late)} en retard</span>}</span></div>)}
-          {!s.debtors.length && <div className="meta">Personne ne doit rien.</div>}</div>
-      </div>
     </>
   );
 }
@@ -220,7 +158,9 @@ function ClientNotice({ c, onSent }) {
 
 function ClientFile({ id, onClose, onOpen, onEdit, onGone, onCredit }) {
   const api = useAuthedApi();
+  const save = useExport();
   const [c, setC] = useState(null);
+  const [shown, setShown] = useState("ouvert"); // ouvert | soldee | "" (all)
   useEffect(() => { api("get", `${URL}/clients/${id}`).then(setC).catch((e) => { toast.error(apiError(e)); onClose(); }); }, [api, id]); // eslint-disable-line react-hooks/exhaustive-deps
   const statement = async () => { try { saveBlob(await api("get", `${URL}/clients/${id}/statement`, undefined, { responseType: "blob" }), `releve-${c.name}-${todayTn()}.pdf`); } catch { toast.error("Relevé indisponible"); } };
   const remove = async () => {
@@ -228,62 +168,49 @@ function ClientFile({ id, onClose, onOpen, onEdit, onGone, onCredit }) {
     try { await api("delete", `${URL}/clients/${id}`); toast.success("Fiche supprimée"); onGone(); } catch (e) { toast.error(apiError(e)); }
   };
   if (!c) return null;
+  const isOpen = (x) => x.status === "demande" || (x.status === "active" && x.balance > 0);
+  const groups = [["ouvert", "En cours", isOpen], ["soldee", "Soldés", (x) => x.status === "soldee"], ["", "Tous", () => true]];
+  const list = c.credits.filter(groups.find(([k]) => k === shown)[2]);
   return (
-    <Modal title={c.name} onClose={onClose} testid="credit-client-file">
+    <Modal wide title={c.name} onClose={onClose} testid="credit-client-file">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4" data-testid="credit-client-figures">
+        {[["Accordé", tnd(c.granted), `${c.credits.length} crédit(s)`], ["Réglé", tnd(c.paid), c.waived > 0 ? `${tnd(c.waived)} de remises` : ""], ["Doit", tnd(c.balance), `${c.active} en cours`],
+          ["En retard", tnd(c.late_amount), c.late_since ? `depuis le ${fmtDate(c.late_since)}` : "aucun retard"]].map(([k, v, sub]) => <div className="stat" key={k} style={{ padding: 14 }}><div className="k">{k}</div><div className="v po-v" style={{ fontSize: 20 }}>{v}</div><div className="meta mt-1">{sub}</div></div>)}
+      </div>
       <div className="od-box mb-4">
         <span className="tag-note admin">{c.user_id ? "Avec compte" : "Sans compte"}</span> {c.allowed && <span className="tag-note">Peut demander un crédit</span>} {c.blocked && <span className="status risk-high">Crédit bloqué</span>}
         <div className="mono mt-2">{c.phone}</div>
         <div className="meta">{[c.email, c.address].filter(Boolean).join(" · ")}</div>
         {c.note && <div className="od-note mt-2" style={{ whiteSpace: "pre-line" }}>{c.note}</div>}
         {c.same_phone.map((x) => <div key={x.id} className="od-note mt-2">Même téléphone que la fiche « {x.name} », qui doit {tnd(x.balance)}.</div>)}
-        <div className="line mt-2"><span>Doit actuellement</span><b>{tnd(c.balance)}</b></div>
+        {c.next_due && <div className="line mt-2"><span>Prochaine échéance</span><span>{tnd(c.next_due.amount)} le {fmtDate(c.next_due.due)}</span></div>}
         <div className="line"><span>Plafond</span><span>{c.limit === null ? "Aucun" : `${tnd(c.limit)} · disponible ${tnd(c.available)}`}</span></div>
       </div>
       <div className="flex gap-2 flex-wrap mb-4">
         <button className="btn btn-primary btn-sm" onClick={() => onEdit(c.id)} data-testid="credit-client-edit">Modifier</button>
         {!c.blocked && <button className="btn btn-ghost btn-sm" onClick={() => onCredit(c)} data-testid="credit-client-credit"><Plus size={13} /> Nouveau crédit</button>}
         <button className="btn btn-ghost btn-sm" onClick={statement}><FileText size={13} /> Relevé (PDF)</button>
+        {c.credits.length > 0 && <button className="btn btn-ghost btn-sm" onClick={() => save("export", { client_id: id }, `credits-${c.name}-${todayTn()}.xlsx`)} data-testid="credit-client-xlsx"><Download size={13} /> Excel</button>}
         {!c.credits.length && <button className="btn btn-ghost btn-sm danger" onClick={remove}><Trash2 size={13} /> Supprimer</button>}
       </div>
+      <div className="flex gap-2 flex-wrap mb-3" role="group" aria-label="Crédits du client">
+        {groups.map(([k, l, test]) => <button key={k} type="button" className={`pill pill-sm ${shown === k ? "active" : ""}`} aria-pressed={shown === k} onClick={() => setShown(k)} data-testid={`credit-client-show-${k || "tous"}`}>{l}<span className="pill-count">{c.credits.filter(test).length}</span></button>)}
+      </div>
+      <div className="overflow-x-auto mb-4"><table className="table" data-testid="credit-client-credits">
+        <thead><tr><th>Crédit</th><th>État</th><th>Échéance</th><th className="text-right">Montant</th><th className="text-right">Réglé</th><th className="text-right">Reste</th></tr></thead>
+        <tbody>
+          {list.map((x) => (
+            <tr key={x.id} className="user-row" onClick={() => onOpen(x.id)}>
+              <td><button className="mono y">{x.number}</button><div className="meta">{x.order_number || x.article}</div></td><td><span className={`status ${CREDIT_TONES[x.status]}`}>{CREDIT_STATUS_LABELS[x.status]}</span></td>
+              <td><Due x={x} none={x.status === "active" ? "Sans date fixée" : "—"} /></td><td className="mono text-right whitespace-nowrap">{tnd(x.amount)}</td>
+              <td className="mono text-right whitespace-nowrap"><Paid paid={x.paid} total={x.amount - x.waived} /></td><td className="mono text-right whitespace-nowrap"><b>{tnd(x.balance)}</b></td>
+            </tr>
+          ))}
+          {!list.length && <tr><td colSpan={6} className="meta text-center" style={{ padding: 18 }}>{!c.credits.length ? "Aucun crédit." : shown === "ouvert" ? "Aucun crédit en cours. Les autres sont dans « Tous »." : "Aucun crédit soldé."}</td></tr>}
+        </tbody>
+      </table></div>
       <ClientNotice c={c} onSent={setC} />
-      {c.credits.map((x) => <div className="line items-center" key={x.id}><button className="mono y" onClick={() => onOpen(x.id)}>{x.number}</button><span className={`status ${CREDIT_TONES[x.status]}`}>{CREDIT_STATUS_LABELS[x.status]}</span><span className="mono">{tnd(x.balance)} <span className="meta">sur {tnd(x.amount)}</span></span></div>)}
-      {!c.credits.length && <div className="meta">Aucun crédit.</div>}
     </Modal>
-  );
-}
-
-function Clients({ version, onClient, onNew }) {
-  const api = useAuthedApi();
-  const [q, setQ] = useState("");
-  const [list, setList] = useState(null);
-  useEffect(() => {
-    let on = true;
-    const t = setTimeout(() => api("get", `${URL}/clients`, undefined, { params: { q } }).then((r) => on && setList(r)).catch((e) => on && toast.error(apiError(e))), 200);
-    return () => { on = false; clearTimeout(t); };
-  }, [api, q, version]);
-  return (
-    <>
-      <div className="orders-toolbar">
-        <div className="search orders-search"><Search size={15} /><input placeholder="Nom, téléphone, e-mail…" maxLength={80} value={q} onChange={(e) => setQ(e.target.value)} /></div>
-        <button className="btn btn-primary btn-sm" onClick={onNew} data-testid="credit-client-new"><Plus size={14} /> Nouvelle fiche</button>
-      </div>
-      <div className="panel overflow-x-auto" style={{ padding: 0 }}>
-        <table className="table">
-          <thead><tr><th>Client</th><th>Compte</th><th className="text-right">Doit</th><th className="text-right">En retard</th><th className="text-right">Plafond</th></tr></thead>
-          <tbody>
-            {(list || []).map((c) => (
-              <tr key={c.id} className="user-row" onClick={() => onClient(c.id)}>
-                <td><button className="text-left"><b>{c.name}</b></button> {c.blocked && <span className="status risk-high">Bloqué</span>}<div className="meta mono">{c.phone}</div></td>
-                <td className="meta">{c.user_id ? "Avec compte" : "Sans compte"}{c.allowed && <div className="y">Peut demander</div>}</td><td className="mono text-right">{tnd(c.balance)}</td>
-                <td className="mono text-right">{c.late_amount > 0 ? <span className="status risk-high">{tnd(c.late_amount)}</span> : "—"}</td>
-                <td className="mono text-right">{c.effective_limit === null ? "Aucun" : tnd(c.effective_limit)}</td>
-              </tr>
-            ))}
-            {!list?.length && <tr><td colSpan={5} className="meta text-center" style={{ padding: 24 }}>{list ? "Aucune fiche client." : "Chargement…"}</td></tr>}
-          </tbody>
-        </table>
-      </div>
-    </>
   );
 }
 
@@ -387,8 +314,7 @@ function Settings({ settings, onSaved }) {
 /** Admin > Crédits. `openId`: a credit opened from its order. */
 export default function AdminCredits({ me, view, onView, openId = "", onTodo }) {
   const api = useAuthedApi();
-  const [status, setStatus] = useState("");
-  const [q, setQ] = useState("");
+  const [f, setF] = useState(CREDIT_FILTERS);
   const [data, setData] = useState(null);
   const [open, setOpen] = useState(openId);
   const [creating, setCreating] = useState(null); // { client } when it starts from a client file, or {}
@@ -400,45 +326,39 @@ export default function AdminCredits({ me, view, onView, openId = "", onTodo }) 
   const load = useCallback(async () => {
     const n = ++last.current; // only the latest answer is shown
     try {
-      const r = await api("get", URL, undefined, { params: { status, q } });
+      const r = await api("get", URL, undefined, { params: given(f) });
       if (n !== last.current) return;
       setData(r);
       onTodo(r.counts.demande + r.counts.retard);
     } catch (e) { if (n === last.current) toast.error(apiError(e)); }
-  }, [api, status, q, onTodo]);
+  }, [api, f, onTodo]);
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); }, [load, version]);
   const changed = () => setVersion((v) => v + 1);
   const close = useCallback(() => setOpen(""), []);
   const openCredit = (id) => { setFile(""); setOpen(id); };
   const openClient = (id) => { setOpen(""); setFile(id); };
   const edit = async (id) => { try { const c = (await api("get", `${URL}/clients`)).find((x) => x.id === id); setForm({ client: c }); setFile(""); } catch (e) { toast.error(apiError(e)); } };
-  const exportFile = async () => { try { saveBlob(await api("get", `${URL}/export`, undefined, { params: { status, q }, responseType: "blob" }), `credits-${todayTn()}.xlsx`); } catch { toast.error("Export impossible, réessaie"); } };
+  const show = (filters) => { setF({ ...CREDIT_FILTERS, ...filters }); onView("credits"); }; // the credits behind a figure
 
   if (!data) return <div className="empty">Chargement…</div>;
   const { stats: s, counts } = data;
   return (
     <div data-testid="admin-credits">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
-        {[["Reste à recevoir", tnd(s.balance), `${s.active} crédit(s) en cours`], ["En retard", tnd(s.late), `${s.late_count} crédit(s)`], ["Sous 7 jours", tnd(s.soon), `${s.soon_count} échéance(s)`], ["Demandes à traiter", counts.demande, "en attente de réponse"]].map(([k, v, sub]) => (
-          <div className="stat" key={k}><div className="k">{k}</div><div className="v po-v">{v}</div><div className="meta mt-1">{sub}</div></div>
+        {[["Reste à recevoir", tnd(s.balance), `${s.active} crédit(s) en cours`, {}], ["En retard", tnd(s.late), `${s.late_count} crédit(s)`, { status: "retard" }],
+          ["Sous 7 jours", tnd(s.soon), `${s.soon_count} échéance(s)${s.today_count ? `, dont ${s.today_count} aujourd'hui` : ""}`, { due: "7" }], ["Demandes à traiter", counts.demande, "en attente de réponse", { status: "demande" }]].map(([k, v, sub, filters]) => (
+          <button type="button" className="stat stat-link text-left" key={k} onClick={() => show(filters)} title="Voir ces crédits"><div className="k">{k}</div><div className="v po-v">{v}</div><div className="meta mt-1">{sub}</div></button>
         ))}
       </div>
+      {data.due_clients > 0 && view !== "campaigns" && <div className="od-note mb-4 flex items-center justify-between gap-3 flex-wrap" data-testid="credit-due-banner">
+        <span><BellRing size={14} className="inline" /> <b>{data.due_clients} client{data.due_clients > 1 ? "s ont" : " a"}</b> une échéance venue, aujourd'hui ou en retard.</span>
+        <button type="button" className="btn btn-primary btn-sm" onClick={() => onView("campaigns")} data-testid="credit-due-campaign">Préparer la relance</button></div>}
       <div className="flex gap-2 flex-wrap mb-4">{viewsOf("credits", me).map(([k, l]) => <button key={k} className={`pill pill-sm ${view === k ? "active" : ""}`} onClick={() => onView(k)} data-testid={`credit-view-${k}`}>{l}</button>)}</div>
-      {view === "credits" && <>
-        <div className="orders-toolbar">
-          <div className="search orders-search"><Search size={15} /><input placeholder="Client, téléphone, crédit, commande, article…" maxLength={80} value={q} onChange={(e) => setQ(e.target.value)} data-testid="credit-search" /></div>
-          <select className="input orders-select" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="État" data-testid="credit-filter">
-            <option value="">Tous les états</option><option value="retard">En retard ({counts.retard})</option>{Object.entries(CREDIT_STATUS_LABELS).map(([k, l]) => <option key={k} value={k}>{l} ({counts[k]})</option>)}</select>
-          <button className="btn btn-primary btn-sm" onClick={() => setCreating({})} data-testid="credit-new"><Plus size={14} /> Nouveau crédit</button>
-          <button className="btn btn-ghost btn-sm" onClick={() => setImporting(true)} data-testid="credit-import"><Upload size={14} /> Importer</button>
-          <button className="btn btn-ghost btn-sm" disabled={!data.total} onClick={exportFile}><Download size={14} /> Excel</button>
-        </div>
-        <CreditTable items={data.items} onOpen={openCredit} />
-        {data.total > data.items.length && <div className="meta mt-3">{data.items.length} crédits affichés sur {data.total} : affine la recherche, ou exporte la liste.</div>}
-      </>}
-      {view === "clients" && <Clients version={version} onClient={openClient} onNew={() => setForm({})} />}
+      {view === "credits" && <CreditsView data={data} f={f} setF={setF} onOpen={openCredit} onNew={() => setCreating({})} onImport={() => setImporting(true)} />}
+      {view === "clients" && <ClientsView version={version} onClient={openClient} onNew={() => setForm({})} />}
       {view === "allowed" && <Allowed version={version} areas={data.settings.open_areas} onClient={openClient} onForm={(client) => setForm({ client })} onChanged={changed} />}
-      {view === "stats" && <Stats s={s} onClient={openClient} />}
+      {view === "campaigns" && <CreditCampaigns version={version} onClient={openClient} onSent={changed} />}
+      {view === "stats" && <CreditStats version={version} onClient={openClient} onList={show} />}
       {view === "settings" && <Settings settings={data.settings} onSaved={changed} />}
       {creating && <NewCredit client={creating.client} defaultLimit={data.settings.default_limit} onClose={() => setCreating(null)} onCreated={(id) => { setCreating(null); changed(); openCredit(id); }} />}
       {importing && <Modal title="Importer des crédits" onClose={() => setImporting(false)} testid="credit-import-modal"><CreditImport onDone={() => { setImporting(false); changed(); }} /></Modal>}

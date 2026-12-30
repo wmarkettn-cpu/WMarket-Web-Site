@@ -96,14 +96,24 @@ def schedule(c: dict, today: str) -> List[dict]:
     return rows
 
 
+def waiting(v: dict) -> List[dict]:
+    """[{due, rest}]: what is left to pay on each date of a running credit (credits.view); nothing when it has no date."""
+    if v["status"] != "active":
+        return []
+    if v["mode"] == "libre":
+        return [{"due": v["due_date"], "rest": v["balance"]}] if v.get("due_date") and v["balance"] > 0 else []
+    return [{"due": r["due"], "rest": r["rest"]} for r in v["rows"] if r["rest"] > 0]
+
+
+def in_days(today: str, n: int) -> str:
+    return (date.fromisoformat(today) + timedelta(days=n)).isoformat()
+
+
 def view(c: dict, today: str) -> dict:
     out = {k: v for k, v in c.items() if k not in ("_id", "active_order_id", "reminded")}
-    out["rows"] = rows = schedule(c, today) if c["status"] in ("active", "soldee") else []
-    waiting = [r for r in rows if r["rest"] > 0]
-    if c["status"] == "active" and c["mode"] == "libre" and c.get("due_date"):
-        waiting = [{"due": c["due_date"], "rest": c["balance"]}]
-    late = [r for r in waiting if r["due"] < today] if c["status"] == "active" else []
-    coming = [r for r in waiting if r["due"] >= today]
+    out["rows"] = schedule(c, today) if c["status"] in ("active", "soldee") else []
+    dates = waiting(out)
+    late, coming = [r for r in dates if r["due"] < today], [r for r in dates if r["due"] >= today]
     out["late_amount"] = money(sum(r["rest"] for r in late))
     out["late_since"] = late[0]["due"] if late else None
     out["late_days"] = (date.fromisoformat(today) - date.fromisoformat(late[0]["due"])).days if late else 0
@@ -285,16 +295,75 @@ async def clients(db, q: str, today: str, allowed: bool = False) -> List[dict]:
         flt = {"$or": [{"name": rx}, {"phone": rx}, {"email": rx}, *([{"phone_key": k}] if (k := phone_key(q)) else [])]}
     if allowed:
         flt["allowed"] = True
-    found = await db.credit_clients.find(flt, {"_id": 0, "messages": 0}).sort("created_at", -1).to_list(500)
+    found = await db.credit_clients.find(flt, {"_id": 0, "messages": {"$slice": -10}}).sort("created_at", -1).to_list(None)
     cfg, by_client = await load_settings(db), {}
     async for c in db.credits.find({"client_id": {"$in": [x["id"] for x in found]}, "status": {"$in": list(LIVE)}}, {"_id": 0, "history": 0}):
         by_client.setdefault(c["client_id"], []).append(view(c, today))
     out = []
     for x in found:
         mine = by_client.get(x["id"], [])
-        out.append({**x, "effective_limit": limit_of(x, cfg), "credits": len(mine), "balance": money(sum(c["balance"] for c in mine if c["status"] == "active")),
-                    "late_amount": money(sum(c["late_amount"] for c in mine))})
+        messages = x.pop("messages", [])
+        out.append({**x, "effective_limit": limit_of(x, cfg), "credits": len(mine), **client_figures(mine, today), "last_notice": last_notice(messages, mine)})
     return sorted(out, key=lambda x: (-x["late_amount"], -x["balance"]))
+
+
+def client_figures(mine: List[dict], today: str) -> dict:
+    """All the credits of a client together. `due_now`: late or to pay today. `next_due`: the first date from today on."""
+    active = [c for c in mine if c["status"] == "active"]
+    granted = [c for c in mine if c["status"] in ("active", "soldee")]
+    coming = [c["next_due"] for c in active if c["next_due"]]
+    first = min((n["due"] for n in coming), default=None)
+    late = [c for c in active if c["late_amount"]]
+    return {"active": len(active), "granted": money(sum(c["amount"] for c in granted)), "paid": money(sum(c["paid"] for c in granted)),
+            "waived": money(sum(c["waived"] for c in granted)), "balance": money(sum(c["balance"] for c in active)),
+            "late_amount": money(sum(c["late_amount"] for c in active)), "late_since": min((c["late_since"] for c in late), default=None),
+            "late_days": max((c["late_days"] for c in late), default=0),
+            "due_now": money(sum(r["rest"] for c in active for r in waiting(c) if r["due"] <= today)),
+            "next_due": {"due": first, "amount": money(sum(n["amount"] for n in coming if n["due"] == first))} if first else None}
+
+
+def last_notice(messages: List[dict], mine: List[dict]) -> Optional[str]:
+    """When the client was last written to about what they owe, by a message that left on one channel at least."""
+    told = [*messages, *(m for c in mine for m in c["messages"] if m["kind"] in ("rappel", "retard"))]
+    return max((m["at"] for m in told if m.get("site") or m.get("manual") or any(s.get("ok") for s in m["sent"])), default=None)
+
+
+def over_limit(x: dict) -> bool:
+    return x["effective_limit"] is not None and x["balance"] > x["effective_limit"]
+
+
+# What each choice of the lists and of a campaign means, for a client of clients()
+CLIENT_SITUATIONS = {
+    "doit": lambda x, today: x["balance"] > 0,
+    "venue": lambda x, today: x["due_now"] > 0,
+    "aujourdhui": lambda x, today: bool(x["next_due"]) and x["next_due"]["due"] == today,
+    "retard": lambda x, today: x["late_amount"] > 0,
+    "semaine": lambda x, today: x["due_now"] > 0 or bool(x["next_due"]) and x["next_due"]["due"] <= in_days(today, 7),
+    "sans_date": lambda x, today: x["balance"] > 0 and not x["late_amount"] and not x["next_due"],
+    "plafond": lambda x, today: over_limit(x),
+    "bloque": lambda x, today: x["blocked"],
+    "zero": lambda x, today: x["balance"] <= 0,
+}
+CLIENT_SORTS = {"name": lambda x: _words(x["name"]), "granted": lambda x: x["granted"], "paid": lambda x: x["paid"], "balance": lambda x: x["balance"],
+                "late": lambda x: x["late_amount"], "due": lambda x: x["late_since"] or (x["next_due"] or {}).get("due"), "notice": lambda x: x["last_notice"]}
+
+
+def ordered(rows: List[dict], sorts: dict, sort: str) -> List[dict]:
+    """`sort`: a key of `sorts`, « - » first for the descending order. What has no value comes last either way."""
+    key = sorts.get(sort.lstrip("-"))
+    if not key:
+        return rows
+    have = sorted((r for r in rows if key(r) is not None), key=key, reverse=sort.startswith("-"))
+    return have + [r for r in rows if key(r) is None]
+
+
+async def client_table(db, today: str, q: str = "", situation: str = "doit", account: str = "", sort: str = "") -> dict:
+    """The list of client files with its filters. `hidden`: files found by the search that the situation leaves out."""
+    rows = [x for x in await clients(db, q, today) if not account or bool(x["user_id"]) == (account == "avec")]
+    shown = [x for x in rows if not situation or CLIENT_SITUATIONS[situation](x, today)]
+    return {"items": ordered(shown, CLIENT_SORTS, sort or "due"), "hidden": len(rows) - len(shown), "all": len(rows),
+            "counts": {k: sum(1 for x in rows if test(x, today)) for k, test in CLIENT_SITUATIONS.items()},
+            "totals": {k: money(sum(x[k] for x in shown)) for k in ("granted", "paid", "waived", "balance", "late_amount")}}
 
 
 # ---------- Orders ----------
@@ -655,16 +724,41 @@ async def detach(db, credit_id: str, file_id: str, by: str) -> dict:
 
 
 # ---------- Lists and figures ----------
-def matches(v: dict, status: str, q: str) -> bool:
-    if status == "retard" and not v["late_amount"] or status and status != "retard" and v["status"] != status:
+AGES = {"1-30": (1, 30), "31-60": (31, 60), "61-90": (61, 90), "90+": (91, 10 ** 6)}
+DUE = {  # when something is to be paid, for a running credit
+    "venue": lambda v, today: any(r["due"] <= today for r in waiting(v)),
+    "aujourdhui": lambda v, today: any(r["due"] == today for r in waiting(v)),
+    "7": lambda v, today: any(today <= r["due"] <= in_days(today, 7) for r in waiting(v)),
+    "30": lambda v, today: any(today <= r["due"] <= in_days(today, 30) for r in waiting(v)),
+    "sans_date": lambda v, today: v["status"] == "active" and not waiting(v),
+}
+SORTS = {"number": lambda v: v["number"], "client": lambda v: _words(v["client_name"]), "created": lambda v: v["created_at"], "amount": lambda v: v["amount"],
+         "paid": lambda v: v["paid"], "balance": lambda v: v["balance"], "late": lambda v: v["late_amount"],
+         "due": lambda v: "" if v["status"] == "demande" else v["late_since"] or (v["next_due"] or {}).get("due")}  # a request to answer comes first
+
+
+def has_status(v: dict, status: str) -> bool:
+    """« ouvert »: something is left to do, a request to answer or money to receive."""
+    if status == "ouvert":
+        return v["status"] == "demande" or v["status"] == "active" and v["balance"] > 0
+    return v["late_amount"] > 0 if status == "retard" else not status or v["status"] == status
+
+
+def matches(v: dict, q: str, today: str, due: str = "", age: str = "", kind: str = "", start: str = "", end: str = "", least: float = 0) -> bool:
+    """Every filter of the list but the status. `least`: the smallest amount left to pay. start, end: when the credit was made."""
+    if due and not DUE[due](v, today) or age and not AGES[age][0] <= v["late_days"] <= AGES[age][1]:
+        return False
+    if kind and bool(v["order_number"]) != (kind == "commande") or least and v["balance"] < least:
+        return False
+    if (start or end) and not (start or "0") <= day(v["created_at"]) <= (end or "9"):
         return False
     text = " ".join(str(v.get(k) or "") for k in ("number", "order_number", "article", "client_name", "client_phone")).lower()
     return q.strip().lower() in text or bool((k := phone_key(q)) and k == phone_key(v["client_phone"]))
 
 
-async def find(db, today: str, status: str = "", q: str = "", client_id: str = "") -> List[dict]:
+async def find(db, today: str, status: str = "", q: str = "", client_id: str = "", sort: str = "", **filters) -> List[dict]:
     rows = [view(c, today) async for c in db.credits.find({"client_id": client_id} if client_id else {}, {"_id": 0}).sort("created_at", -1)]
-    return [v for v in rows if matches(v, status, q)]
+    return ordered([v for v in rows if has_status(v, status) and matches(v, q, today, **filters)], SORTS, sort)
 
 
 def light(v: dict) -> dict:
@@ -692,8 +786,9 @@ def statistics(rows: List[dict], today: str) -> dict:
             d = c["late_days"]
             k = "1-30" if d <= 30 else "31-60" if d <= 60 else "61-90" if d <= 90 else "90+"
             ages[k] = money(ages[k] + c["late_amount"])
-    soon = (date.fromisoformat(today) + timedelta(days=7)).isoformat()
-    coming = [r for c in active for r in (c["rows"] or ([c["next_due"]] if c["next_due"] else [])) if today <= r["due"] <= soon and r.get("rest", 1) > 0]
+    dates = [r for c in active for r in waiting(c)]
+    coming = [r for r in dates if today <= r["due"] <= in_days(today, 7)]
+    now = [r for r in dates if r["due"] == today]
     total = money(sum(c["amount"] for c in granted))
     paid = money(sum(c["paid"] for c in granted))
     due = money(sum(c["amount"] - c["waived"] for c in granted))
@@ -704,16 +799,57 @@ def statistics(rows: List[dict], today: str) -> dict:
         x["balance"], x["late"] = money(x["balance"] + c["balance"]), money(x["late"] + c["late_amount"])
     return {"granted": total, "count": len(granted), "paid": paid, "waived": money(sum(c["waived"] for c in granted)), "balance": money(sum(c["balance"] for c in active)),
             "active": len(active), "late": money(sum(c["late_amount"] for c in late)), "late_count": len(late), "rate": round(100 * paid / due) if due else 0,
-            "soon": money(sum(r.get("rest", r["amount"]) for r in coming)), "soon_count": len(coming), "ages": ages,
+            "soon": money(sum(r["rest"] for r in coming)), "soon_count": len(coming), "today": money(sum(r["rest"] for r in now)), "today_count": len(now), "ages": ages,
             "debtors": sorted(debtors.values(), key=lambda x: -x["balance"])[:10],
             "by_month": [{"month": m, **v} for m, v in sorted(months.items())]}
 
 
-async def overview(db, today: str, status: str, q: str) -> dict:
-    rows = await find(db, today)
-    counts = {k: sum(1 for c in rows if c["status"] == k) for k in STATUSES}
-    shown = [light(c) for c in rows if matches(c, status, q)]
-    return {"items": shown[:500], "total": len(shown), "counts": {**counts, "retard": sum(1 for c in rows if c["late_amount"])},
+def settled_on(c: dict) -> str:
+    """The day a settled credit was closed: its last payment, or the discount that ended it."""
+    paid = max((p["date"] for p in c["payments"] if not p.get("cancelled")), default="")
+    closed = max((day(h["at"]) for h in c["history"] if h["action"] == "solde"), default="")
+    return closed or paid or day(c.get("updated_at") or c["created_at"])
+
+
+def analysis(rows: List[dict], today: str, start: str = "", end: str = "") -> dict:
+    """The statistics page. `period`: what happened between the two dates; everything else is the situation of today."""
+    def within(d: str) -> bool:
+        return (start or "0") <= d <= (end or "9")
+    granted = [c for c in rows if c["status"] in ("active", "soldee")]
+    active = [c for c in granted if c["status"] == "active"]
+    new = [c for c in granted if within(day(c["accepted_at"]))]
+    payments = [p for c in granted for p in c["payments"] if not p.get("cancelled") and within(p["date"])]
+    closed = [c for c in granted if c["status"] == "soldee" and within(settled_on(c))]
+    delays = [max(0, (date.fromisoformat(settled_on(c)) - date.fromisoformat(day(c["accepted_at"]))).days) for c in closed]
+    methods: Dict[str, dict] = {}
+    for p in payments:
+        m = methods.setdefault(p["method"], {"method": p["method"], "count": 0, "amount": 0.0})
+        m["count"], m["amount"] = m["count"] + 1, money(m["amount"] + p["amount"])
+    total = money(sum(c["amount"] for c in new))
+    # When what is owed should come in
+    steps = [("retard", None, -1), ("7", 0, 7), ("30", 8, 30), ("60", 31, 60), ("90", 61, 90), ("plus", 91, None)]
+    dates, forecast = [r for c in active for r in waiting(c)], []
+    for key, low, high in steps:
+        found = [r for r in dates if (low is None or r["due"] >= in_days(today, low)) and (high is None or r["due"] <= in_days(today, high))]
+        forecast.append({"key": key, "amount": money(sum(r["rest"] for r in found)), "count": len(found)})
+    free = [c for c in active if not waiting(c)]
+    forecast.append({"key": "sans_date", "amount": money(sum(c["balance"] for c in free)), "count": len(free)})
+    return {**statistics(rows, today), "forecast": forecast, "period": {
+        "granted": total, "count": len(new), "average": money(total / len(new)) if new else 0, "paid": money(sum(p["amount"] for p in payments)),
+        "payments": len(payments), "waived": money(sum(h["amount"] for c in granted for h in c["history"] if h["action"] == "remise" and within(day(h["at"])))),
+        "closed": len(closed), "days_to_pay": round(sum(delays) / len(delays)) if delays else None,
+        "methods": sorted(methods.values(), key=lambda m: -m["amount"])}}
+
+
+async def overview(db, today: str, status: str = "", q: str = "", sort: str = "", **filters) -> dict:
+    """`counts`: the whole shop. `hidden`: credits the other filters accept, that the status leaves out."""
+    rows = await find(db, today, sort=sort)
+    counts = {k: sum(1 for c in rows if has_status(c, k)) for k in (*STATUSES, "ouvert", "retard")}
+    fitting = [c for c in rows if matches(c, q, today, **filters)]
+    shown = [c for c in fitting if has_status(c, status)]
+    return {"items": [light(c) for c in shown[:500]], "total": len(shown), "hidden": len(fitting) - len(shown), "counts": counts,
+            "totals": {k: money(sum(c[k] for c in shown)) for k in ("amount", "paid", "balance", "late_amount")},
+            "due_clients": len({c["client_id"] for c in rows if DUE["venue"](c, today)}),
             "stats": statistics(rows, today), "settings": await load_settings(db)}
 
 
@@ -766,6 +902,60 @@ async def last_contact(db, client: dict) -> dict:
 
 async def add_client_message(db, client_id: str, entry: dict) -> None:
     await db.credit_clients.update_one({"id": client_id}, {"$push": {"messages": {"$each": [entry], "$slice": -100}}})
+
+
+# ---------- Campaigns: one message to every client in the same situation (credit_campaigns) ----------
+# The clients are written in the campaign with their state: en_attente > envoi > envoye, echec or ignore. A client is claimed
+# before the message leaves, so two tabs, or a campaign taken up again, never write twice to the same person.
+TARGETS = {"venue": "Échéance venue (aujourd'hui ou en retard)", "aujourdhui": "Échéance aujourd'hui", "retard": "En retard", "semaine": "Échéance venue ou sous 7 jours",
+           "sans_date": "Doivent sans date fixée", "doit": "Tous ceux qui doivent"}
+
+
+async def campaign_clients(db, target: str, today: str) -> List[dict]:
+    """The clients of a target, the message of each (`summary`), the most urgent first."""
+    found = [x for x in await clients(db, "", today) if CLIENT_SITUATIONS[target](x, today)]
+    by_client: Dict[str, list] = {}
+    for v in await find(db, today, status="active"):
+        by_client.setdefault(v["client_id"], []).append(v)
+    return ordered([{**x, "summary": summary(x, by_client[x["id"]])} for x in found], CLIENT_SORTS, "due")
+
+
+async def create_campaign(db, target: str, kind: str, text: str, channels: List[str], client_ids: List[str], by: str, today: str) -> dict:
+    picked = [x for x in await campaign_clients(db, target, today) if x["id"] in set(client_ids)]
+    if not picked:
+        raise CreditError(409, "Aucun de ces clients n'est encore concerné : recharge la page")
+    doc = {"id": str(uuid.uuid4()), "at": now_iso(), "by": by, "target": target, "kind": kind, "text": text, "channels": channels,
+           "clients": [{"id": x["id"], "name": x["name"], "phone": x["phone"], "state": "en_attente", "via": [], "error": ""} for x in picked]}
+    await db.credit_campaigns.insert_one(dict(doc))
+    return doc
+
+
+def campaign_view(c: dict) -> dict:
+    states = [x["state"] for x in c["clients"]]
+    return {**c, "total": len(states), "counts": {k: states.count(k) for k in ("en_attente", "envoi", "envoye", "echec", "ignore")}}
+
+
+async def get_campaign(db, campaign_id: str) -> dict:
+    c = await db.credit_campaigns.find_one({"id": campaign_id}, {"_id": 0})
+    if not c:
+        raise CreditError(404, "Campagne introuvable")
+    return c
+
+
+async def campaigns(db) -> List[dict]:
+    return [campaign_view(c) for c in await db.credit_campaigns.find({}, {"_id": 0}).sort("at", -1).to_list(30)]
+
+
+async def claim_campaign_client(db, campaign_id: str) -> Optional[str]:
+    """The next client to write to, now ours alone."""
+    c = await db.credit_campaigns.find_one_and_update({"id": campaign_id, "clients.state": "en_attente"}, {"$set": {"clients.$.state": "envoi"}},
+                                                      projection={"_id": 0, "clients": 1}, return_document=ReturnDocument.BEFORE)
+    return next(x["id"] for x in c["clients"] if x["state"] == "en_attente") if c else None
+
+
+async def close_campaign_client(db, campaign_id: str, client_id: str, state: str, via: List[str], error: str) -> None:
+    await db.credit_campaigns.update_one({"id": campaign_id, "clients.id": client_id},
+                                         {"$set": {"clients.$.state": state, "clients.$.via": via, "clients.$.error": error, "clients.$.at": now_iso()}})
 
 
 # ---------- Reminders ----------

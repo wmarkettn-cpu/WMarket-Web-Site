@@ -118,7 +118,8 @@ export const SentMessages = ({ list }) => (
         <div className="text-sm" style={{ whiteSpace: "pre-line" }}>{m.text}</div>
         {m.site && <span className="notif-chip ok">Site</span>}{" "}
         {m.sent.map((n, i) => <span key={i} className={`notif-chip ${n.ok ? "ok" : "ko"}`} title={n.error}>{n.channel === "whatsapp" ? "WhatsApp" : "E-mail"} {n.ok ? "envoyé" : "échec"}</span>)}
-        {!m.site && !m.sent.length && <span className="meta">Aucun canal disponible : le client n'a rien reçu.</span>}
+        {m.manual && <span className="meta">WhatsApp ouvert à la main avec ce message.</span>}
+        {!m.site && !m.sent.length && !m.manual && <span className="meta">Aucun canal disponible : le client n'a rien reçu.</span>}
       </li>
     ))}
   </ul>

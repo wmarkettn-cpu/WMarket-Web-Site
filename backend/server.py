@@ -265,6 +265,10 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_created"),
         IndexModel([("status", ASCENDING)], name="status"),
     ],
+    "credit_campaigns": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("at", DESCENDING)], name="at_desc"),
+    ],
     # Request counters (rate_limit.py): one per key and minute, deleted once the window is over
     "rate_limits": [
         IndexModel([("key", ASCENDING), ("window", ASCENDING)], name="key_window", unique=True),
@@ -317,6 +321,7 @@ ARCHIVED = {"$or": [{"status": "archived"}, {"is_deleted": True}]}
 DEFAULT_LOW_STOCK = 3
 TN_TZ = timezone(timedelta(hours=1))  # Tunisia: UTC+1 all year
 DATE_RX = r"^\d{4}-\d{2}-\d{2}$"
+OPTIONAL_DATE_RX = r"^(\d{4}-\d{2}-\d{2})?$"
 
 # ---------- Roles ----------
 ROLES = users_admin.ROLES  # superadmin > admin > member
@@ -3373,12 +3378,33 @@ class CreditClientMessageIn(BaseModel):
     text: str = Field(default="", max_length=1000)
 
 
+class CreditCampaignIn(BaseModel):
+    target: Literal["venue", "aujourdhui", "retard", "semaine", "sans_date", "doit"]
+    kind: Literal["bilan", "libre"]
+    channels: List[Literal["site", "email", "whatsapp"]] = Field(min_length=1, max_length=3)
+    client_ids: List[Annotated[str, Field(max_length=64)]] = Field(min_length=1, max_length=2000)
+    text: str = Field(default="", max_length=1000)
+
+
 class CreditRequestIn(BaseModel):
     message: str = Field(default="", max_length=500)
     split: Optional[int] = Field(default=None, ge=2, le=4)  # in this many payments; None = as the message says
 
 
 CREDITS = "/admin/credits"
+
+
+def credit_filters(status: Literal["", "ouvert", "demande", "active", "soldee", "refusee", "annulee", "retard"] = "", q: str = Query("", max_length=80),
+                   due: Literal["", "venue", "aujourdhui", "7", "30", "sans_date"] = "", age: Literal["", "1-30", "31-60", "61-90", "90+"] = "",
+                   kind: Literal["", "commande", "article"] = "", start: str = Query("", pattern=OPTIONAL_DATE_RX), end: str = Query("", pattern=OPTIONAL_DATE_RX),
+                   least: float = Query(0, ge=0, le=1000000), sort: str = Query("", pattern=r"^-?[a-z]*$", max_length=12)) -> dict:
+    """The filters of the list of credits, the same for the page and its files."""
+    return {"status": status, "q": q, "due": due, "age": age, "kind": kind, "start": start, "end": end, "least": least, "sort": sort}
+
+
+def credit_client_filters(q: str = Query("", max_length=80), account: Literal["", "avec", "sans"] = "", sort: str = Query("", pattern=r"^-?[a-z]*$", max_length=12),
+                          situation: Literal["", "doit", "venue", "retard", "semaine", "sans_date", "plafond", "bloque", "zero"] = "doit") -> dict:
+    return {"q": q, "account": account, "situation": situation, "sort": sort}
 
 
 def credit_plan(body: CreditPlanIn) -> dict:
@@ -3429,9 +3455,8 @@ def credit_file(data: bytes, name: str, kind: str = "pdf") -> Response:
 
 
 @api_router.get(CREDITS)
-async def list_credits(status: Literal["", "demande", "active", "soldee", "refusee", "annulee", "retard"] = "", q: str = Query("", max_length=80),
-                       _: dict = Depends(credits_only)):
-    return await credits.overview(db, today_tn(), status, q)
+async def list_credits(filters: dict = Depends(credit_filters), _: dict = Depends(credits_only)):
+    return await credits.overview(db, today_tn(), **filters)
 
 
 @api_router.get(f"{CREDITS}/todo")
@@ -3440,10 +3465,86 @@ async def credits_todo(_: dict = Depends(credits_only)):
 
 
 @api_router.get(f"{CREDITS}/export")
-async def export_credits(status: Literal["", "demande", "active", "soldee", "refusee", "annulee", "retard"] = "", q: str = Query("", max_length=80),
+async def export_credits(filters: dict = Depends(credit_filters), format: Literal["xlsx", "pdf"] = "xlsx", client_id: str = Query("", max_length=64),
                          _: dict = Depends(credits_only)):
-    rows = await credits.find(db, today_tn(), status, q)
-    return credit_file(await run_in_threadpool(credit_export.to_xlsx, rows), f"credits-{today_tn()}.xlsx", "xlsx")
+    rows = await credits.find(db, today_tn(), client_id=client_id, **filters)
+    data = await (run_in_threadpool(credit_export.credits_pdf, rows, today_tn()) if format == "pdf" else run_in_threadpool(credit_export.to_xlsx, rows))
+    return credit_file(data, f"credits-{today_tn()}.{format}", format)
+
+
+@api_router.get(f"{CREDITS}/stats")
+async def credit_stats(start: str = Query("", pattern=OPTIONAL_DATE_RX), end: str = Query("", pattern=OPTIONAL_DATE_RX), _: dict = Depends(credits_only)):
+    return credits.analysis(await credits.find(db, today_tn()), today_tn(), start, end)
+
+
+@api_router.get(f"{CREDITS}/stats/export")
+async def export_credit_stats(start: str = Query("", pattern=OPTIONAL_DATE_RX), end: str = Query("", pattern=OPTIONAL_DATE_RX), _: dict = Depends(credits_only)):
+    s = credits.analysis(await credits.find(db, today_tn()), today_tn(), start, end)
+    return credit_file(await run_in_threadpool(credit_export.stats_xlsx, s, start, end, today_tn()), f"statistiques-credits-{today_tn()}.xlsx", "xlsx")
+
+
+@api_router.get(f"{CREDITS}/campaigns")
+async def credit_campaigns(target: Literal["venue", "aujourdhui", "retard", "semaine", "sans_date", "doit"] = "venue", _: dict = Depends(credits_only)):
+    """Who a campaign would reach, on which channels, with the message of each; and the latest campaigns."""
+    found = await credits.campaign_clients(db, target, today_tn())
+    gate = asyncio.Semaphore(20)
+
+    async def reach(x: dict) -> dict:
+        async with gate:
+            return await credit_client_reach(x)
+    reaches = await asyncio.gather(*(reach(x) for x in found))
+    keep = ("id", "name", "phone", "active", "balance", "late_amount", "late_since", "late_days", "due_now", "next_due", "last_notice")
+    return {"clients": [{**{k: x[k] for k in keep}, "text": x["summary"]["text"], "problems": r["problems"], "chat": bool(r["chat"])} for x, r in zip(found, reaches)],
+            "campaigns": await credits.campaigns(db)}
+
+
+@api_router.get(f"{CREDITS}/campaigns/export")
+async def export_credit_campaign(target: Literal["venue", "aujourdhui", "retard", "semaine", "sans_date", "doit"] = "venue", _: dict = Depends(credits_only)):
+    found = await credits.campaign_clients(db, target, today_tn())
+    return credit_file(await run_in_threadpool(credit_export.campaign_xlsx, found), f"relances-{today_tn()}.xlsx", "xlsx")
+
+
+@api_router.post(f"{CREDITS}/campaigns", status_code=201, dependencies=SENSITIVE)
+async def add_credit_campaign(body: CreditCampaignIn, admin: dict = Depends(credits_only)):
+    """Written first, sent by the calls to /send: nothing leaves here."""
+    text = body.text.strip()
+    if body.kind == "libre" and not text:
+        raise HTTPException(status_code=400, detail="Écris le message")
+    c = await credits.create_campaign(db, body.target, body.kind, text, list(dict.fromkeys(body.channels)), body.client_ids, _by(admin), today_tn())
+    await users_admin.log(db, admin, "credit.campaign", details={"label": f"{credits.TARGETS[body.target]} · {len(c['clients'])} client(s)", "channels": body.channels})
+    return credits.campaign_view(c)
+
+
+@api_router.post(f"{CREDITS}/campaigns/{{campaign_id}}/send")
+async def send_credit_campaign(campaign_id: str, admin: dict = Depends(credits_only)):
+    """Writes to the next clients for a few seconds; the page calls again until nobody is left (`counts.en_attente`)."""
+    camp, end = await credits.get_campaign(db, campaign_id), asyncio.get_running_loop().time() + 12
+    while client_id := await credits.claim_campaign_client(db, campaign_id):
+        try:
+            result = await write_campaign_client(camp, client_id, _by(admin))
+        except Exception as exc:
+            logger.error("credit campaign %s failed for %s: %s", campaign_id, client_id, exc)
+            result = ("echec", [], "Erreur pendant l'envoi : vérifie la fiche avant de réécrire")
+        await credits.close_campaign_client(db, campaign_id, client_id, *result)
+        if asyncio.get_running_loop().time() > end:
+            break
+    return credits.campaign_view(await credits.get_campaign(db, campaign_id))
+
+
+async def write_campaign_client(camp: dict, client_id: str, by: str) -> tuple:
+    """(state, channels used, error). The figures are read again: the client may have paid since the campaign was made."""
+    today = today_tn()
+    c, rows = await credits.get_client(db, client_id), await credits.find(db, today, client_id=client_id)
+    if not credits.CLIENT_SITUATIONS[camp["target"]]({**c, **credits.client_figures(rows, today)}, today):
+        return "ignore", [], "N'est plus concerné : a payé, ou ses dates ont changé"
+    m = credits.summary(c, rows) if camp["kind"] == "bilan" else free_credit_message(camp["text"])
+    reach = await credit_client_reach(c)
+    channels = [k for k in camp["channels"] if not credit_channel_problem(reach, k, m)]
+    if not channels:
+        return "echec", [], " · ".join(f"{CHANNEL_NAMES[k]} : {credit_channel_problem(reach, k, m)}" for k in camp["channels"])
+    site, sent = await deliver_credit_client(c, m, reach, channels, by, camp["kind"], campaign_id=camp["id"])
+    via = [*(["site"] if site else []), *(s["channel"] for s in sent if s["ok"])]
+    return ("envoye" if via else "echec"), via, " · ".join(f"{CHANNEL_NAMES.get(s['channel'], 'Envoi')} : {s.get('error') or 'échec'}" for s in sent if not s["ok"])
 
 
 @api_router.put(f"{CREDITS}/settings")
@@ -3471,6 +3572,18 @@ async def credit_accounts(q: str = Query(min_length=2, max_length=80), _: dict =
 @api_router.get(f"{CREDITS}/clients")
 async def credit_clients(q: str = Query("", max_length=80), allowed: bool = False, _: dict = Depends(credits_only)):
     return await credits.clients(db, q, today_tn(), allowed)
+
+
+@api_router.get(f"{CREDITS}/clients/table")
+async def credit_client_table(filters: dict = Depends(credit_client_filters), _: dict = Depends(credits_only)):
+    return await credits.client_table(db, today_tn(), **filters)
+
+
+@api_router.get(f"{CREDITS}/clients/export")
+async def export_credit_clients(filters: dict = Depends(credit_client_filters), format: Literal["xlsx", "pdf"] = "xlsx", _: dict = Depends(credits_only)):
+    t = await credits.client_table(db, today_tn(), **filters)
+    data = await (run_in_threadpool(credit_export.clients_pdf, t["items"], today_tn()) if format == "pdf" else run_in_threadpool(credit_export.clients_xlsx, t["items"]))
+    return credit_file(data, f"clients-credits-{today_tn()}.{format}", format)
 
 
 @api_router.post(f"{CREDITS}/clients", status_code=201)
@@ -3503,8 +3616,34 @@ async def credit_client_file(client_id: str) -> dict:
     c = await credits.get_client(db, client_id)
     rows = await credits.find(db, today_tn(), client_id=client_id)
     reach, m = await credit_client_reach(c), credits.summary(c, rows)
-    return {**c, **await credits.standing(db, c), "credits": [credits.light(v) for v in rows], "messages": c.get("messages", []),
+    return {**c, **credits.client_figures(rows, today_tn()), **await credits.standing(db, c), "credits": [credits.light(v) for v in rows], "messages": c.get("messages", []),
             "summary": m and m["text"], "reach": {**reach, "chat": bool(reach["chat"])}}
+
+
+CHANNEL_NAMES = {"site": "Site", "email": "E-mail", "whatsapp": "WhatsApp"}
+
+
+def free_credit_message(text: str) -> dict:
+    return {"title": "Message au sujet de tes crédits WMARKET", "text": text, "template": "", "params": []}
+
+
+def credit_channel_problem(reach: dict, channel: str, m: dict) -> str:
+    """Why this message cannot leave on this channel, or nothing."""
+    if reach["problems"][channel]:
+        return reach["problems"][channel]
+    return whatsapp.ERRORS[131047] if channel == "whatsapp" and not reach["chat"] and not m["template"] else ""
+
+
+@api_router.post(f"{CREDITS}/clients/{{client_id}}/opened")
+async def credit_whatsapp_opened(client_id: str, admin: dict = Depends(credits_only)):
+    """The shop opened WhatsApp with the message ready: kept in the file, since the site cannot see whether it was sent."""
+    c = await credits.get_client(db, client_id)
+    m = credits.summary(c, await credits.find(db, today_tn(), client_id=client_id))
+    if not m:
+        raise HTTPException(status_code=409, detail="Ce client ne doit rien")
+    entry = {"at": now_iso(), "by": _by(admin), "kind": "bilan", "text": m["text"], "site": False, "sent": [], "manual": True}
+    await credits.add_client_message(db, client_id, entry)
+    return {"at": entry["at"]}
 
 
 @api_router.post(f"{CREDITS}/clients/{{client_id}}/message")
@@ -3518,20 +3657,25 @@ async def message_credit_client(client_id: str, body: CreditClientMessageIn, adm
     elif not text:
         raise HTTPException(status_code=400, detail="Écris le message")
     else:
-        m = {"title": "Message au sujet de tes crédits WMARKET", "text": text, "template": "", "params": []}
+        m = free_credit_message(text)
     reach = await credit_client_reach(c)
-    names = {"site": "Site", "email": "E-mail", "whatsapp": "WhatsApp"}
-    blocked = [f"{names[k]} : {reach['problems'][k]}" for k in names if k in body.channels and reach["problems"][k]]
-    if "whatsapp" in body.channels and not reach["problems"]["whatsapp"] and not reach["chat"] and not m["template"]:
-        blocked.append(f"WhatsApp : {whatsapp.ERRORS[131047]}")
+    blocked = [f"{CHANNEL_NAMES[k]} : {problem}" for k in CHANNEL_NAMES if k in body.channels and (problem := credit_channel_problem(reach, k, m))]
     if blocked:  # before anything leaves: no half-sent message
         raise HTTPException(status_code=409, detail=" · ".join(blocked))
-    site, sent = "site" in body.channels, []
+    await deliver_credit_client(c, m, reach, body.channels, _by(admin), body.kind)
+    await users_admin.log(db, admin, "credit.client_message", {"user_id": c["user_id"], "email": c["email"]},
+                          {"label": c["name"], "channels": body.channels})
+    return await credit_client_file(client_id)
+
+
+async def deliver_credit_client(c: dict, m: dict, reach: dict, channels: list, by: str, kind: str, **extra) -> tuple:
+    """(on the site?, results of the other channels), kept in the client's file. Only channels without problem."""
+    site, sent = "site" in channels, []
     if site:
         await notifications.add_credit_client(db, c, m)
-    chat = reach["chat"] if "whatsapp" in body.channels else None
-    contact = {"name": c["name"], "phone": c["phone"] if "whatsapp" in body.channels else "",
-               "email": reach["email"] if "email" in body.channels else "", "account": bool(c.get("user_id"))}
+    chat = reach["chat"] if "whatsapp" in channels else None
+    contact = {"name": c["name"], "phone": c["phone"] if "whatsapp" in channels else "",
+               "email": reach["email"] if "email" in channels else "", "account": bool(c.get("user_id"))}
     if contact["email"] or (contact["phone"] and not chat):
         sent = await run_notifications(notify.notify_credit, contact, {**m, "template": "" if chat else m["template"]}, {})
     if chat:
@@ -3541,13 +3685,11 @@ async def message_credit_client(client_id: str, body: CreditClientMessageIn, adm
         try:
             await wa_inbox.note_health(db, error)
             if not error:
-                await wa_inbox.record_sent(db, chat, message_id, full, _by(admin), c["name"])
+                await wa_inbox.record_sent(db, chat, message_id, full, by, c["name"])
         except Exception as exc:  # the message left: never invite the shop to send it again
             logger.error("WhatsApp message not stored: %s", exc)
-    await credits.add_client_message(db, client_id, {"at": now_iso(), "by": _by(admin), "kind": body.kind, "text": m["text"], "site": site, "sent": sent})
-    await users_admin.log(db, admin, "credit.client_message", {"user_id": c["user_id"], "email": c["email"]},
-                          {"label": c["name"], "channels": body.channels})
-    return await credit_client_file(client_id)
+    await credits.add_client_message(db, c["id"], {"at": now_iso(), "by": by, "kind": kind, "text": m["text"], "site": site, "sent": sent, **extra})
+    return site, sent
 
 
 @api_router.put(f"{CREDITS}/clients/{{client_id}}")
