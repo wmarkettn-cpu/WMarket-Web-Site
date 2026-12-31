@@ -191,6 +191,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .table th { font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--gris); text-align: left; padding: 10px; border-bottom: 1px solid var(--ligne); }
 .table th.text-right { text-align: right; }
+.table td img { max-width: none; } /* a narrow column would crush the photos to nothing */
 .table td { padding: 12px 10px; border-bottom: 1px solid var(--ligne); vertical-align: middle; }
 .status { font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; padding: 4px 9px; border-radius: 999px; border: 1px solid var(--ligne); white-space: nowrap; }
 .status.en_attente { color: var(--jaune); border-color: var(--jaune-dim); }
@@ -711,7 +712,7 @@ svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
 }
 
 /* Credits: sortable headers, totals, share paid */
-.th-sort { font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.th-sort { font: inherit; text-align: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .th-sort:hover, th[aria-sort="ascending"] .th-sort, th[aria-sort="descending"] .th-sort { color: var(--jaune); }
 .table tfoot td { font-weight: 700; border-top: 2px solid var(--ligne); border-bottom: 0; }
 .credit-bar { height: 4px; margin-top: 5px; min-width: 60px; border-radius: 4px; background: var(--ligne); overflow: hidden; }

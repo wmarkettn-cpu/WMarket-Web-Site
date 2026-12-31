@@ -5,6 +5,7 @@ import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, todayTn, STATUS_LABELS, P
 import ClosingForm, { CashTag, canCash } from "@/pages/admin/ClosingForm";
 import ImportProducts from "@/pages/admin/ImportProducts";
 import ProductLink from "@/pages/admin/ProductLink";
+import SortTh, { sorted } from "@/pages/admin/SortTh";
 import { saveBlob } from "@/pages/admin/CreditDetail";
 
 const URL = "/admin/purchase-orders";
@@ -254,6 +255,7 @@ function Detail({ id, suppliers, onBack, book, setBook }) {
   const api = useAuthedApi();
   const [po, setPo] = useState(null);
   const [state, setState] = useState("");
+  const [sort, setSort] = useState("");
   const [q, setQ] = useState("");
   const [modal, setModal] = useState("");
   const [exporting, setExporting] = useState("");
@@ -295,9 +297,13 @@ function Detail({ id, suppliers, onBack, book, setBook }) {
   const lines = inBook(po.products, book);
   const text = q.trim().toLowerCase();
   const found = lines.filter((p) => !text || matches(p, text));
-  const shown = found.filter((p) => !state || p.sale_state === state);
+  // The quantity shown is the one bought, even when a part of it was cashed in
+  const bought = Object.fromEntries(po.products.map((p) => [p.id, p.purchase_qty]));
+  const sortValue = (p, k) => (k === "purchase_qty" ? bought[p.id] : k === "state" ? Object.keys(SALE_STATE_LABELS).indexOf(p.sale_state) : k === "purchase_total" && p.purchase_price == null ? null : p[k]);
+  const shown = sorted(found.filter((p) => !state || p.sale_state === state), sort, sortValue);
+  const th = { sort, onSort: setSort };
   const cashable = shown.filter(canCash);
-  const chosen = lines.filter((p) => picked.has(p.id)); // kept when another state is chosen
+  const chosen = sorted(lines.filter((p) => picked.has(p.id)), sort, sortValue); // kept when another state is chosen
   const counted = chosen.length ? chosen : shown; // what the figures and the exports are about
   const toCash = chosen.filter(canCash);
   const all = shown.length > 0 && shown.every((p) => picked.has(p.id));
@@ -344,13 +350,13 @@ function Detail({ id, suppliers, onBack, book, setBook }) {
       </div>
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
-          <thead><tr><th></th><th></th><th>Produit</th>{real && <><th>Prix d'achat (DT)</th><th>Qté achetée</th><th>Total achat</th></>}<th>Prix de vente (DT)</th><th>État</th><th>Ventes et clients</th><th>Chiffre (DT)</th><th>Bénéfice</th>{real && <th></th>}</tr></thead>
+          <thead><tr><th></th><th></th><SortTh k="name" {...th}>Produit</SortTh>{real && <><SortTh k="purchase_price" number {...th}>Prix d'achat (DT)</SortTh><SortTh k="purchase_qty" number {...th}>Qté achetée</SortTh><SortTh k="purchase_total" number {...th}>Total achat</SortTh></>}<SortTh k="price" number {...th}>Prix de vente (DT)</SortTh><SortTh k="state" {...th}>État</SortTh><SortTh k="sold_qty" number {...th}>Ventes et clients</SortTh><SortTh k="revenue" number {...th}>Chiffre (DT)</SortTh><SortTh k="profit" number {...th}>Bénéfice</SortTh>{real && <th></th>}</tr></thead>
           <tbody>
             {shown.map((p) => (
               <tr key={p.id} data-testid={`purchase-line-${p.id}`}>
                 <td><input type="checkbox" className="order-check" checked={picked.has(p.id)} onChange={(e) => toggle([p.id], e.target.checked)} aria-label={`Cocher ${p.name}`}
                   title={canCash(p) ? "À encaisser" : p.blocked && p.sold_qty ? `Impossible d'encaisser : ${p.blocked}` : "Rien à encaisser"} data-testid={`purchase-pick-${p.id}`} /></td>
-                <td>{p.image && <ProductLink id={p.id} onSaved={load}><img src={imgUrl(p.image)} alt="" className="w-12 h-12 object-cover rounded-sm bg-white" /></ProductLink>}</td>
+                <td>{p.image && <ProductLink id={p.id} onSaved={load}><img src={imgUrl(p.image)} alt="" className="w-14 h-14 object-cover rounded-sm bg-white" /></ProductLink>}</td>
                 <td><div className="brand">{p.brand}</div><ProductLink id={p.id} onSaved={load}>{p.name}</ProductLink><div className="meta">{p.sku}</div></td>
                 {real && <><CostCells line={po.products.find((x) => x.id === p.id)} onSave={saveLine} /><td className="mono whitespace-nowrap">{p.purchase_price == null ? "—" : tnd(p.purchase_total)}</td></>}
                 {real ? <PriceCell line={po.products.find((x) => x.id === p.id)} onSave={saveLine} /> : <td className="mono whitespace-nowrap">{tnd(p.price)}</td>}
@@ -381,6 +387,7 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
   const [status, setStatus] = useState("");
   const [book, setBook] = useState("open");
   const [state, setState] = useState("");
+  const [sort, setSort] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [picked, setPicked] = useState(new Set()); // purchase orders
@@ -405,7 +412,8 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
     const named = !text || `${o.reference} ${o.supplier} ${o.note}`.toLowerCase().includes(text);
     return { ...o, named, lines: named ? lines : lines.filter((p) => matches(p, text)) };
   }).filter((o) => o.lines.length || (o.named && book !== "cashed" && !o.totals.articles)); // a new order has no product yet
-  const shown = (state ? kept.map((o) => ({ ...o, lines: o.lines.filter((p) => p.sale_state === state) })).filter((o) => o.lines.length) : kept).map((o) => ({ ...o, figures: lineTotals(o.lines) }));
+  const shown = sorted((state ? kept.map((o) => ({ ...o, lines: o.lines.filter((p) => p.sale_state === state) })).filter((o) => o.lines.length) : kept).map((o) => ({ ...o, figures: lineTotals(o.lines) })), sort, (o, k) => (k === "status" ? Object.keys(PURCHASE_STATUS_LABELS).indexOf(o.status) : ["reference", "supplier"].includes(k) ? o[k] : o.figures[k]));
+  const th = { sort, onSort: setSort };
   const chosen = shown.filter((o) => picked.has(o.id));
   const counted = (chosen.length ? chosen : shown).flatMap((o) => o.lines);
   const toCash = chosen.flatMap((o) => o.lines).filter(canCash);
@@ -447,7 +455,7 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
       </div>
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
-          <thead><tr><th></th><th>Référence</th><th>Fournisseur</th><th>État</th><th>Articles</th><th>Total achat</th><th>Vendu</th><th>Achat des vendus</th><th>Vente des vendus</th><th>Bénéfice</th></tr></thead>
+          <thead><tr><th></th><SortTh k="reference" {...th}>Référence</SortTh><SortTh k="supplier" {...th}>Fournisseur</SortTh><SortTh k="status" {...th}>État</SortTh><SortTh k="articles" number {...th}>Articles</SortTh><SortTh k="purchase_total" number {...th}>Total achat</SortTh><SortTh k="sold_units" number {...th}>Vendu</SortTh><SortTh k="sold_cost" number {...th}>Achat des vendus</SortTh><SortTh k="revenue" number {...th}>Vente des vendus</SortTh><SortTh k="profit" number {...th}>Bénéfice</SortTh></tr></thead>
           <tbody>
             {shown.map((o) => (
               <tr key={o.id} data-testid={`purchase-row-${o.id}`}>
@@ -469,7 +477,7 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
         </table>
       </div>
       {data.unassigned > 0 && (
-        <button className="btn btn-ghost btn-sm mt-4" onClick={() => setOpenId(NO_ORDER)} data-testid="purchase-unassigned">{data.unassigned} produit(s) sans bon de commande : voir leurs ventes</button>
+        <button className="btn btn-ghost btn-sm mt-4" style={{ whiteSpace: "normal" }} onClick={() => setOpenId(NO_ORDER)} data-testid="purchase-unassigned">{data.unassigned} produit(s) sans bon de commande : voir leurs ventes</button>
       )}
       {cashing && <ClosingForm ids={toCash.map((p) => p.id)} onClose={() => setCashing(false)} onSaved={() => { setCashing(false); setPicked(new Set()); load(); }} />}
       {creating && <OrderForm suppliers={data.suppliers} onClose={() => setCreating(false)} onSaved={(po) => { setCreating(false); setOpenId(po.id); }} />}

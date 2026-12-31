@@ -2004,7 +2004,8 @@ async def purchase_report_file(body: PurchaseReportIn, _: dict = Depends(finance
     if not lines:
         raise HTTPException(status_code=404, detail="Aucun produit à exporter")
     refs = {o["id"]: o["reference"] for o in await purchases.references(db, (x["purchase_order_id"] for x in lines))}
-    lines = sorted(({**x, "purchase_order": refs.get(x["purchase_order_id"], "")} for x in lines), key=lambda x: x["purchase_order"])
+    place = {pid: i for i, pid in enumerate(body.product_ids)}  # in the order of the page
+    lines = sorted(({**x, "purchase_order": refs.get(x["purchase_order_id"], "")} for x in lines), key=lambda x: place[x["id"]])
     used = {x["purchase_order"] for x in lines}
     title = f"Bon de commande {used.pop()}" if len(used) == 1 and "" not in used else "Produits sans bon de commande" if used == {""} else "Bons de commande"
     data = await run_in_threadpool(purchase_report.build, lines, body.book, body.format, title, purchases.clean_line(body.filters), today_tn())

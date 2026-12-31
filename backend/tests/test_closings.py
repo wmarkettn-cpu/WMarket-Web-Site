@@ -136,6 +136,8 @@ def test_the_report_only_has_the_products_asked(api, shop):  # noqa: F811
             return z.read("xl/sharedStrings.xml").decode() + z.read("xl/worksheets/sheet1.xml").decode()
     xml = report("all", shop["bag"], shop["belt"])
     assert [w for w in ("Prix d'achat", "Vendu en partie", "encaissé : 2", "<v>280", "<v>500") if w not in xml] == []
+    both = [report("all", *ids) for ids in ((shop["bag"], shop["belt"]), (shop["belt"], shop["bag"]))]
+    assert [x.index("Sac") < x.index("Ceinture") for x in both] == [True, False]  # in the order of the page
     assert "Ceinture" not in report("all", shop["bag"]) and "Ceinture" not in report("open", shop["bag"], shop["belt"])
     assert report("open", shop["belt"]).status_code == 404 and report("all", shop["bag"], kind="pdf").content.startswith(b"%PDF")
     api.as_(PREP)

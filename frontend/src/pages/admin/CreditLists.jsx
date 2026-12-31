@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, Download, FileText, Plus, RotateCcw, Search, Upload } from "lucide-react";
+import { Download, FileText, Plus, RotateCcw, Search, Upload } from "lucide-react";
 import { useAuthedApi, apiError, fmtDate, tnd, todayTn, CREDIT_STATUS_LABELS, CREDIT_TONES } from "@/lib/api";
+import SortTh from "@/pages/admin/SortTh";
 import { CREDITS_URL as URL, saveBlob } from "@/pages/admin/CreditDetail";
 import { timeAgo } from "@/pages/admin/orderUtils";
 
@@ -37,15 +38,6 @@ export const Paid = ({ paid, total }) => {
   const share = total > 0 ? Math.min(100, Math.round((100 * paid) / total)) : 0;
   return <>{tnd(paid)}<div className="credit-bar" title={`${share} % réglé`}><i style={{ width: `${share}%` }} /></div></>;
 };
-
-function SortTh({ k, sort, onSort, right, children }) {
-  const on = sort.replace("-", "") === k, down = sort.startsWith("-");
-  return (
-    <th className={right ? "text-right" : ""} aria-sort={on ? (down ? "descending" : "ascending") : "none"}>
-      <button type="button" className="th-sort" onClick={() => onSort(on ? (down ? k : `-${k}`) : right ? `-${k}` : k)}>{children}{on && (down ? <ArrowDown size={11} /> : <ArrowUp size={11} />)}</button>
-    </th>
-  );
-}
 
 const Select = ({ value, onChange, label, options, testid }) => (
   <select className={`input orders-select ${value ? "filter-on" : ""}`} value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} data-testid={testid}>
