@@ -130,7 +130,7 @@ export default function AdminFinance({ me, view, onView }) {
   return (
     <div data-testid="admin-finance">
       <div className="pills mb-5">{viewsOf("finance", me).map(([k, l]) => <button key={k} className={`pill ${view === k ? "active" : ""}`} onClick={() => onView(k)} data-testid={`finance-view-${k}`}>{l}</button>)}</div>
-      {view === "settlements" && <AdminSettlements />}
+      {view === "settlements" && <AdminSettlements me={me} />}
       {view === "closings" && <AdminClosings />}
       {view === "expenses" && <AdminExpenses range={range} setRange={setRange} />}
       {view === "profit" && <><PeriodPicker range={range} setRange={setRange} />{r ? <Profit r={r} onChanged={() => setTries((n) => n + 1)} /> : <div className="empty">Chargement…</div>}</>}

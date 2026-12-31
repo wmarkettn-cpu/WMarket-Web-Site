@@ -577,6 +577,8 @@ class ProductIdsIn(BaseModel):
 class PurchaseLineIn(BaseModel):
     purchase_price: Optional[float] = Field(default=None, ge=0)
     purchase_qty: int = Field(ge=0, le=1000000)
+    price: Optional[float] = Field(default=None, gt=0, le=10000000)  # selling price on the shop; None = not touched
+    revenue: Optional[float] = Field(default=None, ge=0, le=10000000)  # what the units sold brought in; only the ones sold outside the site can change
 
 
 class ProductStatusIn(BaseModel):
@@ -2094,13 +2096,35 @@ async def detach_products(order_id: str, body: ProductIdsIn, admin: dict = Depen
 
 @api_router.patch("/admin/purchase-orders/{order_id}/products/{product_id}")
 async def update_purchase_line(order_id: str, product_id: str, body: PurchaseLineIn, admin: dict = Depends(finance_only)):
-    """Purchase price and quantity of a product, typed directly in the purchase order."""
-    res = await db.products.update_one({"id": product_id, "purchase_order_id": order_id},
-                                       {"$set": {**body.model_dump(), "updated_at": now_iso()}})
-    if not res.matched_count:
+    """Purchase price, quantity, selling price and turnover of a product, typed directly in the purchase order.
+    The orders already placed keep the price the client agreed to."""
+    flt, fields = {"id": product_id, "purchase_order_id": order_id}, body.model_dump(exclude_none=True, exclude={"revenue"})
+    fields["purchase_price"] = body.purchase_price  # empty = unknown
+    if body.revenue is not None:
+        line = next(iter(await purchases.lines_of(db, flt)), None)
+        outside = next((s for s in line["sales"] if s["status"] == purchases.OUTSIDE), None) if line else None
+        if line and not outside:
+            raise HTTPException(status_code=409, detail="Ce chiffre vient des commandes du site : pour le changer, fais une remise dans la commande")
+        if line:
+            orders = purchases.money(line["revenue"] - outside["amount"])
+            if body.revenue < orders:
+                raise HTTPException(status_code=409, detail=f"Les commandes du site font déjà {orders:g} DT pour ce produit : le chiffre ne peut pas être plus bas")
+            flt["purchase_sold"] = outside["qty"]
+            fields["purchase_sold_price"] = round((body.revenue - orders) / outside["qty"], 6)  # enough digits for the total to be exact
+    update: dict = {"$set": {**fields, "updated_at": now_iso()}}
+    if body.price is not None:
+        if not users_admin.has(admin, "products.manage"):
+            raise HTTPException(status_code=403, detail="Tu n'as pas le droit de modifier le prix de vente")
+        flt["$or"] = [{"promo_price": None}, {"promo_price": {"$lt": body.price}}]
+        update["$unset"] = {"old_price": ""}
+    before = await db.products.find_one_and_update(flt, update, projection={"_id": 0, "price": 1})
+    if not before:
+        p = await db.products.find_one({"id": product_id, "purchase_order_id": order_id}, {"_id": 0, "promo_price": 1})
+        if p:
+            raise HTTPException(status_code=409, detail=f"Ce produit a un prix promo de {p['promo_price']:g} DT : le prix de vente doit être plus élevé. Change d'abord la promo dans sa fiche.")
         raise HTTPException(status_code=404, detail="Produit introuvable dans ce bon de commande")
     po = await purchase_order_or_404(order_id)
-    await log_purchase(admin, "purchase.products", po, product_id=product_id, **body.model_dump())
+    await log_purchase(admin, "purchase.products", po, product_id=product_id, **fields, **({"old_price": before.get("price")} if body.price is not None else {}))
     return po
 
 
@@ -2147,6 +2171,11 @@ def order_filters(q: Optional[str] = None, date_from: Optional[str] = None, date
 async def admin_orders(status: Optional[str] = None, sort: str = "new", filters: dict = Depends(order_filters), _: dict = Depends(orders_only)):
     query = {**filters, **({"status": status} if status else {})}
     orders = await db.orders.find(query, {"_id": 0}).sort(ORDER_SORTS.get(sort, ORDER_SORTS["new"])).to_list(500)
+    return await team_orders(orders)
+
+
+async def team_orders(orders: List[dict]) -> List[dict]:
+    """Orders as the back-office shows them: references, risk of the client, credit asked for."""
     asked = await credits.requests_of(db, [o["id"] for o in orders])
     return [{**with_refs(o), **({"credit_request": asked[o["id"]]} if o["id"] in asked else {})} for o in await risk.attach(db, orders)]
 
@@ -4094,6 +4123,15 @@ async def order_delete_preview(order_id: str, _: dict = Depends(require_permissi
     if not order:
         raise HTTPException(status_code=404, detail="Commande introuvable")
     return await order_dependencies(order)
+
+
+@api_router.get("/admin/orders/{order_id}")
+async def admin_order(order_id: str, _: dict = Depends(orders_only)):
+    """One order, opened from its number on another page."""
+    order = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not order:
+        raise HTTPException(status_code=404, detail="Cette commande n'existe plus")
+    return (await team_orders([order]))[0]
 
 
 @api_router.delete("/admin/orders/{order_id}", dependencies=SENSITIVE)

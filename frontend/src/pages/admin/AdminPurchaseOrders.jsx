@@ -197,6 +197,38 @@ function CostCells({ line, onSave }) {
   );
 }
 
+/** Selling price on the shop. Unlike the purchase price it cannot be emptied. */
+function PriceCell({ line, onSave }) {
+  const [price, setPrice] = useState(line.price ?? "");
+  useEffect(() => setPrice(line.price ?? ""), [line.price]);
+  const save = async () => {
+    const n = Number(price);
+    if (!(n > 0)) return setPrice(line.price ?? "");
+    if (n !== line.price && !(await onSave(line, { purchase_price: line.purchase_price, purchase_qty: line.purchase_qty, price: n }))) setPrice(line.price ?? "");
+    return undefined;
+  };
+  return <td><input className="input po-input" type="number" min="0.001" step="0.001" value={price} onChange={(e) => setPrice(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === "Enter") e.target.blur(); }}
+    title="Prix affiché sur la boutique. Les commandes déjà passées gardent leur prix." aria-label={`Prix de vente de ${line.name}`} data-testid={`purchase-price-${line.id}`} /></td>;
+}
+
+/** Turnover of a product. What the orders of the site brought in is what the clients paid; only the units sold outside the site can be corrected. */
+function RevenueCell({ line, shown, onSave }) {
+  const outside = line.sales.find((s) => s.status === OUTSIDE_SALE);
+  const known = line.missing_sale_price ? "" : line.revenue;
+  const [revenue, setRevenue] = useState(known);
+  useEffect(() => setRevenue(known), [known]);
+  if (!outside || line.cashed) {
+    return <td className="mono whitespace-nowrap" title={line.cashed ? "Déjà encaissé en partie : annule la clôture pour corriger" : outside || !line.sold_qty ? undefined : "Montant payé par les clients. Pour le changer, fais une remise dans la commande."}>{tnd(shown)}</td>;
+  }
+  const save = async () => {
+    if (revenue === "" || !(Number(revenue) >= 0)) return setRevenue(known);
+    if (Number(revenue) !== known && !(await onSave(line, { purchase_price: line.purchase_price, purchase_qty: line.purchase_qty, revenue: Number(revenue) }))) setRevenue(known);
+    return undefined;
+  };
+  return <td><input className="input po-input" type="number" min="0" step="0.001" placeholder="Inconnu" value={revenue} onChange={(e) => setRevenue(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === "Enter") e.target.blur(); }}
+    title={`Total reçu, dont ${outside.qty} pièce(s) vendue(s) hors site`} aria-label={`Chiffre de ${line.name}`} data-testid={`purchase-revenue-${line.id}`} /></td>;
+}
+
 const Sales = ({ sales }) => (sales.length === 0 ? <span className="meta">Aucune vente</span> : sales.map((s, i) => (s.status === OUTSIDE_SALE ? (
   <div key={OUTSIDE_SALE} className="po-sale"><span className="mono">{s.qty} × {s.price == null ? "prix inconnu" : tnd(s.price)}</span> <span className="status livree">Hors site</span>{s.cashed > 0 && <span className="meta"> · {s.cashed} encaissé(s)</span>}</div>
 ) : (
@@ -237,8 +269,8 @@ function Detail({ id, suppliers, onBack, book, setBook }) {
   const done = (fresh) => { setModal(""); setPo(fresh); };
 
   const saveLine = async (line, body) => {
-    try { setPo(await api("patch", `${URL}/${id}/products/${line.id}`, body)); toast.success("Achat enregistré"); }
-    catch (e) { toast.error(apiError(e)); load(); }
+    try { setPo(await api("patch", `${URL}/${id}/products/${line.id}`, body)); toast.success(body.price ? "Prix de vente enregistré, visible sur la boutique" : body.revenue !== undefined ? "Chiffre enregistré" : "Achat enregistré"); return true; }
+    catch (e) { toast.error(apiError(e)); load(); return false; }
   };
   const detach = async (line) => {
     if (!window.confirm(`Retirer « ${line.name} » de ce bon ? Le produit reste au catalogue.`)) return;
@@ -312,7 +344,7 @@ function Detail({ id, suppliers, onBack, book, setBook }) {
       </div>
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
-          <thead><tr><th></th><th></th><th>Produit</th>{real && <><th>Prix d'achat (DT)</th><th>Qté achetée</th><th>Total achat</th></>}<th>Prix de vente</th><th>État</th><th>Ventes et clients</th><th>Chiffre</th><th>Bénéfice</th>{real && <th></th>}</tr></thead>
+          <thead><tr><th></th><th></th><th>Produit</th>{real && <><th>Prix d'achat (DT)</th><th>Qté achetée</th><th>Total achat</th></>}<th>Prix de vente (DT)</th><th>État</th><th>Ventes et clients</th><th>Chiffre (DT)</th><th>Bénéfice</th>{real && <th></th>}</tr></thead>
           <tbody>
             {shown.map((p) => (
               <tr key={p.id} data-testid={`purchase-line-${p.id}`}>
@@ -321,10 +353,10 @@ function Detail({ id, suppliers, onBack, book, setBook }) {
                 <td>{p.image && <ProductLink id={p.id} onSaved={load}><img src={imgUrl(p.image)} alt="" className="w-12 h-12 object-cover rounded-sm bg-white" /></ProductLink>}</td>
                 <td><div className="brand">{p.brand}</div><ProductLink id={p.id} onSaved={load}>{p.name}</ProductLink><div className="meta">{p.sku}</div></td>
                 {real && <><CostCells line={po.products.find((x) => x.id === p.id)} onSave={saveLine} /><td className="mono whitespace-nowrap">{p.purchase_price == null ? "—" : tnd(p.purchase_total)}</td></>}
-                <td className="mono whitespace-nowrap">{tnd(p.price)}</td>
+                {real ? <PriceCell line={po.products.find((x) => x.id === p.id)} onSave={saveLine} /> : <td className="mono whitespace-nowrap">{tnd(p.price)}</td>}
                 <td><span className={`status sale-${p.sale_state}`}>{SALE_STATE_LABELS[p.sale_state]}</span><div className="meta mt-1 whitespace-nowrap">{p.sold_qty} vendu(s) · {p.stock} en stock</div><CashTag p={p} /></td>
                 <td style={{ minWidth: 230 }}><Sales sales={p.sales.filter((s) => book === "all" || (book === "cashed" ? s.cashed > 0 : !s.cashed || s.cashed < s.sold))} /></td>
-                <td className="mono whitespace-nowrap">{tnd(p.revenue)}</td>
+                {real ? <RevenueCell line={po.products.find((x) => x.id === p.id)} shown={p.revenue} onSave={saveLine} /> : <td className="mono whitespace-nowrap">{tnd(p.revenue)}</td>}
                 <td className="mono whitespace-nowrap">{p.profit == null ? <span title={p.purchase_price == null ? "Prix d'achat manquant" : "Prix vendu manquant"}>—</span> : tnd(p.profit)}</td>
                 {real && <td><button className="icon-btn sm" onClick={() => detach(p)} title="Retirer du bon" data-testid={`purchase-detach-${p.id}`}><X size={14} /></button></td>}
               </tr>

@@ -226,3 +226,12 @@ def test_a_preorder_forgets_a_deleted_order(api):
     api.run(link)
     ok(api.as_(BOSS).request("DELETE", f"/api/admin/orders/{o['id']}", json={"reason": "essai"}))
     assert api.run(read) == {"order": None}
+
+
+def test_an_order_opened_from_its_number(api):  # noqa: F811
+    o = api.order((api.product()["id"], 1))
+    x = ok(api.get(f"/api/admin/orders/{o['id']}"))
+    assert x["number"] == o["number"] and "costs" not in x and x["risk"] == ok(api.get("/api/admin/orders"))[0]["risk"]
+    assert api.get("/api/admin/orders/nope").status_code == 404
+    assert "counts" in ok(api.get("/api/admin/orders/summary"))  # the fixed routes come first
+    assert api.as_(CLIENT).get(f"/api/admin/orders/{o['id']}").status_code == 403

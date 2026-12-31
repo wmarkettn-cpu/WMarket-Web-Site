@@ -290,3 +290,36 @@ def test_numbers_are_unique_when_created_together(api):
     with ThreadPoolExecutor(8) as pool:
         numbers = list(pool.map(lambda _: ok(api.post(PO, json={}), 201)["number"], range(24)))
     assert len(set(numbers)) == 24
+
+
+def test_selling_price_typed_in_the_purchase_order(api):
+    p = product(api, "A", purchase_price=60)
+    po = ok(api.post(PO, json={"supplier": "Ali", "product_ids": [p["id"]]}), 201)
+    url, line = f"{PO}/{po['id']}/products/{p['id']}", {"purchase_price": 60, "purchase_qty": 5}
+    x = ok(api.patch(url, json={**line, "price": 150.5}))["products"][0]
+    assert (x["price"], x["purchase_price"], x["purchase_qty"]) == (150.5, 60, 5)
+    assert ok(api.patch(url, json=line))["products"][0]["price"] == 150.5  # not sent: kept
+    assert ok(api.get(f"/api/products/{p['id']}"))["price"] == 150.5  # the shop follows
+    assert api.patch(url, json={**line, "price": 0}).status_code == 422
+
+    async def promo():
+        await server.db.products.update_one({"id": p["id"]}, {"$set": {"promo_price": 100}})
+    api.portal.call(promo)
+    assert "promo" in ok(api.patch(url, json={**line, "price": 90}), 409)["detail"]
+    assert ok(api.patch(url, json={**line, "price": 120}))["products"][0]["price"] == 120
+    assert api.patch(f"{PO}/nope/products/{p['id']}", json={**line, "price": 120}).status_code == 404
+
+
+def test_turnover_typed_in_the_purchase_order(api):
+    p, q = product(api, "A", purchase_price=60, purchase_sold=3), product(api, "B", purchase_price=60)
+    po = ok(api.post(PO, json={"supplier": "Ali", "product_ids": [p["id"], q["id"]]}), 201)
+    url, line = f"{PO}/{po['id']}/products/", {"purchase_price": 60, "purchase_qty": 8}
+
+    def read(r, pid):
+        x = next(x for x in ok(r)["products"] if x["id"] == pid)
+        return x["revenue"], x["profit"], x["missing_sale_price"]
+    assert read(api.get(f"{PO}/{po['id']}"), p["id"]) == (0, None, True)
+    assert read(api.patch(url + p["id"], json={**line, "revenue": 250}), p["id"]) == (250, 70, False)  # 3 pieces: nothing lost in the division
+    assert read(api.patch(url + p["id"], json=line), p["id"]) == (250, 70, False)
+    assert "commandes du site" in ok(api.patch(url + q["id"], json={**line, "revenue": 10}), 409)["detail"]
+    assert api.patch(url + "nope", json={**line, "revenue": 10}).status_code == 404

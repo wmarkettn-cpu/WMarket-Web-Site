@@ -259,7 +259,7 @@ export default function ProductForm({ product, cats, subcategories = {}, purchas
             </div>
             {f.purchase_order_id && <div className="field"><label>Quantité achetée</label><input className="input" type="number" step="1" min="0" placeholder="Stock + vendus si vide" value={f.purchase_qty} onChange={set("purchase_qty")} data-testid="product-form-purchase-qty" /></div>}
             <div className="field"><label>Vendu hors site (quantité)</label><input className="input" type="number" step="1" min="0" placeholder="0" value={f.purchase_sold} onChange={set("purchase_sold")} title="Pièces vendues sans commande sur le site" data-testid="product-form-sold" /></div>
-            {Number(f.purchase_sold) > 0 && <div className="field"><label>Prix vendu (DT, par pièce)</label><input className="input" type="number" step="0.001" min="0" placeholder="Inconnu si vide" value={f.purchase_sold_price} onChange={set("purchase_sold_price")} data-testid="product-form-sold-price" /></div>}
+            {Number(f.purchase_sold) > 0 && <div className="field"><label>Prix vendu (DT, par pièce)</label><input className="input" type="number" step="any" min="0" placeholder="Inconnu si vide" value={f.purchase_sold_price} onChange={set("purchase_sold_price")} data-testid="product-form-sold-price" /></div>}
           </div>
           {margin !== null && <div className={`form-hint ${margin < 0 ? "error" : ""}`} data-testid="product-form-margin">Bénéfice par pièce : {tnd(margin)}{promo && !promo.error && " (au prix promotionnel)"}</div>}
 

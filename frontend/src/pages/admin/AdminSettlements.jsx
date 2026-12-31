@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Check, ClipboardPaste, Settings2, Trash2, Undo2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronUp, ClipboardPaste, Download, Settings2, Trash2, Undo2 } from "lucide-react";
 import { useAuthedApi, apiError, fmtDate, tnd, todayTn, PAYMENT_LABELS } from "@/lib/api";
+import OrderLink from "@/pages/admin/OrderLink";
+import { downloadCsv } from "@/pages/admin/orderUtils";
 
 const URL = "/admin/finance/settlements";
 
@@ -32,6 +34,39 @@ function Rates({ settings, onSaved }) {
   );
 }
 
+const KIND = { livre: "Livré", retour: "Retour" };
+
+/** The parcels of a payment received. */
+function SettlementParcels({ s, me, onChanged }) {
+  const sum = (key) => round(s.parcels.reduce((n, p) => n + p[key], 0));
+  const exportCsv = () => downloadCsv(`versement-${s.date}${s.reference ? `-${s.reference.replace(/[^\w-]+/g, "-")}` : ""}.csv`, [
+    ["Versement du", s.date, s.reference], ["Reçu", s.amount], ["Attendu", s.expected], ["Écart", s.gap], ["Note", s.note], [],
+    ["Commande", "Client", "Code-barres", "Date", "Type", "Montant", "Frais", "Net"],
+    ...s.parcels.map((p) => [p.order_number, p.client, p.barcode, p.date, KIND[p.kind], p.amount, p.fee, round(p.amount - p.fee)]),
+    ["Total", "", "", "", "", sum("amount"), sum("fee"), round(sum("amount") - sum("fee"))],
+  ]);
+  return (
+    <div data-testid="settlement-detail">
+      <div className="flex justify-between items-center gap-3 flex-wrap mb-2">
+        <span className="meta">{s.parcels.filter((p) => p.kind !== "retour").length} livré(s) · {s.parcels.filter((p) => p.kind === "retour").length} retour(s){s.created_by && ` · enregistré par ${s.created_by}`}</span>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={exportCsv} data-testid="settlement-export"><Download size={13} /> CSV</button>
+      </div>
+      <div style={{ maxHeight: 420, overflow: "auto" }}>
+        <table className="table">
+          <thead><tr><th>Commande</th><th>Client</th><th>Code-barres</th><th>Date</th><th>Type</th><th className="text-right">Montant</th><th className="text-right">Frais</th><th className="text-right">Net</th></tr></thead>
+          <tbody>
+            {s.parcels.map((p) => (
+              <tr key={p.id}><td><OrderLink id={p.order_id} number={p.order_number} me={me} onChanged={onChanged} /></td><td>{p.client}</td><td className="mono">{p.barcode}</td><td className="whitespace-nowrap">{fmtDate(p.date)}</td>
+                <td><span className={`status ${p.kind === "retour" ? "annulee" : "livree"}`}>{KIND[p.kind]}</span></td><td className="mono text-right whitespace-nowrap">{tnd(p.amount)}</td><td className="mono text-right whitespace-nowrap">{tnd(p.fee)}</td><td className="mono text-right whitespace-nowrap">{tnd(round(p.amount - p.fee))}</td></tr>
+            ))}
+            <tr><td colSpan={5}><b>Total</b></td><td className="mono text-right whitespace-nowrap"><b>{tnd(sum("amount"))}</b></td><td className="mono text-right whitespace-nowrap"><b>{tnd(sum("fee"))}</b></td><td className="mono text-right whitespace-nowrap"><b>{tnd(round(sum("amount") - sum("fee")))}</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 const round = (n) => Math.round(n * 1000) / 1000;
 
 /** The orders collected by hand, those of a lot together: [{ lot, orders }]. */
@@ -45,7 +80,7 @@ const byLot = (orders) => {
 };
 
 /** Admin > Finances > Encaissements: what the carrier owes, and what it has paid. */
-export default function AdminSettlements() {
+export default function AdminSettlements({ me }) {
   const api = useAuthedApi();
   const [data, setData] = useState(null);
   const [picked, setPicked] = useState(new Set());
@@ -144,7 +179,7 @@ export default function AdminSettlements() {
             {parcels.map((p) => (
               <tr key={p.id}>
                 <td><input type="checkbox" className="order-check" checked={picked.has(p.id)} onChange={() => toggle(p.id)} aria-label={`Cocher ${p.order_number}`} /></td>
-                <td><b className="mono">{p.order_number}</b><div className="meta">{p.client}</div></td>
+                <td><OrderLink id={p.order_id} number={p.order_number} me={me} onChanged={load} /><div className="meta">{p.client}</div></td>
                 <td className="mono">{p.barcode}</td>
                 <td className="whitespace-nowrap">{fmtDate(p.date)}{p.kind === "retour" && <div><span className="status annulee">Retour</span></div>}{p.late && <div><span className="status risk-warn"><AlertTriangle size={11} className="inline" /> En retard</span></div>}</td>
                 <td className="mono text-right">{tnd(p.amount)}</td><td className="mono text-right">{tnd(p.fee)}</td>
@@ -183,7 +218,7 @@ export default function AdminSettlements() {
                 <th>Commande</th><th>Livrée le</th><th className="text-right">Montant</th><th></th></tr></thead>
               <tbody>
               {hand.map((o) => (
-                <tr key={o.order_id}><td><input type="checkbox" className="order-check" checked={handPicked.has(o.order_id)} onChange={() => setHandPicked(flip(o.order_id))} aria-label={`Cocher ${o.order_number}`} data-testid={`collect-lot-${o.order_number}`} /></td><td><b className="mono">{o.order_number}</b><div className="meta">{o.client}</div></td><td className="meta">{fmtDate(o.date)}</td><td className="mono text-right">{tnd(o.amount)}</td>
+                <tr key={o.order_id}><td><input type="checkbox" className="order-check" checked={handPicked.has(o.order_id)} onChange={() => setHandPicked(flip(o.order_id))} aria-label={`Cocher ${o.order_number}`} data-testid={`collect-lot-${o.order_number}`} /></td><td><OrderLink id={o.order_id} number={o.order_number} me={me} onChanged={load} /><div className="meta">{o.client}</div></td><td className="meta">{fmtDate(o.date)}</td><td className="mono text-right">{tnd(o.amount)}</td>
                   <td className="text-right"><button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => collect(o)} data-testid={`settlement-collect-${o.order_number}`}><Check size={13} /> Encaissée</button></td></tr>
               ))}
             </tbody></table>
@@ -214,7 +249,7 @@ export default function AdminSettlements() {
                   <td className="mono text-right"><b>{tnd(round(g.orders.reduce((s, o) => s + o.amount - o.fee, 0)))}</b><div className="meta">après frais</div></td>
                   <td className="text-right"><button className="icon-btn sm" disabled={busy} onClick={() => undoLot(g)} title="Annuler l'encaissement du lot" data-testid="collected-lot-undo"><Undo2 size={14} /></button></td></tr>
               ), ...g.orders.map((o) => (
-                <tr key={o.order_id}><td style={g.lot ? { paddingLeft: 32 } : undefined}><b className="mono">{o.order_number}</b><div className="meta">{o.client}</div></td>
+                <tr key={o.order_id}><td style={g.lot ? { paddingLeft: 32 } : undefined}><OrderLink id={o.order_id} number={o.order_number} me={me} onChanged={load} /><div className="meta">{o.client}</div></td>
                   <td className="whitespace-nowrap">{fmtDate(o.date)}<div className="meta">{o.by}</div></td>
                   <td>{PAYMENT_LABELS[o.method] || "—"}<div className="meta">{o.note}</div></td><td className="mono text-right">{tnd(o.amount)}</td>
                   <td className="text-right">{!g.lot && <button className="icon-btn sm" disabled={busy} onClick={() => uncollect(o)} title="Annuler cet encaissement"><Undo2 size={14} /></button>}</td></tr>
@@ -232,12 +267,13 @@ export default function AdminSettlements() {
             {settlements.map((s) => [
               <tr key={s.id}>
                 <td className="whitespace-nowrap">{fmtDate(s.date)}</td><td>{s.reference || "—"}<div className="meta">{s.note}</div></td>
-                <td className="mono text-right"><button className="y" onClick={() => open(s)} title="Voir les colis">{s.count}</button></td>
+                <td className="mono text-right">{s.count}</td>
                 <td className="mono text-right">{tnd(s.fees)}</td><td className="mono text-right">{tnd(s.expected)}</td><td className="mono text-right">{tnd(s.amount)}</td>
                 <td className="mono text-right">{s.gap ? <span className={`status ${s.gap < 0 ? "risk-high" : "risk-warn"}`}>{s.gap > 0 ? "+" : "−"}{tnd(Math.abs(s.gap))}</span> : "0 DT"}</td>
-                <td className="text-right"><button className="icon-btn sm" disabled={busy} onClick={() => remove(s)} title="Supprimer ce versement"><Trash2 size={14} /></button></td>
+                <td className="text-right whitespace-nowrap"><button className="btn btn-ghost btn-sm" aria-expanded={detail?.id === s.id} onClick={() => open(s)} title="Voir les colis de ce versement" data-testid={`settlement-open-${s.id}`}>{detail?.id === s.id ? <ChevronUp size={13} /> : <ChevronDown size={13} />} Détails</button>{" "}
+                  <button className="icon-btn sm" disabled={busy} onClick={() => remove(s)} title="Supprimer ce versement"><Trash2 size={14} /></button></td>
               </tr>,
-              detail?.id === s.id && <tr key={`${s.id}-detail`}><td colSpan={8}>{detail.parcels.map((p) => <div className="line" key={p.id}><span>{p.order_number} · {p.client} · {p.barcode}{p.kind === "retour" ? " · retour" : ""}</span><span>{tnd(p.amount)} − {tnd(p.fee)}</span></div>)}</td></tr>,
+              detail?.id === s.id && <tr key={`${s.id}-detail`}><td colSpan={8}><SettlementParcels s={detail} me={me} onChanged={load} /></td></tr>,
             ])}
             {!settlements.length && <tr><td colSpan={8} className="meta text-center" style={{ padding: 24 }}>Aucun versement enregistré.</td></tr>}
           </tbody>
