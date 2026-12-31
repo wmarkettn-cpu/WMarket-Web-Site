@@ -4,11 +4,11 @@
 - Purchases: the purchase orders dated in the period, drafts left out, with their figures of today (purchases.py).
 - Sales: orders of the period once confirmed, returns and discounts taken off, delivery excluded (same rule as the
   purchase orders). The profit report (finance.py) counts them on the delivery day instead.
-- With a filter (category, supplier, product), every figure only counts the products it keeps: an order or a purchase order
+- With a filter (categories, suppliers, brands, product), every figure only counts the products it keeps: an order or a purchase order
   counts when it has one of them, for their part only. A product deleted for good belongs to no filter.
 """
 from datetime import date, timedelta
-from typing import Dict, List
+from typing import Dict, Iterable, List
 
 try:
     from backend import finance, purchases
@@ -18,7 +18,6 @@ except ModuleNotFoundError:
     import purchases
     from settlements import day, money
 
-TOP = 15
 
 
 def stock_figures(products: List[dict], default_low: int) -> dict:
@@ -41,13 +40,18 @@ def stock_figures(products: List[dict], default_low: int) -> dict:
     return {**t, "categories": sorted(categories.values(), key=lambda c: -c["units"])}
 
 
-async def report(db, start: str, end: str, default_low: int, category: str = "", supplier: str = "", q: str = "") -> dict:
+async def report(db, start: str, end: str, default_low: int, category: Iterable[str] = (), supplier: Iterable[str] = (), q: str = "",
+                 brand: Iterable[str] = ()) -> dict:
+    """`category`, `supplier`, `brand`: a product counts with any of the values given; nothing given, every product."""
     fields = {**purchases.PRODUCT_FIELDS, "name_ar": 1, "category": 1, "low_stock_threshold": 1}
     suppliers_of = {o["id"]: o.get("supplier") or "" async for o in db.purchase_orders.find({}, {"_id": 0, "id": 1, "supplier": 1})}
-    filtered, text = bool(category or supplier or q.strip()), q.strip().lower()
+    category, supplier, brand = ({v for v in values if v} for values in (category, supplier, brand))
+    filtered, text = bool(category or supplier or brand or q.strip()), q.strip().lower()
+    brands = sorted({b for b in await db.products.distinct("brand") if b}, key=str.lower)
 
     def kept(p: dict) -> bool:
-        return ((not category or p.get("category") == category) and (not supplier or suppliers_of.get(p.get("purchase_order_id")) == supplier)
+        return ((not category or p.get("category") in category) and (not supplier or suppliers_of.get(p.get("purchase_order_id")) in supplier)
+                and (not brand or p.get("brand") in brand)
                 and (not text or any(text in (p.get(k) or "").lower() for k in ("name", "name_ar", "sku", "brand"))))
     products = {p["id"]: p async for p in db.products.find({}, fields) if kept(p)}
     current = [p for p in products.values() if not p.get("is_deleted") and p.get("status") != "archived"]
@@ -108,9 +112,9 @@ async def report(db, start: str, end: str, default_low: int, category: str = "",
         if start <= day(m["at"]) <= end and (not filtered or m.get("product_id") in products):
             x = moves.setdefault(m["reason"], {"reason": m["reason"], "in": 0, "out": 0})
             x["in" if m["delta"] > 0 else "out"] += abs(m["delta"])
-    return {"start": start, "end": end, "choices": {"suppliers": sorted({s for s in suppliers_of.values() if s}, key=str.lower)}, "stock": stock_figures(current, default_low),
+    return {"start": start, "end": end, "choices": {"brands": brands, "suppliers": sorted({s for s in suppliers_of.values() if s}, key=str.lower)}, "stock": stock_figures(current, default_low),
             "purchases": {**bought, "suppliers": sorted(suppliers.values(), key=lambda s: -s["amount"])},
             "sales": {**sold, "categories": sorted(categories.values(), key=lambda c: -c["amount"]),
-                      "products": sorted((r for r in top.values() if r["units"]), key=lambda r: (-r["units"], -r["amount"]))[:TOP]},
+                      "products": sorted((r for r in top.values() if r["units"]), key=lambda r: (-r["units"], -r["amount"]))},
             "moves": sorted(moves.values(), key=lambda m: -(m["in"] + m["out"])),
             "series": [{**x, "purchases": money(x["purchases"]), "sales": money(x["sales"])} for x in series.values()]}

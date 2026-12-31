@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { toast } from "sonner";
 import {
@@ -10,8 +10,13 @@ import ProductForm from "@/pages/admin/ProductForm";
 import ImportProducts from "@/pages/admin/ImportProducts";
 import { productRef } from "@/pages/admin/orderUtils";
 import ProductLink from "@/pages/admin/ProductLink";
+import SortTh from "@/pages/admin/SortTh";
+import Multi, { ClearFilters, choices, query } from "@/pages/admin/Multi";
 
-const NO_FILTERS = { q: "", category: "", subcategory: "", status: "", stock: "", promo: "", purchase_order: "", sort: "new" };
+const NO_FILTERS = { q: "", category: [], subcategory: [], brand: [], size: [], status: "", stock: [], promo: [], sale_state: [], purchase_order: [], sort: "" };
+export const STOCK_CHOICES = [["in", "En stock"], ["low", "Stock faible (≤ seuil)"], ["out", "Épuisé"]];
+/** The filters as the server reads them: both answers about the promotions keep everything. */
+const asked = (f) => ({ ...f, promo: f.promo.length === 1 ? f.promo : "" });
 const STATUS_TABS = [["", "Catalogue"], ["active", "Actifs"], ["inactive", "Inactifs"], ["archived", "Archivés"]];
 const PAGE_SIZES = [25, 50, 100];
 const errMsg = (e) => apiError(e);
@@ -112,7 +117,7 @@ function PhotoZoom({ product: p, onClose }) {
   );
 }
 
-export default function AdminProducts({ onOpenPurchase }) {
+export default function AdminProducts({ onOpenPurchase, costs }) {
   const api = useAuthedApi();
   const [data, setData] = useState(null);
   const [figures, setFigures] = useState(null);
@@ -129,29 +134,33 @@ export default function AdminProducts({ onOpenPurchase }) {
   const [pageSize, setPageSize] = useState(25);
   const [selected, setSelected] = useState(new Set());
   const q = useDebounced(flt.q);
-  const setF = (k) => (e) => { const v = e.target.value; setFlt((s) => ({ ...s, [k]: v, ...(k === "category" ? { subcategory: "" } : {}) })); setPage(1); };
   const setFilter = (k, v) => { setFlt((s) => ({ ...s, [k]: v })); setPage(1); };
+  const flip = (k, v) => setFilter(k, flt[k].includes(v) ? flt[k].filter((x) => x !== v) : [...flt[k], v]);
+  // The search waits for the typing to stop; the rest is read at once. As texts: the effects compare them.
+  const chosen = query(asked({ ...flt, q, sort: "" })).toString();
+  const wanted = query({ sort: flt.sort, page, page_size: pageSize }).toString();
 
+  const last = useRef(0);
   const load = useCallback(async () => {
     setLoading(true);
-    const params = Object.fromEntries(Object.entries({ ...flt, q, page, page_size: pageSize }).filter(([, v]) => v !== ""));
+    const mine = ++last.current; // only the latest answer is kept
     try {
-      const res = await api("get", "/admin/products", undefined, { params });
+      const res = await api("get", `/admin/products?${[chosen, wanted].filter(Boolean).join("&")}`);
+      if (mine !== last.current) return;
       if (page > res.pages) setPage(res.pages);
       setData(res);
     } catch (e) { toast.error(errMsg(e)); }
     finally { setLoading(false); }
-  }, [api, flt.category, flt.subcategory, flt.status, flt.stock, flt.promo, flt.purchase_order, flt.sort, q, page, pageSize]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [api, chosen, wanted, page]);
 
   useEffect(() => { load(); }, [load]);
   // Read again with the products, so that a change shows at once; only the latest answer is kept
-  const chosen = JSON.stringify(Object.fromEntries(Object.entries({ ...flt, q, sort: "" }).filter(([, v]) => v !== "")));
   useEffect(() => {
     let on = true;
-    api("get", "/admin/products/stats", undefined, { params: JSON.parse(chosen) }).then((r) => on && setFigures(r)).catch((e) => on && toast.error(errMsg(e)));
+    api("get", `/admin/products/stats?${chosen}`).then((r) => on && setFigures(r)).catch((e) => on && toast.error(errMsg(e)));
     return () => { on = false; };
   }, [api, chosen, changes]);
-  useEffect(() => { setSelected(new Set()); }, [flt.status, flt.category, flt.subcategory, flt.stock, flt.promo, flt.purchase_order, q, page, pageSize]);
+  useEffect(() => { setSelected(new Set()); }, [chosen, wanted]);
   useEffect(() => { axios.get(`${API}/categories`).then((r) => setCats(r.data)); }, []);
   // Read again with the products: an import or an assignment may create a purchase order
   useEffect(() => { api("get", "/admin/purchase-orders/choices").then(setOrders).catch(() => {}); }, [api, data]);
@@ -160,8 +169,14 @@ export default function AdminProducts({ onOpenPurchase }) {
 
   const items = data?.items || [];
   const counts = data?.counts;
-  const subs = data?.subcategories?.[flt.category] || [];
-  const filtered = Object.keys(NO_FILTERS).some((k) => k !== "sort" && k !== "status" && flt[k]);
+  const subs = Object.entries(data?.subcategories || {}).filter(([slug]) => !flt.category.length || flt.category.includes(slug)).flatMap(([, x]) => x);
+  const setCategories = (v) => {
+    const left = new Set(Object.entries(data?.subcategories || {}).filter(([slug]) => !v.length || v.includes(slug)).flatMap(([, x]) => x));
+    setFlt((s) => ({ ...s, category: v, subcategory: s.subcategory.filter((x) => left.has(x)) }));
+    setPage(1);
+  };
+  const filtered = Object.keys(NO_FILTERS).some((k) => k !== "sort" && k !== "status" && flt[k].length);
+  const th = { sort: flt.sort, onSort: (v) => setFilter("sort", v) };
   const allSelected = items.length > 0 && items.every((p) => selected.has(p.id));
   const toggle = (id) => setSelected((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
@@ -231,13 +246,13 @@ export default function AdminProducts({ onOpenPurchase }) {
             {l}{counts && <span className="pill-count">{k ? counts[k] : counts.active + counts.inactive}</span>}
           </button>
         ))}
-        {(counts?.low_stock > 0 || flt.stock === "low") && counts && (
-          <button className={`pill pill-warn ${flt.stock === "low" ? "active" : ""}`} onClick={() => setFilter("stock", flt.stock === "low" ? "" : "low")} data-testid="admin-products-alert-low">
+        {(counts?.low_stock > 0 || flt.stock.includes("low")) && counts && (
+          <button className={`pill pill-warn ${flt.stock.includes("low") ? "active" : ""}`} onClick={() => flip("stock", "low")} data-testid="admin-products-alert-low">
             <AlertTriangle size={12} /> Stock faible<span className="pill-count">{counts.low_stock}</span>
           </button>
         )}
-        {(counts?.out_of_stock > 0 || flt.stock === "out") && counts && (
-          <button className={`pill pill-warn ${flt.stock === "out" ? "active" : ""}`} onClick={() => setFilter("stock", flt.stock === "out" ? "" : "out")} data-testid="admin-products-alert-out">
+        {(counts?.out_of_stock > 0 || flt.stock.includes("out")) && counts && (
+          <button className={`pill pill-warn ${flt.stock.includes("out") ? "active" : ""}`} onClick={() => flip("stock", "out")} data-testid="admin-products-alert-out">
             Épuisés<span className="pill-count">{counts.out_of_stock}</span>
           </button>
         )}
@@ -246,44 +261,17 @@ export default function AdminProducts({ onOpenPurchase }) {
       <div className="orders-toolbar">
         <div className="search orders-search">
           <Search size={15} />
-          <input placeholder="Nom (FR / AR), référence, marque…" value={flt.q} onChange={setF("q")} data-testid="admin-products-search" />
+          <input placeholder="Nom (FR / AR), référence, marque…" value={flt.q} onChange={(e) => setFilter("q", e.target.value)} data-testid="admin-products-search" />
         </div>
-        <select className="input orders-select" value={flt.category} onChange={setF("category")} data-testid="admin-products-filter-category">
-          <option value="">Toutes catégories</option>
-          {cats.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
-        </select>
-        {flt.category && subs.length > 0 && (
-          <select className="input orders-select" value={flt.subcategory} onChange={setF("subcategory")} data-testid="admin-products-filter-subcategory">
-            <option value="">Toutes sous-catégories</option>
-            {subs.map((s) => <option key={s} value={s}>{s}</option>)}
-          </select>
-        )}
-        <select className="input orders-select" value={flt.stock} onChange={setF("stock")} data-testid="admin-products-filter-stock">
-          <option value="">Tout le stock</option>
-          <option value="in">En stock</option>
-          <option value="low">Stock faible (≤ seuil)</option>
-          <option value="out">Épuisé</option>
-        </select>
-        <select className="input orders-select" value={flt.promo} onChange={setF("promo")} data-testid="admin-products-filter-promo">
-          <option value="">Promo : tous</option>
-          <option value="yes">En promotion</option>
-          <option value="no">Sans promotion</option>
-        </select>
-        <select className="input orders-select" value={flt.purchase_order} onChange={setF("purchase_order")} data-testid="admin-products-filter-purchase">
-          <option value="">Tous les bons</option>
-          <option value="none">Sans bon de commande</option>
-          {orders.map((o) => <option key={o.id} value={o.id}>{o.reference}{o.supplier && ` · ${o.supplier}`}</option>)}
-        </select>
-        <select className="input orders-select" value={flt.sort} onChange={setF("sort")} data-testid="admin-products-sort">
-          <option value="new">Plus récents</option>
-          <option value="updated">Dernière modification</option>
-          <option value="name">Nom A→Z</option>
-          <option value="price_asc">Prix ↑</option>
-          <option value="price_desc">Prix ↓</option>
-          <option value="stock_asc">Stock ↑</option>
-          <option value="stock_desc">Stock ↓</option>
-        </select>
-        {filtered && <button className="icon-btn" onClick={() => { setFlt((s) => ({ ...NO_FILTERS, sort: s.sort, status: s.status })); setPage(1); }} title="Effacer les filtres" data-testid="admin-products-clear-filters"><X size={15} /></button>}
+        <Multi label="Catégories" options={cats.map((c) => [c.slug, c.name])} values={flt.category} onChange={setCategories} testid="admin-products-filter-category" />
+        {(subs.length > 0 || flt.subcategory.length > 0) && <Multi label="Sous-catégories" options={choices(subs)} values={flt.subcategory} onChange={(v) => setFilter("subcategory", v)} testid="admin-products-filter-subcategory" />}
+        <Multi label="Marques" options={choices(data?.choices?.brands || [])} values={flt.brand} onChange={(v) => setFilter("brand", v)} testid="admin-products-filter-brand" />
+        <Multi label="Pointures" options={choices(data?.choices?.sizes || [])} values={flt.size} onChange={(v) => setFilter("size", v)} testid="admin-products-filter-size" />
+        <Multi label="Stock" options={STOCK_CHOICES} values={flt.stock} onChange={(v) => setFilter("stock", v)} testid="admin-products-filter-stock" />
+        <Multi label="Ventes" options={Object.entries(SALE_STATE_LABELS)} values={flt.sale_state} onChange={(v) => setFilter("sale_state", v)} testid="admin-products-filter-sales" />
+        <Multi label="Promo" options={[["yes", "En promotion"], ["no", "Sans promotion"]]} values={flt.promo} onChange={(v) => setFilter("promo", v)} testid="admin-products-filter-promo" />
+        {costs && <Multi label="Bons de commande" options={[["none", "Sans bon de commande"], ...orders.map((o) => [o.id, `${o.reference}${o.supplier && ` · ${o.supplier}`}`])]} values={flt.purchase_order} onChange={(v) => setFilter("purchase_order", v)} testid="admin-products-filter-purchase" />}
+        <ClearFilters on={filtered || flt.sort} onClear={() => { setFlt((s) => ({ ...NO_FILTERS, status: s.status })); setPage(1); }} testid="admin-products-clear-filters" />
         <button className="icon-btn" onClick={refresh} title="Actualiser" data-testid="admin-products-refresh"><RefreshCw size={15} className={loading ? "spin" : ""} /></button>
       </div>
 
@@ -314,7 +302,7 @@ export default function AdminProducts({ onOpenPurchase }) {
 
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
-          <thead><tr><th></th><th></th><th>Produit</th><th>Pointure</th><th>Catégorie</th><th>Prix</th><th>Achat</th><th>Stock</th><th>Ventes</th><th>Statut</th><th>Modifié</th><th></th></tr></thead>
+          <thead><tr><th></th><th></th><SortTh k="name" {...th}>Produit</SortTh><SortTh k="size" {...th}>Pointure</SortTh><SortTh k="category" {...th}>Catégorie</SortTh><SortTh k="price" number {...th}>Prix</SortTh>{costs ? <SortTh k="purchase_price" number {...th}>Achat</SortTh> : <th>Achat</th>}<SortTh k="stock" number {...th}>Stock</SortTh><SortTh k="sold" number {...th}>Ventes</SortTh><SortTh k="status" {...th}>Statut</SortTh><SortTh k="updated" number {...th}>Modifié</SortTh><th></th></tr></thead>
           <tbody>
             {items.map((p) => {
               const archived = p.status === "archived";

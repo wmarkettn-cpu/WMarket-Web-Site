@@ -60,7 +60,7 @@ async def suggestions(db, cover: int, low_threshold: int) -> List[dict]:
         if not a["suggested"] and not a["low"]:
             continue
         cost = p.get("purchase_price")
-        rows.append({"id": p["id"], "sku": p.get("sku", ""), "name": p.get("name", ""), "brand": p.get("brand", ""),
+        rows.append({"id": p["id"], "sku": p.get("sku", ""), "name": p.get("name", ""), "brand": p.get("brand", ""), "category": p.get("category", ""),
                      "image": (p.get("images") or [""])[0], "stock": stock, **a,
                      "purchase_price": cost, "purchase_total": None if cost is None else purchases.money(cost * a["suggested"]),
                      "supplier": refs.get(p.get("purchase_order_id"), {}).get("supplier", "")})

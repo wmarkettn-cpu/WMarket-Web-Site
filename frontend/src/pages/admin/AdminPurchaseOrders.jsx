@@ -7,6 +7,7 @@ import ImportProducts from "@/pages/admin/ImportProducts";
 import ProductLink from "@/pages/admin/ProductLink";
 import SortTh, { sorted } from "@/pages/admin/SortTh";
 import { saveBlob } from "@/pages/admin/CreditDetail";
+import Multi, { ClearFilters, choices, passes, query } from "@/pages/admin/Multi";
 
 const URL = "/admin/purchase-orders";
 const NO_ORDER = "none"; // the products that are in no purchase order
@@ -37,15 +38,28 @@ const Totals = ({ t }) => {
   );
 };
 
-/** State of the products: the same buttons in the list and in a purchase order. `lines`: before this filter. */
+/** Name of what a filter keeps, for the exports. */
+const namesOf = (values, options) => values.map((v) => Object.fromEntries(options)[v] || v).join(", ");
+/** Filters on the products themselves: the same in the list and in a purchase order. `lines`: every product, whatever is ticked. */
+const ProductFilters = ({ lines, cats, f, pick }) => (
+  <>
+    <Multi label="Catégories" options={categoriesOf(lines, cats)} values={f.category} onChange={pick("category")} testid="purchase-filter-category" />
+    <Multi label="Marques" options={choices(lines.map((p) => p.brand), "Sans marque")} values={f.brand} onChange={pick("brand")} testid="purchase-filter-brand" />
+  </>
+);
+const categoriesOf = (lines, cats) => cats.filter((c) => lines.some((p) => p.category === c.slug)).map((c) => [c.slug, c.name]);
+const inFilters = (p, f) => passes(f.category, p.category) && passes(f.brand, p.brand);
+
+/** State of the products, several at once: the same buttons in the list and in a purchase order. `lines`: before this filter. */
 const States = ({ lines, state, setState }) => (
   <div className="pills mb-3">
     {[["", "Tous"], ...Object.entries(SALE_STATE_LABELS)].map(([k, l]) => (
-      <button key={k} className={`pill ${state === k ? "active" : ""}`} onClick={() => setState(k)} data-testid={`purchase-state-${k || "all"}`}>{l}<span className="pill-count">{k ? lines.filter((p) => p.sale_state === k).length : lines.length}</span></button>
+      <button key={k} className={`pill ${(k ? state.includes(k) : !state.length) ? "active" : ""}`} aria-pressed={k ? state.includes(k) : !state.length} onClick={() => setState(!k ? [] : state.includes(k) ? state.filter((x) => x !== k) : [...state, k])} data-testid={`purchase-state-${k || "all"}`}>{l}<span className="pill-count">{k ? lines.filter((p) => p.sale_state === k).length : lines.length}</span></button>
     ))}
   </div>
 );
 
+const NO_PRODUCT_FILTERS = { category: [], brand: [] };
 const matches = (p, text) => `${p.name} ${p.sku} ${p.brand}`.toLowerCase().includes(text);
 const toggled = (set, ids, on) => { const n = new Set(set); ids.forEach((x) => (on ? n.add(x) : n.delete(x))); return n; };
 
@@ -115,10 +129,12 @@ function OrderForm({ order, suppliers, onClose, onSaved }) {
 }
 
 /** Picks products of the catalogue and puts them in the purchase order. */
-function AddProducts({ order, onClose, onSaved }) {
+function AddProducts({ order, cats, onClose, onSaved }) {
   const api = useAuthedApi();
   const [q, setQ] = useState("");
   const [onlyFree, setOnlyFree] = useState(true);
+  const [f, setF] = useState(NO_PRODUCT_FILTERS);
+  const [sort, setSort] = useState("");
   const [data, setData] = useState(null);
   const [picked, setPicked] = useState(new Set());
   const [busy, setBusy] = useState(false);
@@ -126,11 +142,13 @@ function AddProducts({ order, onClose, onSaved }) {
   useEffect(() => {
     let live = true;
     const t = setTimeout(() => {
-      api("get", "/admin/products", undefined, { params: { q: q.trim() || undefined, purchase_order: onlyFree ? NO_ORDER : undefined, page_size: 100 } })
+      api("get", "/admin/products", undefined, { params: query({ ...f, sort, q: q.trim(), purchase_order: onlyFree ? NO_ORDER : "", page_size: 100 }) })
         .then((r) => live && setData(r)).catch((e) => live && toast.error(apiError(e)));
     }, 250);
     return () => { live = false; clearTimeout(t); };
-  }, [api, q, onlyFree]);
+  }, [api, q, onlyFree, f, sort]);
+  const pick = (k) => (v) => setF((s) => ({ ...s, [k]: v }));
+  const th = { sort, onSort: setSort };
 
   const items = (data?.items || []).filter((p) => p.purchase_order_id !== order.id);
   const all = items.length > 0 && items.every((p) => picked.has(p.id));
@@ -153,11 +171,14 @@ function AddProducts({ order, onClose, onSaved }) {
         <div style={{ padding: 22 }}>
           <div className="orders-toolbar">
             <div className="search orders-search"><Search size={15} /><input autoFocus placeholder="Nom, référence, marque…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="purchase-add-search" /></div>
+            <Multi label="Catégories" options={cats.map((c) => [c.slug, c.name])} values={f.category} onChange={pick("category")} testid="purchase-add-category" />
+            <Multi label="Marques" options={choices(data?.choices?.brands || [])} values={f.brand} onChange={pick("brand")} testid="purchase-add-brand" />
+            <ClearFilters on={q || sort || f.category.length || f.brand.length} onClear={() => { setQ(""); setSort(""); setF(NO_PRODUCT_FILTERS); }} testid="purchase-add-clear" />
             <label className="check"><input type="checkbox" checked={onlyFree} onChange={(e) => setOnlyFree(e.target.checked)} /> Seulement les produits sans bon</label>
           </div>
           <label className="check mb-2"><input type="checkbox" checked={all} onChange={toggleAll} /> {picked.size ? `${picked.size} sélectionné(s)` : "Tout sélectionner"}</label>
           <div className="panel overflow-auto mb-4" style={{ padding: 0, maxHeight: 380 }}>
-            <table className="table"><tbody>
+            <table className="table"><thead><tr><th></th><th></th><SortTh k="name" {...th}>Produit</SortTh><SortTh k="price" number {...th}>Prix</SortTh><SortTh k="stock" number {...th}>Stock</SortTh></tr></thead><tbody>
               {items.map((p) => (
                 <tr key={p.id} onClick={() => toggle(p.id)} style={{ cursor: "pointer" }}>
                   <td><input type="checkbox" className="order-check" checked={picked.has(p.id)} onChange={() => toggle(p.id)} onClick={(e) => e.stopPropagation()} aria-label={`Sélectionner ${p.name}`} /></td>
@@ -167,7 +188,7 @@ function AddProducts({ order, onClose, onSaved }) {
                   <td className="meta whitespace-nowrap">{p.stock} en stock</td>
                 </tr>
               ))}
-              {data && !items.length && <tr><td className="meta text-center" style={{ padding: 24 }}>Aucun produit</td></tr>}
+              {data && !items.length && <tr><td colSpan={5} className="meta text-center" style={{ padding: 24 }}>Aucun produit</td></tr>}
             </tbody></table>
           </div>
           {data?.total > data?.items.length && <div className="meta mb-3">{data.items.length} produits affichés sur {data.total} : précise la recherche pour trouver les autres.</div>}
@@ -251,10 +272,11 @@ const lineTotals = (lines) => {
   };
 };
 
-function Detail({ id, suppliers, onBack, book, setBook }) {
+function Detail({ id, suppliers, cats, onBack, book, setBook }) {
   const api = useAuthedApi();
   const [po, setPo] = useState(null);
-  const [state, setState] = useState("");
+  const [state, setState] = useState([]);
+  const [f, setF] = useState(NO_PRODUCT_FILTERS);
   const [sort, setSort] = useState("");
   const [q, setQ] = useState("");
   const [modal, setModal] = useState("");
@@ -296,11 +318,12 @@ function Detail({ id, suppliers, onBack, book, setBook }) {
   };
   const lines = inBook(po.products, book);
   const text = q.trim().toLowerCase();
-  const found = lines.filter((p) => !text || matches(p, text));
+  const found = lines.filter((p) => (!text || matches(p, text)) && inFilters(p, f));
+  const pick = (k) => (v) => setF((s) => ({ ...s, [k]: v }));
   // The quantity shown is the one bought, even when a part of it was cashed in
   const bought = Object.fromEntries(po.products.map((p) => [p.id, p.purchase_qty]));
   const sortValue = (p, k) => (k === "purchase_qty" ? bought[p.id] : k === "state" ? Object.keys(SALE_STATE_LABELS).indexOf(p.sale_state) : k === "purchase_total" && p.purchase_price == null ? null : p[k]);
-  const shown = sorted(found.filter((p) => !state || p.sale_state === state), sort, sortValue);
+  const shown = sorted(found.filter((p) => passes(state, p.sale_state)), sort, sortValue);
   const th = { sort, onSort: setSort };
   const cashable = shown.filter(canCash);
   const chosen = sorted(lines.filter((p) => picked.has(p.id)), sort, sortValue); // kept when another state is chosen
@@ -337,7 +360,9 @@ function Detail({ id, suppliers, onBack, book, setBook }) {
       <States lines={found} state={state} setState={setState} />
       <div className="orders-toolbar">
         <div className="search orders-search"><Search size={15} /><input placeholder="Un produit : nom, référence, marque…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="purchase-detail-search" /></div>
-        <ReportButtons ids={counted.map((p) => p.id)} book={book} name={po.reference} filters={[state && SALE_STATE_LABELS[state], q.trim() && `« ${q.trim()} »`, chosen.length > 0 && `${chosen.length} produit(s) coché(s)`]} />
+        <ProductFilters lines={po.products} cats={cats} f={f} pick={pick} />
+        <ClearFilters on={q || sort || state.length || f.category.length || f.brand.length} onClear={() => { setQ(""); setSort(""); setState([]); setF(NO_PRODUCT_FILTERS); }} testid="purchase-detail-clear" />
+        <ReportButtons ids={counted.map((p) => p.id)} book={book} name={po.reference} filters={[namesOf(state, Object.entries(SALE_STATE_LABELS)), namesOf(f.category, categoriesOf(po.products, cats)), namesOf(f.brand, [["", "Sans marque"]]), q.trim() && `« ${q.trim()} »`, chosen.length > 0 && `${chosen.length} produit(s) coché(s)`]} />
       </div>
       <div className="orders-bar" data-testid="purchase-cash-bar">
         <label className="check"><input type="checkbox" checked={all} disabled={!shown.length} onChange={() => toggle(shown.map((p) => p.id), !all)} data-testid="purchase-pick-all" />
@@ -373,7 +398,7 @@ function Detail({ id, suppliers, onBack, book, setBook }) {
       </div>
       {modal === "edit" && <OrderForm order={po} suppliers={suppliers} onClose={() => setModal("")} onSaved={done} />}
       {modal === "cash" && <ClosingForm ids={toCash.map((p) => p.id)} onClose={() => setModal("")} onSaved={() => { setModal(""); setPicked(new Set()); load(); }} />}
-      {modal === "add" && <AddProducts order={po} onClose={() => setModal("")} onSaved={done} />}
+      {modal === "add" && <AddProducts order={po} cats={cats} onClose={() => setModal("")} onSaved={done} />}
     </div>
   );
 }
@@ -383,10 +408,11 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
   const api = useAuthedApi();
   const [data, setData] = useState(null);
   const [q, setQ] = useState("");
-  const [supplier, setSupplier] = useState("");
-  const [status, setStatus] = useState("");
+  const [supplier, setSupplier] = useState([]);
+  const [status, setStatus] = useState([]);
+  const [f, setF] = useState(NO_PRODUCT_FILTERS);
   const [book, setBook] = useState("open");
-  const [state, setState] = useState("");
+  const [state, setState] = useState([]);
   const [sort, setSort] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -403,44 +429,41 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
   useEffect(() => { if (!openId) load(); }, [load, openId]);
   useEffect(() => { api("get", "/categories").then(setCats).catch((e) => toast.error(apiError(e))); }, [api]);
 
-  if (openId) return <Detail key={openId} id={openId} suppliers={data?.suppliers || []} onBack={back} book={book} setBook={setBook} />;
+  if (openId) return <Detail key={openId} id={openId} suppliers={data?.suppliers || []} cats={cats} onBack={back} book={book} setBook={setBook} />;
   if (!data) return <div className="meta">Chargement…</div>;
   const text = q.trim().toLowerCase();
   // Each purchase order with the products the filters keep: searching a product shows its orders, with this product alone
-  const kept = data.items.filter((o) => (!supplier || o.supplier === supplier) && (!status || o.status === status) && (!from || o.date >= from) && (!to || o.date.slice(0, 10) <= to)).map((o) => {
+  const kept = data.items.filter((o) => passes(supplier, o.supplier) && passes(status, o.status) && (!from || o.date >= from) && (!to || o.date.slice(0, 10) <= to)).map((o) => {
     const lines = inBook(o.lines, book);
     const named = !text || `${o.reference} ${o.supplier} ${o.note}`.toLowerCase().includes(text);
-    return { ...o, named, lines: named ? lines : lines.filter((p) => matches(p, text)) };
-  }).filter((o) => o.lines.length || (o.named && book !== "cashed" && !o.totals.articles)); // a new order has no product yet
-  const shown = sorted((state ? kept.map((o) => ({ ...o, lines: o.lines.filter((p) => p.sale_state === state) })).filter((o) => o.lines.length) : kept).map((o) => ({ ...o, figures: lineTotals(o.lines) })), sort, (o, k) => (k === "status" ? Object.keys(PURCHASE_STATUS_LABELS).indexOf(o.status) : ["reference", "supplier"].includes(k) ? o[k] : o.figures[k]));
+    return { ...o, named, lines: lines.filter((p) => (named || matches(p, text)) && inFilters(p, f)) };
+  }).filter((o) => o.lines.length || (o.named && !f.category.length && !f.brand.length && book !== "cashed" && !o.totals.articles)); // a new order has no product yet
+  const shown = sorted((state.length ? kept.map((o) => ({ ...o, lines: o.lines.filter((p) => state.includes(p.sale_state)) })).filter((o) => o.lines.length) : kept).map((o) => ({ ...o, figures: lineTotals(o.lines) })), sort, (o, k) => (k === "date" ? `${o.date}${o.created_at}` : k === "status" ? Object.keys(PURCHASE_STATUS_LABELS).indexOf(o.status) : ["reference", "supplier"].includes(k) ? o[k] : o.figures[k]));
   const th = { sort, onSort: setSort };
   const chosen = shown.filter((o) => picked.has(o.id));
   const counted = (chosen.length ? chosen : shown).flatMap((o) => o.lines);
   const toCash = chosen.flatMap((o) => o.lines).filter(canCash);
   const all = shown.length > 0 && chosen.length === shown.length;
-  const filtered = text || supplier || status || state || from || to;
-  const clear = () => { setQ(""); setSupplier(""); setStatus(""); setState(""); setFrom(""); setTo(""); };
+  const filtered = text || supplier.length || status.length || state.length || f.category.length || f.brand.length || from || to;
+  const clear = () => { setQ(""); setSupplier([]); setStatus([]); setState([]); setF(NO_PRODUCT_FILTERS); setFrom(""); setTo(""); setSort(""); };
+  const pick = (k) => (v) => setF((s) => ({ ...s, [k]: v }));
+  const everyLine = data.items.flatMap((o) => o.lines);
   const sum = (key) => toCash.reduce((n, p) => n + p.ready[key], 0);
 
   return (
     <div data-testid="admin-purchase-orders">
       <Books book={book} setBook={setBook} />
       <Totals t={lineTotals(counted)} />
-      {(chosen.length > 0 || shown.length < data.items.length || state) && <p className="meta mb-3" data-testid="purchase-filtered">Chiffres de {counted.length} produit(s), dans {chosen.length || shown.length} bon(s) {chosen.length ? "coché(s)" : "affiché(s)"} sur {data.items.length}.</p>}
+      {(chosen.length > 0 || shown.length < data.items.length || filtered) && <p className="meta mb-3" data-testid="purchase-filtered">Chiffres de {counted.length} produit(s), dans {chosen.length || shown.length} bon(s) {chosen.length ? "coché(s)" : "affiché(s)"} sur {data.items.length}.</p>}
       <States lines={kept.flatMap((o) => o.lines)} state={state} setState={setState} />
       <div className="orders-toolbar">
         <div className="search orders-search"><Search size={15} /><input placeholder="Référence, fournisseur, note, produit…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="purchase-search" /></div>
-        <select className="input orders-select" value={supplier} onChange={(e) => setSupplier(e.target.value)} aria-label="Fournisseur">
-          <option value="">Tous les fournisseurs</option>
-          {data.suppliers.map((s) => <option key={s} value={s}>{s}</option>)}
-        </select>
-        <select className="input orders-select" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="État du bon">
-          <option value="">Tous les états</option>
-          {Object.entries(PURCHASE_STATUS_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-        </select>
+        <Multi label="Fournisseurs" options={choices(data.items.map((o) => o.supplier), "Non précisé")} values={supplier} onChange={setSupplier} testid="purchase-filter-supplier" />
+        <Multi label="États du bon" options={Object.entries(PURCHASE_STATUS_LABELS)} values={status} onChange={setStatus} testid="purchase-filter-status" />
+        <ProductFilters lines={everyLine} cats={cats} f={f} pick={pick} />
         <input className="input orders-select" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} aria-label="Bons du" title="Bons du" data-testid="purchase-from" />
         <input className="input orders-select" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="Bons au" title="Bons au" data-testid="purchase-to" />
-        {filtered && <button className="icon-btn" onClick={clear} title="Effacer les filtres" data-testid="purchase-clear"><X size={15} /></button>}
+        <ClearFilters on={filtered || sort} onClear={clear} testid="purchase-clear" />
         <button className="icon-btn" onClick={load} title="Actualiser"><RefreshCw size={15} /></button>
         <button className="btn btn-primary btn-sm" onClick={() => setCreating(true)} data-testid="purchase-new"><Plus size={14} /> Nouveau bon</button>
         <button className="btn btn-ghost btn-sm" onClick={() => setImporting(true)} title="Créer un nouveau bon avec les produits d'un fichier Excel" data-testid="purchase-import"><FileSpreadsheet size={14} /> Importer Excel</button>
@@ -449,19 +472,20 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
         <label className="check"><input type="checkbox" checked={all} disabled={!shown.length} onChange={() => setPicked(all ? new Set() : new Set(shown.map((o) => o.id)))} data-testid="purchase-list-all" />
           {!chosen.length ? "Tout cocher" : toCash.length ? `${chosen.length} bon(s) · à encaisser : ${sum("qty")} pièce(s) livrée(s) · ${tnd(sum("amount"))} · bénéfice ${tnd(sum("profit"))}` : `${chosen.length} bon(s) · rien à encaisser`}</label>
         <div className="flex gap-2 flex-wrap">
-          <ReportButtons ids={counted.map((p) => p.id)} book={book} name="bons-de-commande" filters={[supplier, status && PURCHASE_STATUS_LABELS[status], state && SALE_STATE_LABELS[state], from && `du ${fmtDate(from)}`, to && `au ${fmtDate(to)}`, q.trim() && `« ${q.trim()} »`, chosen.length > 0 && `${chosen.length} bon(s) coché(s)`]} />
+          <ReportButtons ids={counted.map((p) => p.id)} book={book} name="bons-de-commande" filters={[namesOf(supplier, [["", "Fournisseur non précisé"]]), namesOf(status, Object.entries(PURCHASE_STATUS_LABELS)), namesOf(state, Object.entries(SALE_STATE_LABELS)), namesOf(f.category, categoriesOf(everyLine, cats)), namesOf(f.brand, [["", "Sans marque"]]), from && `du ${fmtDate(from)}`, to && `au ${fmtDate(to)}`, q.trim() && `« ${q.trim()} »`, chosen.length > 0 && `${chosen.length} bon(s) coché(s)`]} />
           {toCash.length > 0 && <button type="button" className="btn btn-primary btn-sm" onClick={() => setCashing(true)} data-testid="purchase-list-cash"><Banknote size={14} /> Encaisser</button>}
         </div>
       </div>
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
-          <thead><tr><th></th><SortTh k="reference" {...th}>Référence</SortTh><SortTh k="supplier" {...th}>Fournisseur</SortTh><SortTh k="status" {...th}>État</SortTh><SortTh k="articles" number {...th}>Articles</SortTh><SortTh k="purchase_total" number {...th}>Total achat</SortTh><SortTh k="sold_units" number {...th}>Vendu</SortTh><SortTh k="sold_cost" number {...th}>Achat des vendus</SortTh><SortTh k="revenue" number {...th}>Vente des vendus</SortTh><SortTh k="profit" number {...th}>Bénéfice</SortTh></tr></thead>
+          <thead><tr><th></th><SortTh k="reference" {...th}>Référence</SortTh><SortTh k="date" number {...th}>Date</SortTh><SortTh k="supplier" {...th}>Fournisseur</SortTh><SortTh k="status" {...th}>État</SortTh><SortTh k="articles" number {...th}>Articles</SortTh><SortTh k="purchase_total" number {...th}>Total achat</SortTh><SortTh k="sold_units" number {...th}>Vendu</SortTh><SortTh k="sold_cost" number {...th}>Achat des vendus</SortTh><SortTh k="revenue" number {...th}>Vente des vendus</SortTh><SortTh k="profit" number {...th}>Bénéfice</SortTh></tr></thead>
           <tbody>
             {shown.map((o) => (
               <tr key={o.id} data-testid={`purchase-row-${o.id}`}>
                 <td><input type="checkbox" className="order-check" checked={picked.has(o.id)} onChange={(e) => setPicked((x) => toggled(x, [o.id], e.target.checked))} aria-label={`Cocher ${o.reference}`} data-testid={`purchase-tick-${o.id}`} /></td>
-                <td className="whitespace-nowrap"><button className="mono y underline" onClick={() => setOpenId(o.id)}>{o.reference}</button><div className="meta">{fmtDate(o.date)}{o.source === "import" && " · import Excel"}</div>
+                <td className="whitespace-nowrap"><button className="mono y underline" onClick={() => setOpenId(o.id)}>{o.reference}</button>{o.source === "import" && <div className="meta">import Excel</div>}
                   {o.note && <div className="meta" style={{ maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis" }} title={o.note}>{o.note}</div>}</td>
+                <td className="mono whitespace-nowrap">{fmtDate(o.date)}</td>
                 <td>{o.supplier || <span className="meta">Non précisé</span>}{o.supplier_phone && <div className="meta">{o.supplier_phone}</div>}</td>
                 <td><span className={`status po-${o.status}`}>{PURCHASE_STATUS_LABELS[o.status]}</span>{o.lines.some((p) => p.ready.count > 0 && !p.blocked) && <div className="mt-1"><span className="status sale-partiel">À encaisser</span></div>}</td>
                 <td className="mono">{o.figures.articles}<div className="meta">{o.figures.units} pièce(s)</div></td>
@@ -472,7 +496,7 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
                 <td className="mono whitespace-nowrap">{tnd(o.figures.profit)}</td>
               </tr>
             ))}
-            {!shown.length && <tr><td colSpan={10} className="meta text-center" style={{ padding: 24 }}>{data.items.length ? "Aucun bon ne correspond aux filtres" : "Aucun bon de commande : crées-en un, ou importe un fichier Excel."}</td></tr>}
+            {!shown.length && <tr><td colSpan={11} className="meta text-center" style={{ padding: 24 }}>{data.items.length ? "Aucun bon ne correspond aux filtres" : "Aucun bon de commande : crées-en un, ou importe un fichier Excel."}</td></tr>}
           </tbody>
         </table>
       </div>

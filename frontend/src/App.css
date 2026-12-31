@@ -712,6 +712,12 @@ svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
 }
 
 /* Credits: sortable headers, totals, share paid */
+.multi { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; max-width: 220px; padding-right: 10px; cursor: pointer; }
+.multi span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.multi svg { flex: none; }
+.multi-pop.multi-pop { z-index: 70; width: auto; min-width: 200px; max-width: min(320px, calc(100vw - 16px)); padding: 12px; background: var(--noir-2); border-color: var(--ligne); color: var(--texte); }
+.multi-list { display: grid; gap: 10px; max-height: 280px; overflow-y: auto; }
+.multi-list .check input { flex: none; }
 .th-sort { font: inherit; text-align: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .th-sort:hover, th[aria-sort="ascending"] .th-sort, th[aria-sort="descending"] .th-sort { color: var(--jaune); }
 .table tfoot td { font-weight: 700; border-top: 2px solid var(--ligne); border-bottom: 0; }

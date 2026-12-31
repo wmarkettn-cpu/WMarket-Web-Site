@@ -9,8 +9,8 @@
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Dict, Iterable, List, Optional
 
 from pymongo import ReturnDocument
 
@@ -149,15 +149,34 @@ async def inventory(db, lines: List[dict], by: str, note: str = "") -> dict:
     return {"applied": applied, "conflicts": conflicts, "unchanged": len(lines) - len(applied) - len(conflicts)}
 
 
-async def moves(db, product_id: str = "", reason: str = "", q: str = "", page: int = 1, limit: int = 50) -> dict:
+def midnight(day: str, more: int = 0) -> str:
+    """The start of a day in Tunisia (UTC+1 all year), as dates are stored."""
+    return (datetime.fromisoformat(day).replace(tzinfo=timezone(timedelta(hours=1))) + timedelta(days=more)).astimezone(timezone.utc).isoformat()
+
+
+MOVE_SORTS = ("at", "name", "reason", "delta", "stock_after", "by")
+
+
+async def moves(db, product_id: str = "", reason: Iterable[str] = (), q: str = "", page: int = 1, limit: int = 50, *, by: Iterable[str] = (),
+                way: Iterable[str] = (), start: str = "", end: str = "", sort: str = "-at") -> dict:
+    """`reason`, `by`: any of these; `way`: "in", "out"; `start`, `end`: days of the shop; `sort`: a column, « - » first when it goes down."""
     flt: dict = {}
     if product_id:
         flt["product_id"] = product_id
-    if reason:
-        flt["reason"] = reason
+    for field, values in (("reason", reason), ("by", by)):
+        if any(values):
+            flt[field] = {"$in": [v for v in values if v]}
+    if len(set(way) & {"in", "out"}) == 1:
+        flt["delta"] = {"$gt": 0} if "in" in way else {"$lt": 0}
+    if start or end:
+        flt["at"] = {**({"$gte": midnight(start)} if start else {}), **({"$lt": midnight(end, 1)} if end else {})}
     if q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
         flt["$or"] = [{"name": rx}, {"sku": rx}, {"order_number": rx}]
     total = await db.stock_moves.count_documents(flt)
-    items = await db.stock_moves.find(flt, {"_id": 0}).sort("at", -1).skip((page - 1) * limit).to_list(limit)
-    return {"items": items, "total": total, "page": page, "pages": max(1, -(-total // limit)), "reasons": list(REASONS)}
+    key = sort.lstrip("-") if sort.lstrip("-") in MOVE_SORTS else "at"
+    order = [(key, -1 if sort.startswith("-") or key != sort else 1), *([("at", -1)] if key != "at" else []), ("id", 1)]
+    cursor = db.stock_moves.find(flt, {"_id": 0}).sort(order).skip((page - 1) * limit)
+    items = await (cursor.collation({"locale": "fr", "numericOrdering": True}) if key in ("name", "by") else cursor).to_list(limit)
+    return {"items": items, "total": total, "page": page, "pages": max(1, -(-total // limit)), "reasons": list(REASONS),
+            "people": sorted((x for x in await db.stock_moves.distinct("by") if x), key=str.lower)}

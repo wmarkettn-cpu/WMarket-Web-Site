@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, ImagePlus, Pencil, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ImagePlus, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { useAuthedApi, apiError, imgUrl } from "@/lib/api";
 import { CATEGORY_ICONS } from "@/lib/categoryIcons";
 import { shrinkPhoto } from "@/lib/photo";
 import CategoryCard from "@/components/shop/CategoryCard";
+import SortTh, { sorted } from "@/pages/admin/SortTh";
+import Multi, { ClearFilters, passes } from "@/pages/admin/Multi";
 
 const URL = "/admin/categories";
 const BLANK = { name: "", ar: "", icon: "Tag", description: "", image: "", image_y: 50, wide: false, gendered: false, on_home: true };
+const NO_FILTERS = { q: "", home: [], filled: [], subs: [] };
 const plural = (n) => `${n} produit${n > 1 ? "s" : ""}`;
 
 const IconPicker = ({ value, onChange }) => (
@@ -163,6 +166,8 @@ export default function AdminCategories() {
   const [form, setForm] = useState(null); // slug, or "" for a new category
   const [removing, setRemoving] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [f, setF] = useState(NO_FILTERS);
+  const [sort, setSort] = useState("order");
   const load = useCallback(() => api("get", URL).then(setCats).catch((e) => toast.error(apiError(e))), [api]);
   useEffect(() => { load(); }, [load]);
   if (!cats) return <div className="empty">Chargement…</div>;
@@ -174,6 +179,14 @@ export default function AdminCategories() {
     try { setCats(await api("put", `${URL}/order`, { slugs })); } catch (e) { toast.error(apiError(e)); load(); } finally { setBusy(false); }
   };
   const editing = form ? cats.find((c) => c.slug === form) : null;
+  const text = f.q.trim().toLowerCase();
+  const filtered = Object.values(f).some((v) => v.length);
+  const kept = cats.map((c, i) => ({ c, i })).filter(({ c }) => (!text || [c.name, c.ar, ...c.subcategories.map((s) => s.name)].join(" ").toLowerCase().includes(text))
+    && passes(f.home, c.on_home ? "yes" : "no") && passes(f.filled, c.products ? "yes" : "no") && passes(f.subs, c.subcategories.length ? "yes" : "no"));
+  const shown = sorted(kept, sort, ({ c, i }, k) => ({ order: i, name: c.name, subs: c.subcategories.length, products: c.products }[k]));
+  const usual = sort === "order" && !filtered; // the arrows move a category among all the others
+  const th = { sort, onSort: setSort };
+  const pick = (k) => (v) => setF((s) => ({ ...s, [k]: v }));
 
   return (
     <div data-testid="admin-categories">
@@ -181,17 +194,26 @@ export default function AdminCategories() {
         <p className="meta">L'ordre de cette liste est celui de l'accueil et des filtres.</p>
         <button className="btn btn-primary btn-sm" onClick={() => setForm("")} data-testid="category-new"><Plus size={14} /> Nouvelle catégorie</button>
       </div>
+      <div className="orders-toolbar">
+        <div className="search orders-search"><Search size={15} /><input placeholder="Catégorie ou sous-catégorie…" value={f.q} onChange={(e) => pick("q")(e.target.value)} data-testid="category-search" /></div>
+        <Multi label="Accueil" options={[["yes", "Sur l'accueil"], ["no", "Pas sur l'accueil"]]} values={f.home} onChange={pick("home")} testid="category-filter-home" />
+        <Multi label="Produits" options={[["yes", "Avec des produits"], ["no", "Sans produit"]]} values={f.filled} onChange={pick("filled")} testid="category-filter-products" />
+        <Multi label="Sous-catégories" options={[["yes", "Avec sous-catégories"], ["no", "Sans sous-catégorie"]]} values={f.subs} onChange={pick("subs")} testid="category-filter-subs" />
+        <ClearFilters on={!usual} onClear={() => { setF(NO_FILTERS); setSort("order"); }} testid="category-clear" />
+      </div>
+      {!usual && <p className="meta mb-3">{shown.length} catégorie(s) sur {cats.length}. Efface les filtres et le tri pour changer l'ordre d'affichage.</p>}
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
-          <thead><tr><th>Ordre</th><th></th><th>Catégorie</th><th>Sous-catégories</th><th className="text-right">Produits</th><th></th></tr></thead>
+          <thead><tr><SortTh k="order" {...th}>Ordre</SortTh><th></th><SortTh k="name" {...th}>Catégorie</SortTh><SortTh k="subs" number {...th}>Sous-catégories</SortTh><SortTh k="products" right {...th}>Produits</SortTh><th></th></tr></thead>
           <tbody>
-            {cats.map((c, i) => {
+            {!shown.length && <tr><td colSpan={6} className="meta text-center" style={{ padding: 24 }}>Aucune catégorie ne correspond aux filtres</td></tr>}
+            {shown.map(({ c, i }) => {
               const Icon = CATEGORY_ICONS[c.icon] || CATEGORY_ICONS.Tag;
               return (
                 <tr key={c.slug} data-testid={`category-row-${c.slug}`}>
                   <td><div className="flex gap-1">
-                    <button className="icon-btn sm" disabled={busy || i === 0} onClick={() => move(i, -1)} title={`Monter ${c.name}`} data-testid={`category-up-${c.slug}`}><ArrowUp size={14} /></button>
-                    <button className="icon-btn sm" disabled={busy || i === cats.length - 1} onClick={() => move(i, 1)} title={`Descendre ${c.name}`}><ArrowDown size={14} /></button>
+                    <button className="icon-btn sm" disabled={busy || !usual || i === 0} onClick={() => move(i, -1)} title={`Monter ${c.name}`} data-testid={`category-up-${c.slug}`}><ArrowUp size={14} /></button>
+                    <button className="icon-btn sm" disabled={busy || !usual || i === cats.length - 1} onClick={() => move(i, 1)} title={`Descendre ${c.name}`}><ArrowDown size={14} /></button>
                   </div></td>
                   <td>{c.image ? <img src={imgUrl(c.image)} alt="" className="w-14 h-10 object-cover rounded-sm" /> : <Icon size={24} className="y" />}</td>
                   <td><b>{c.name}</b> {c.ar && <span className="meta">· {c.ar}</span>}{!c.on_home && <div className="mt-1"><span className="status prod-inactive">Pas sur l'accueil</span></div>}</td>

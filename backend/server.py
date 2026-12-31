@@ -1527,9 +1527,9 @@ async def remove_from_wishlist(product_id: str, member: dict = Depends(current_m
     return {"product_id": product_id, "in_wishlist": False}
 
 # ---------- Admin ----------
-ADMIN_SORTS = {"new": {"created_at": -1}, "old": {"created_at": 1}, "updated": {"updated_at": -1, "created_at": -1},
-               "name": {"name": 1}, "price_asc": {"_price": 1}, "price_desc": {"_price": -1},
-               "stock_asc": {"stock": 1, "name": 1}, "stock_desc": {"stock": -1, "name": 1}}
+# Columns of the product table the database can sort (« - » first: descending). "sold" and "size" are worked out by product_ids_by.
+ADMIN_SORTS = {"created": "$created_at", "updated": {"$ifNull": ["$updated_at", "$created_at"]}, "name": "$name", "price": "$_price",
+               "stock": "$stock", "status": "$status", "purchase_price": "$purchase_price"}
 LOW_STOCK_EXPR = {"$and": [{"$gt": ["$stock", 0]},
                            {"$lte": ["$stock", {"$ifNull": ["$low_stock_threshold", DEFAULT_LOW_STOCK]}]}]}
 
@@ -1542,45 +1542,88 @@ INACTIVE = {"status": "inactive", "is_deleted": {"$ne": True}}
 STOCK_STATES = {"out": {"stock": {"$lte": 0}}, "in": {"stock": {"$gt": 0}}, "low": {"$expr": LOW_STOCK_EXPR}}
 
 
-def product_filters(q: Optional[str] = None, category: Optional[str] = None, subcategory: Optional[str] = None,
-                    status: str = "", stock: str = "", promo: str = "", featured: Optional[bool] = None,
-                    purchase_order: str = Query("", max_length=64), member: dict = Depends(staff_only)) -> dict:
+def many() -> list:
+    """A filter that takes several values (?category=mode&category=sport): a product passes with any of them."""
+    return Query([], max_length=300)
+
+
+def one_of(field: str, values: list, keep_none: bool = False) -> List[dict]:
+    values = [v for v in values if v or (keep_none and v is None)]
+    return [{field: {"$in": values}}] if values else []
+
+
+async def product_filters(q: Optional[str] = None, category: List[str] = many(), subcategory: List[str] = many(), brand: List[str] = many(),
+                          size: List[str] = many(), status: str = "", stock: List[str] = many(), promo: str = "", featured: Optional[bool] = None,
+                          sale_state: List[str] = many(), purchase_order: List[str] = many(), member: dict = Depends(staff_only)) -> dict:
     """The filters of the product table, as conditions: `shown` (state and stock, counted on their own buttons) and `base` (the others)."""
     today, conds = today_tn(), []
     if q and q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
         conds.append({"$or": [{f: rx} for f in ("name", "name_ar", "sku", "brand", "subcategory")]})
-    if category:
-        conds.append({"category": category})
-    if subcategory:
-        conds.append({"subcategory": subcategory})
+    conds += [*one_of("category", category), *one_of("subcategory", subcategory), *one_of("brand", brand), *one_of("options", size)]
     if promo == "yes":
         conds.append(_promo_cond(today))
     elif promo == "no":
         conds.append({"$nor": [_promo_cond(today)]})
     if featured is not None:
         conds.append({"featured": featured})
-    if not users_admin.has(member, "finance.view"):
-        purchase_order = ""
-    if purchase_order == purchases.NO_ORDER:
-        conds.append({"purchase_order_id": None})
-    elif purchase_order:
-        conds.append({"purchase_order_id": purchase_order})
+    if users_admin.has(member, "finance.view"):
+        conds += one_of("purchase_order_id", [None if x == purchases.NO_ORDER else x for x in purchase_order if x], keep_none=True)
     shown = [{"active": VISIBLE, "inactive": INACTIVE, "archived": ARCHIVED, "all": {}}.get(status, NOT_ARCHIVED)]
-    return {"shown": [*shown, *([STOCK_STATES[stock]] if stock in STOCK_STATES else [])], "base": conds}
+    states = [STOCK_STATES[x] for x in stock if x in STOCK_STATES]
+    if any(sale_state):  # sold or not is worked out from the orders
+        lines = await purchases.lines_of(db, {"$and": conds} if conds else {})
+        conds.append({"id": {"$in": [x["id"] for x in lines if x["sale_state"] in sale_state]}})
+    return {"shown": [*shown, *([{"$or": states}] if states else [])], "base": conds}
+
+
+async def product_ids_by(key: str, down: bool, query: dict) -> List[str]:
+    """Every product of the query, by units sold or by size. What is unknown stays at the end both ways."""
+    if key == "sold":
+        values = {x["id"]: x["sold_qty"] for x in await purchases.lines_of(db, query)}
+    else:
+        def rank(options: list):
+            try:
+                return 0, float(str(options[0]).replace(",", ".")), ""
+            except ValueError:
+                return 1, 0.0, str(options[0]).lower()
+        docs = await db.products.find(query, {"_id": 0, "id": 1, "options": 1}).sort([("created_at", -1), ("id", 1)]).to_list(None)
+        values = {p["id"]: rank(p["options"]) if p.get("options") else None for p in docs}
+    known = sorted((i for i, v in values.items() if v is not None), key=values.get, reverse=down)
+    return known + [i for i, v in values.items() if v is None]
+
+
+async def product_page(query: dict, sort: str, skip: int, limit: int, today: str) -> List[dict]:
+    key, down = sort.lstrip("-"), sort.startswith("-")
+    if key in ("sold", "size"):
+        ids = (await product_ids_by(key, down, query))[skip:skip + limit]
+        found = {p["id"]: p async for p in db.products.find({"id": {"$in": ids}}, {"_id": 0})}
+        return [found[i] for i in ids if i in found]
+    if key == "category":  # by the names shown, not by the slugs
+        order = [c["slug"] for c in sorted(await shop_categories.load(db), key=lambda c: c["name"].lower())]
+        value = {"$indexOfArray": [order, "$category"]}
+    elif key in ADMIN_SORTS:
+        value = ADMIN_SORTS[key]
+    else:
+        value, down = ADMIN_SORTS["created"], True
+    return await db.products.aggregate([
+        {"$match": query}, {"$addFields": {"_price": effective_price_expr(today)}}, {"$addFields": {"_key": value}},
+        {"$addFields": {"_none": {"$in": [{"$ifNull": ["$_key", None]}, [None, ""]]}}},
+        {"$sort": {"_none": 1, "_key": -1 if down else 1, **({"subcategory": -1 if down else 1} if key == "category" else {}), "name": 1, "id": 1}},
+        {"$skip": skip}, {"$limit": limit}, {"$project": {"_id": 0, "_price": 0, "_key": 0, "_none": 0}}],
+        collation={"locale": "fr", "numericOrdering": key == "name"}).to_list(limit)
 
 
 @api_router.get("/admin/products")
-async def admin_products(sort: str = "new", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+async def admin_products(sort: str = "-created", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
                          filters: dict = Depends(product_filters), member: dict = Depends(staff_only)):
     """Back-office product table: search, filters, sort and pagination done by the database."""
     today = today_tn()
     query = {"$and": [*filters["shown"], *filters["base"]]}
     total = await db.products.count_documents(query)
-    docs = await db.products.aggregate([
-        {"$match": query}, {"$addFields": {"_price": effective_price_expr(today)}},
-        {"$sort": {**ADMIN_SORTS.get(sort, ADMIN_SORTS["new"]), "id": 1}},
-        {"$skip": (page - 1) * page_size}, {"$limit": page_size}, {"$project": {"_id": 0, "_price": 0}}]).to_list(page_size)
+    if sort.lstrip("-") == "purchase_price" and not users_admin.has(member, "finance.view"):
+        sort = "-created"  # the order alone would tell the purchase prices
+    docs = await product_page(query, sort, (page - 1) * page_size, page_size, today)
     ids = [p["id"] for p in docs]
     used = {d["_id"]: d["n"] async for d in db.orders.aggregate([
         {"$match": {"items.product_id": {"$in": ids}}}, {"$unwind": "$items"},
@@ -1598,7 +1641,8 @@ async def admin_products(sort: str = "new", page: int = Query(1, ge=1), page_siz
                 "sale_state": line["sale_state"], "purchase_order_ref": refs.get(p.get("purchase_order_id"))}
     return {"items": [staff_view(row(p), member) for p in docs],
             "total": total, "page": page, "page_size": page_size, "pages": max(1, -(-total // page_size)),
-            "counts": await product_counts(filters["base"]), "subcategories": subs}
+            "counts": await product_counts(filters["base"]), "subcategories": subs,
+            "choices": {k: sorted({str(v) for v in await db.products.distinct(field) if v}, key=str.lower) for k, field in (("brands", "brand"), ("sizes", "options"))}}
 
 
 @api_router.get("/admin/products/stats")
@@ -2855,9 +2899,12 @@ class InventoryIn(BaseModel):
 
 
 @api_router.get("/admin/stock/moves")
-async def stock_moves(product_id: str = Query("", max_length=64), reason: str = "", q: str = Query("", max_length=80),
-                      page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(stock_only)):
-    return await stock.moves(db, product_id, reason, q, page)
+async def stock_moves(product_id: str = Query("", max_length=64), reason: List[str] = many(), by: List[str] = many(), way: List[str] = many(),
+                      start: str = Query("", pattern=OPTIONAL_DATE_RX), end: str = Query("", pattern=OPTIONAL_DATE_RX), q: str = Query("", max_length=80),
+                      sort: str = Query("-at", max_length=20), page: int = Query(default=1, ge=1, le=10000), _: dict = Depends(stock_only)):
+    for d in filter(None, (start, end)):
+        valid_day(d)
+    return await stock.moves(db, product_id, reason, q, page, by=by, way=way, start=start, end=end, sort=sort)
 
 
 @api_router.post("/admin/stock/receive")
@@ -2980,10 +3027,15 @@ async def set_cover_days(body: CoverIn, member: dict = Depends(stock_only)):
     return await stock_reorder(member)
 
 
-@api_router.get("/admin/stock/reorder/export")
-async def export_reorder(member: dict = Depends(stock_only)):
-    cover = await reorder.cover_days(db)
-    rows = [r for r in await reorder.suggestions(db, cover, DEFAULT_LOW_STOCK) if r["suggested"]]
+class ReorderExportIn(BaseModel):
+    product_ids: List[str] = Field(min_length=1, max_length=20000)
+
+
+@api_router.post("/admin/stock/reorder/export")
+async def export_reorder(body: ReorderExportIn, member: dict = Depends(stock_only)):
+    """The products shown on the page, in its order."""
+    cover, place = await reorder.cover_days(db), {x: i for i, x in enumerate(body.product_ids)}
+    rows = sorted((r for r in await reorder.suggestions(db, cover, DEFAULT_LOW_STOCK) if r["suggested"] and r["id"] in place), key=lambda r: place[r["id"]])
     data = await run_in_threadpool(reorder.to_xlsx, rows, cover, users_admin.has(member, "finance.view"))
     return Response(data, media_type=purchase_export.MEDIA_TYPES["xlsx"],
                     headers={"Content-Disposition": f'attachment; filename="a-commander-{today_tn()}.xlsx"'})
@@ -3269,11 +3321,11 @@ def _report_period(start: str, end: str) -> None:
 
 
 @api_router.get("/admin/catalogue/stats")
-async def catalogue_statistics(start: str = Query(pattern=DATE_RX), end: str = Query(pattern=DATE_RX), category: str = Query("", max_length=80),
-                               supplier: str = Query("", max_length=120), q: str = Query("", max_length=80), _: dict = Depends(finance_only)):
+async def catalogue_statistics(start: str = Query(pattern=DATE_RX), end: str = Query(pattern=DATE_RX), category: List[str] = many(),
+                               supplier: List[str] = many(), brand: List[str] = many(), q: str = Query("", max_length=80), _: dict = Depends(finance_only)):
     _report_period(start, end)
     names = {c["slug"]: c["name"] for c in await shop_categories.load(db)}
-    out = await catalogue_stats.report(db, start, end, DEFAULT_LOW_STOCK, category, supplier, q)
+    out = await catalogue_stats.report(db, start, end, DEFAULT_LOW_STOCK, category, supplier, q, brand)
     out["choices"]["categories"] = [{"slug": k, "name": v} for k, v in names.items()]
     for part in (out["stock"], out["sales"]):
         part["categories"] = [{**c, "name": names.get(c["category"], c["category"])} for c in part["categories"]]

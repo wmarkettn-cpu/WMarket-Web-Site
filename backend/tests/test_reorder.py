@@ -27,12 +27,13 @@ def test_list_and_file(api):
     rows = {x["name"]: x for x in r["items"]}
     assert set(rows) == {"Vendu", "Dort"} and rows["Vendu"]["suggested"] == 8 and rows["Vendu"]["purchase_total"] == 160
     assert rows["Dort"]["suggested"] == 0 and rows["Dort"]["low"]
-    x = zipfile.ZipFile(io.BytesIO(api.get("/api/admin/stock/reorder/export").content)).read("xl/sharedStrings.xml").decode()
+    x = zipfile.ZipFile(io.BytesIO(api.post("/api/admin/stock/reorder/export", json={"product_ids": [sold["id"]]}).content)).read("xl/sharedStrings.xml").decode()
     assert "Vendu" in x and "Dort" not in x and "Fournisseur" in x
+    assert b">Vendu<" not in zipfile.ZipFile(io.BytesIO(api.post("/api/admin/stock/reorder/export", json={"product_ids": ["other"]}).content)).read("xl/sharedStrings.xml")
     # an employee sees the quantities, not the costs nor the supplier
     r = api.as_(PREP).get("/api/admin/stock/reorder")
     assert r.json()["cover_days"] == 60 and "purchase" not in r.text
-    x = zipfile.ZipFile(io.BytesIO(api.get("/api/admin/stock/reorder/export").content)).read("xl/sharedStrings.xml").decode()
+    x = zipfile.ZipFile(io.BytesIO(api.post("/api/admin/stock/reorder/export", json={"product_ids": [sold["id"]]}).content)).read("xl/sharedStrings.xml").decode()
     assert "Fournisseur" not in x
 
 

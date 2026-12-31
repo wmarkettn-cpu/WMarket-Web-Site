@@ -35,7 +35,7 @@ NO_ORDER = "none"  # pseudo id: the products that are in no purchase order
 ORDER_FIELDS = {"_id": 0, "id": 1, "number": 1, "created_at": 1, "status": 1, "customer.full_name": 1, "customer.phone": 1,
                 "loyalty_discount": 1, "promo_discount": 1, "admin_discount": 1, "items.product_id": 1, "items.option": 1, "items.price": 1, "items.qty": 1,
                 "items.returned_qty": 1, "history": 1}
-PRODUCT_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "brand": 1, "images": 1, "price": 1, "stock": 1, "status": 1,
+PRODUCT_FIELDS = {"_id": 0, "id": 1, "sku": 1, "name": 1, "brand": 1, "images": 1, "price": 1, "stock": 1, "status": 1, "category": 1,
                   "is_deleted": 1, "created_at": 1, "purchase_order_id": 1, "purchase_price": 1, "purchase_qty": 1,
                   "purchase_paid": 1, "purchase_sold": 1, "purchase_sold_price": 1}
 
@@ -122,7 +122,7 @@ def product_line(p: dict, sales: List[dict]) -> dict:
     revenue = sum(s["amount"] for s in sales if s["sold"])
     state = "non_vendu" if sold <= 0 else "vendu" if sold >= qty else "partiel"
     return {
-        "id": p["id"], "sku": p.get("sku", ""), "name": p.get("name", ""), "brand": p.get("brand", ""),
+        "id": p["id"], "sku": p.get("sku", ""), "name": p.get("name", ""), "brand": p.get("brand", ""), "category": p.get("category", ""),
         "image": (p.get("images") or [""])[0], "price": p.get("price"), "stock": stock,
         "status": "archived" if p.get("is_deleted") else p.get("status") or "active",
         "purchase_price": cost, "purchase_qty": qty, "purchase_total": money(total), "unit_cost": average,
@@ -174,7 +174,7 @@ def view(order: dict, lines: List[dict]) -> dict:
     return {**{k: v for k, v in order.items() if k != "_id"}, "reference": order["number"], "totals": totals(lines)}
 
 
-SHORT = ("id", "name", "sku", "brand", "purchase_price", "missing_sale_price", "finished", "sale_state", "purchase_qty", "purchase_total", "sold_qty",
+SHORT = ("id", "name", "sku", "brand", "category", "purchase_price", "missing_sale_price", "finished", "sale_state", "purchase_qty", "purchase_total", "sold_qty",
          "sold_cost", "pending_qty", "stock", "revenue", "delivered_revenue", "profit", "open", "cashed", "ready", "blocked")
 
 
