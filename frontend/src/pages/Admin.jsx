@@ -20,10 +20,9 @@ import AdminShipping from "@/pages/admin/AdminShipping";
 import { ProductProvider } from "@/pages/admin/ProductLink";
 
 // [key, label, permission needed]: each role only sees its own tabs (the server checks every request too)
-const TABS = [["dashboard", "Tableau de bord"], ["products", "Produits", "stock.manage"], ["orders", "Commandes", "orders.manage"],
-  ["preorders", "Précommandes", "orders.manage"],
-  ["messages", "WhatsApp", "messages.manage"], ["shipping", "Livraisons", "shipping.manage"], ["credits", "Crédits", "credits.manage"], ["finance", "Finances", "finance.view"],
-  ["promos", "Codes promo", "promos.manage"], ["loyalty", "Fidélité", "loyalty.view"],
+const TABS = [["dashboard", "Tableau de bord"], ["products", "Stocks", "stock.manage"], ["orders", "Commandes", "orders.manage"],
+  ["preorders", "Précommandes", "orders.manage"], ["shipping", "Livraisons", "shipping.manage"], ["credits", "Crédits", "credits.manage"], ["finance", "Finances", "finance.view"],
+  ["messages", "WhatsApp", "messages.manage"], ["promos", "Codes promo", "promos.manage"], ["loyalty", "Fidélité", "loyalty.view"],
   ["reviews", "Avis", "reviews.manage"], ["users", "Utilisateurs", "users.view"], ["settings", "Paramètres du site", "settings.manage"]];
 
 const Stats = () => {
