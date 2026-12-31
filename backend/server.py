@@ -36,11 +36,11 @@ try:
     from backend import product_import, notify, loyalty, reviews, notifications
     from backend import first_delivery as fd
     from backend import categories as shop_categories
-    from backend import settlements, finance, expenses, catalogue_stats, reorder, risk, promos, preorders, pickup_points
+    from backend import closings, settlements, finance, expenses, catalogue_stats, reorder, risk, promos, preorders, pickup_points
     from backend import credits, credit_export, credit_import, account_summary, link_reader
     from backend import discounts
     from backend import import_products as product_imports
-    from backend import stock, users_admin, rate_limit, purchases, purchase_export, whatsapp, wa_commands, wa_inbox, product_vision
+    from backend import stock, users_admin, rate_limit, purchases, purchase_export, purchase_report, whatsapp, wa_commands, wa_inbox, product_vision
 except ModuleNotFoundError:
     from clerk_auth import clerk_router, require_user
     from storage import get_object, APP_NAME
@@ -51,6 +51,7 @@ except ModuleNotFoundError:
     import notifications
     import first_delivery as fd
     import categories as shop_categories
+    import closings
     import settlements
     import finance
     import expenses
@@ -72,6 +73,7 @@ except ModuleNotFoundError:
     import rate_limit
     import purchases
     import purchase_export
+    import purchase_report
     import whatsapp
     import wa_commands
     import wa_inbox
@@ -222,6 +224,15 @@ INDEXES: dict[str, list[IndexModel]] = {
     "settlements": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("date", DESCENDING)], name="date_desc"),
+    ],
+    # Products cashed in (closings.py): the unique index keeps a sale from being taken twice
+    "closings": [
+        IndexModel([("id", ASCENDING)], name="id", unique=True),
+        IndexModel([("created_at", DESCENDING)], name="created_desc"),
+    ],
+    "closing_items": [
+        IndexModel([("product_id", ASCENDING), ("order_id", ASCENDING), ("seq", ASCENDING)], name="sale", unique=True),
+        IndexModel([("closing_id", ASCENDING)], name="closing_id"),
     ],
     "expenses": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
@@ -1590,14 +1601,16 @@ async def admin_products(sort: str = "new", page: int = Query(1, ge=1), page_siz
 
 @api_router.get("/admin/products/stats")
 async def admin_product_stats(filters: dict = Depends(product_filters), member: dict = Depends(staff_only)):
-    """The figures above the product table: every product its filters keep, not only the page shown. Sales since the beginning."""
-    docs = await db.products.find({"$and": [*filters["shown"], *filters["base"]]}, purchases.PRODUCT_FIELDS).to_list(None)
-    sales = await purchases.sales_by_product(db, [p["id"] for p in docs])
-    t = purchases.totals([purchases.product_line(p, sales.get(p["id"], [])) for p in docs])
+    """The figures above the product table: every product its filters keep, not only the page shown. Sales since the beginning; the money
+    leaves out what was already cashed in (closings.py), given apart."""
+    docs = await purchases.lines_of(db, {"$and": [*filters["shown"], *filters["base"]]})
+    t = purchases.totals(docs)
     out = {k: t[k] for k in ("articles", "stock_units", "sold_units", "pending_units", "vendu", "partiel", "non_vendu")}
     out["sale_value"] = purchases.money(sum(max(0, p.get("stock") or 0) * (p.get("price") or 0) for p in docs))
     if users_admin.has(member, "finance.view"):
-        out.update({k: t[k] for k in ("revenue", "delivered_revenue", "profit", "missing_cost", "missing_sale_price")})
+        left, cashed = (purchases.totals(closings.book(docs, k)) for k in ("open", "cashed"))
+        out.update({k: left[k] for k in ("revenue", "delivered_revenue", "profit", "missing_cost", "missing_sale_price")})
+        out["cashed"] = {k: cashed[k] for k in ("sold_units", "revenue", "profit")}
         out["cost_value"] = purchases.money(sum(max(0, p.get("stock") or 0) * (p.get("purchase_price") or 0) for p in docs))
     return out
 
@@ -1973,6 +1986,27 @@ async def list_purchase_orders(_: dict = Depends(finance_only)):
 async def purchase_order_choices(_: dict = Depends(finance_only)):
     """Reference and supplier only: the lists of the product form, of the import and of the bulk action."""
     return await purchases.references(db)
+
+
+class PurchaseReportIn(BaseModel):
+    product_ids: List[str] = Field(min_length=1, max_length=5000)  # the ones the filters of the page keep, or the ones ticked
+    book: Literal["open", "cashed", "all"] = "all"
+    format: Literal["pdf", "xlsx"] = "xlsx"
+    filters: str = Field(default="", max_length=300)  # said at the top of the file
+
+
+@api_router.post("/admin/purchase-orders/report")
+async def purchase_report_file(body: PurchaseReportIn, _: dict = Depends(finance_only)):
+    """Purchase and sale figures of these products, for the shop only: see purchase_report.py."""
+    lines = closings.book(await purchases.lines_of(db, {"id": {"$in": body.product_ids}}), body.book)
+    if not lines:
+        raise HTTPException(status_code=404, detail="Aucun produit à exporter")
+    refs = {o["id"]: o["reference"] for o in await purchases.references(db, (x["purchase_order_id"] for x in lines))}
+    lines = sorted(({**x, "purchase_order": refs.get(x["purchase_order_id"], "")} for x in lines), key=lambda x: x["purchase_order"])
+    used = {x["purchase_order"] for x in lines}
+    title = f"Bon de commande {used.pop()}" if len(used) == 1 and "" not in used else "Produits sans bon de commande" if used == {""} else "Bons de commande"
+    data = await run_in_threadpool(purchase_report.build, lines, body.book, body.format, title, purchases.clean_line(body.filters), today_tn())
+    return Response(data, media_type=purchase_export.MEDIA_TYPES[body.format], headers={"Cache-Control": "no-store"})
 
 
 @api_router.get("/admin/purchase-orders/{order_id}")
@@ -2961,6 +2995,26 @@ class CollectionLotIn(BaseModel):
     note: str = Field(default="", max_length=300)
 
 
+class ShareIn(BaseModel):
+    name: str = Field(max_length=80)
+    percent: float = Field(gt=0, le=100)
+
+
+class ClosingPlanIn(BaseModel):
+    product_ids: List[str] = Field(min_length=1, max_length=5000)
+    date: str = Field(pattern=DATE_RX)  # day of the operation: the sales delivered later are left for the next one
+    undelivered: bool = False  # also the orders confirmed but not delivered yet
+    deduction: float = Field(default=0, ge=0, le=10000000)  # expenses taken off before the profit is shared
+    shares: List[ShareIn] = Field(default=[], max_length=20)
+
+
+class ClosingIn(ClosingPlanIn):
+    person: str = Field(min_length=1, max_length=80)
+    label: str = Field(default="", max_length=120)
+    note: str = Field(default="", max_length=1000)
+    expected: float  # the sales shown on the screen: refused if they changed since
+
+
 class BarcodesIn(BaseModel):
     text: str = Field(min_length=1, max_length=50000)
 
@@ -3045,6 +3099,70 @@ async def delete_settlement(settlement_id: str, admin: dict = Depends(finance_on
     if not doc:
         raise HTTPException(status_code=404, detail="Versement introuvable")
     await users_admin.log(db, admin, "settlement.delete", details={"label": f"{doc['amount']:g} DT · {doc['count']} colis"})
+    return {"ok": True}
+
+
+# ---------- Products cashed in (closings.py) ----------
+async def closing_plan(body: ClosingPlanIn, shares: List[dict]) -> dict:
+    day = valid_day(body.date)
+    if day > today_tn():
+        raise HTTPException(status_code=400, detail="La date de l'opération est dans le futur")
+    lines = await purchases.lines_of(db, {"id": {"$in": body.product_ids}})
+    plan = closings.prepare(lines, await closings.items_of(db, body.product_ids), day, body.undelivered, body.deduction, shares)
+    refs = {o["id"]: o["reference"] for o in await purchases.references(db, (r["purchase_order_id"] for r in plan["lines"]))}
+    return {**plan, "lines": [{**r, "purchase_order": refs.get(r["purchase_order_id"], "")} for r in plan["lines"]]}
+
+
+@api_router.get("/admin/closings")
+async def list_closings(_: dict = Depends(finance_only)):
+    """The closings, newest first, and the products with something to cash in, of every purchase order."""
+    done = await db.closings.find({}, {"_id": 0, "lines": 0}).sort("created_at", -1).to_list(None)
+    lines = [x for x in await purchases.lines_of(db, {}) if x["ready"]["count"] or x["ready"]["waiting"]]
+    refs = {o["id"]: o["reference"] for o in await purchases.references(db, (x["purchase_order_id"] for x in lines))}
+    keep = ("id", "name", "sku", "image", "ready", "blocked", "purchase_order_id")
+    return {"items": done, "ready": [{**{k: x[k] for k in keep}, "purchase_order": refs.get(x["purchase_order_id"], "")} for x in lines]}
+
+
+@api_router.get("/admin/closings/defaults")
+async def closing_defaults(member: dict = Depends(finance_only)):
+    return await closings.defaults(db, member)
+
+
+@api_router.post("/admin/closings/preview")
+async def preview_closing(body: ClosingPlanIn, _: dict = Depends(finance_only)):
+    """The figures of a closing before it is saved. The shares are worked out on the screen, then again when it is saved."""
+    return await closing_plan(body, [])
+
+
+@api_router.post("/admin/closings", status_code=201)
+async def create_closing(body: ClosingIn, admin: dict = Depends(finance_only)):
+    person = purchases.clean_line(body.person)
+    if not person:
+        raise HTTPException(status_code=400, detail="Indique la personne qui traite l'opération")
+    plan = await closing_plan(body, closings.clean_shares([s.model_dump() for s in body.shares]))
+    if abs(plan["totals"]["amount"] - body.expected) > 0.0005:
+        raise HTTPException(status_code=409, detail="Les ventes ont changé entre-temps : vérifie les nouveaux montants puis recommence")
+    doc = await closings.create(db, plan, {"date": body.date, "person": person, "label": purchases.clean_line(body.label), "note": body.note.strip(),
+                                           "undelivered": body.undelivered}, _by(admin))
+    await users_admin.log(db, admin, "closing.create", details={"label": f"{doc['number']} · {doc['totals']['qty']} pièce(s) · bénéfice {doc['totals']['net']:g} DT", "person": person})
+    return doc
+
+
+@api_router.get("/admin/closings/{closing_id}")
+async def get_closing(closing_id: str, _: dict = Depends(finance_only)):
+    doc = await db.closings.find_one({"id": closing_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Clôture introuvable")
+    return doc
+
+
+@api_router.delete("/admin/closings/{closing_id}", dependencies=SENSITIVE)
+async def delete_closing(closing_id: str, admin: dict = Depends(finance_only)):
+    """Entered by mistake: its sales are to be cashed in again."""
+    doc = await closings.undo(db, closing_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Clôture introuvable")
+    await users_admin.log(db, admin, "closing.delete", details={"label": f"{doc['number']} · {doc['totals']['qty']} pièce(s) · bénéfice {doc['totals']['net']:g} DT", "person": doc["person"]})
     return {"ok": True}
 
 
@@ -5120,6 +5238,7 @@ async def carrier_error(_, exc: fd.CarrierError):
     return JSONResponse(status_code=exc.status, content={"detail": exc.detail, "retryable": exc.retryable}, headers=headers)
 
 
+@app.exception_handler(closings.ClosingError)
 @app.exception_handler(settlements.SettlementError)
 @app.exception_handler(promos.PromoError)
 @app.exception_handler(discounts.DiscountError)

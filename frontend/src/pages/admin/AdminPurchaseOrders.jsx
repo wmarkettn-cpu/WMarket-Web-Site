@@ -1,26 +1,67 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ArrowLeft, FileSpreadsheet, FileText, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
-import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, STATUS_LABELS, PURCHASE_STATUS_LABELS, SALE_STATE_LABELS, OUTSIDE_SALE } from "@/lib/api";
+import { ArrowLeft, Banknote, FileSpreadsheet, FileText, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { useAuthedApi, apiError, imgUrl, tnd, fmtDate, todayTn, STATUS_LABELS, PURCHASE_STATUS_LABELS, SALE_STATE_LABELS, OUTSIDE_SALE } from "@/lib/api";
+import ClosingForm, { CashTag, canCash } from "@/pages/admin/ClosingForm";
 import ImportProducts from "@/pages/admin/ImportProducts";
 import ProductLink from "@/pages/admin/ProductLink";
+import { saveBlob } from "@/pages/admin/CreditDetail";
 
 const URL = "/admin/purchase-orders";
 const NO_ORDER = "none"; // the products that are in no purchase order
+
+// What was cashed in (Finances > Clôtures) leaves the figures: [key, label, hint]
+const BOOKS = [["open", "Pas encore encaissé", "Sans ce qui est déjà encaissé"], ["cashed", "Encaissé", "Seulement ce qui est déjà encaissé"], ["all", "Tout", "Depuis le début"]];
+/** The products with the figures of the chosen book. */
+const inBook = (lines, book) => (book === "all" ? lines : lines.filter((p) => (book === "open" ? !p.finished : p.cashed)).map((p) => ({ ...p, ...p[book] })));
+const Books = ({ book, setBook }) => (
+  <div className="pills mb-3">{BOOKS.map(([k, l, hint]) => <button key={k} className={`pill pill-sm ${book === k ? "active" : ""}`} onClick={() => setBook(k)} title={hint} data-testid={`purchase-book-${k}`}>{l}</button>)}</div>
+);
 
 const Stat = ({ k, v, hint }) => (
   <div className="stat" title={hint}><div className="k">{k}</div><div className="v po-v">{v}</div>{hint && <div className="meta mt-1">{hint}</div>}</div>
 );
 
-const Totals = ({ t }) => (
-  <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6" data-testid="purchase-totals">
-    <Stat k="Total achat" v={tnd(t.purchase_total)} hint={`${t.articles} article(s) · ${t.units} pièce(s)`} />
-    <Stat k="Pièces vendues" v={`${t.sold_units} / ${t.units}`} hint={`${t.stock_units} en stock${t.pending_units ? ` · ${t.pending_units} en attente` : ""}`} />
-    <Stat k="Chiffre d'affaires" v={tnd(t.revenue)} hint={`dont livré : ${tnd(t.delivered_revenue)}`} />
-    <Stat k="Bénéfice" v={tnd(t.profit)} hint={t.missing_cost || t.missing_sale_price ? [t.missing_cost && `${t.missing_cost} article(s) sans prix d'achat`, t.missing_sale_price && `${t.missing_sale_price} sans prix vendu`].filter(Boolean).join(" et ") + " non comptés" : "ventes − achat des pièces vendues"} />
-    <Stat k="Articles vendus" v={t.vendu} hint={`${t.partiel} en partie · ${t.non_vendu} non vendu(s)`} />
+const Totals = ({ t }) => {
+  const missing = [t.missing_cost && `${t.missing_cost} article(s) sans prix d'achat`, t.missing_sale_price && `${t.missing_sale_price} sans prix vendu`].filter(Boolean).join(" et ");
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mb-4" data-testid="purchase-totals">
+      <Stat k="Total achat" v={tnd(t.purchase_total)} hint={`${t.articles} article(s) · ${t.units} pièce(s)`} />
+      <Stat k="Achat des produits vendus" v={tnd(t.sold_cost)} hint={`prix d'achat de ${t.sold_units} pièce(s) vendue(s)`} />
+      <Stat k="Vente des produits vendus" v={tnd(t.revenue)} hint={`dont livré : ${tnd(t.delivered_revenue)}`} />
+      <Stat k="Bénéfice" v={tnd(t.profit)} hint={missing ? `${missing} non comptés` : t.sold_cost > 0 ? `ventes − achat des vendus · ${Math.round((t.profit / t.sold_cost) * 100)} % du prix d'achat` : "ventes − achat des vendus"} />
+      <Stat k="Pièces vendues" v={`${t.sold_units} / ${t.units}`} hint={`${t.stock_units} en stock${t.pending_units ? ` · ${t.pending_units} en attente` : ""}`} />
+      <Stat k="Articles vendus" v={t.vendu} hint={`${t.partiel} en partie · ${t.non_vendu} non vendu(s)`} />
+    </div>
+  );
+};
+
+/** State of the products: the same buttons in the list and in a purchase order. `lines`: before this filter. */
+const States = ({ lines, state, setState }) => (
+  <div className="pills mb-3">
+    {[["", "Tous"], ...Object.entries(SALE_STATE_LABELS)].map(([k, l]) => (
+      <button key={k} className={`pill ${state === k ? "active" : ""}`} onClick={() => setState(k)} data-testid={`purchase-state-${k || "all"}`}>{l}<span className="pill-count">{k ? lines.filter((p) => p.sale_state === k).length : lines.length}</span></button>
+    ))}
   </div>
 );
+
+const matches = (p, text) => `${p.name} ${p.sku} ${p.brand}`.toLowerCase().includes(text);
+const toggled = (set, ids, on) => { const n = new Set(set); ids.forEach((x) => (on ? n.add(x) : n.delete(x))); return n; };
+
+/** PDF and Excel of the products shown, or of the ones ticked. */
+function ReportButtons({ ids, book, filters, name }) {
+  const api = useAuthedApi();
+  const [busy, setBusy] = useState("");
+  const save = async (format) => {
+    setBusy(format);
+    try { saveBlob(await api("post", `${URL}/report`, { product_ids: ids, book, format, filters: filters.filter(Boolean).join(" · ").slice(0, 300) }, { responseType: "blob" }), `${name}-${todayTn()}.${format}`); }
+    catch { toast.error("Export impossible, réessaie"); }
+    setBusy("");
+  };
+  return [["pdf", "PDF", FileText], ["xlsx", "Excel", FileSpreadsheet]].map(([k, l, Icon]) => (
+    <button key={k} type="button" className="btn btn-ghost btn-sm" disabled={!!busy || !ids.length} onClick={() => save(k)} title="Prix d'achat, ventes, bénéfice et état des produits affichés ou cochés" data-testid={`purchase-report-${k}`}><Icon size={13} /> {busy === k ? "Patiente…" : l}</button>
+  ));
+}
 
 function OrderForm({ order, suppliers, onClose, onSaved }) {
   const api = useAuthedApi();
@@ -157,11 +198,11 @@ function CostCells({ line, onSave }) {
 }
 
 const Sales = ({ sales }) => (sales.length === 0 ? <span className="meta">Aucune vente</span> : sales.map((s, i) => (s.status === OUTSIDE_SALE ? (
-  <div key={OUTSIDE_SALE} className="po-sale"><span className="mono">{s.qty} × {s.price == null ? "prix inconnu" : tnd(s.price)}</span> <span className="status livree">Hors site</span></div>
+  <div key={OUTSIDE_SALE} className="po-sale"><span className="mono">{s.qty} × {s.price == null ? "prix inconnu" : tnd(s.price)}</span> <span className="status livree">Hors site</span>{s.cashed > 0 && <span className="meta"> · {s.cashed} encaissé(s)</span>}</div>
 ) : (
   <div key={`${s.order_id}-${i}`} className="po-sale">
     <b>{s.client || "Client"}</b> <span className="meta">{[s.phone, s.number, fmtDate(s.date), s.option].filter(Boolean).join(" · ")}</span>
-    <div><span className="mono">{s.qty} × {tnd(s.price)}</span> <span className={`status ${s.status}`}>{STATUS_LABELS[s.status]}</span>{s.returned > 0 && <span className="meta"> · {s.returned} retourné(s)</span>}</div>
+    <div><span className="mono">{s.qty} × {tnd(s.price)}</span> <span className={`status ${s.status}`}>{STATUS_LABELS[s.status]}</span>{s.returned > 0 && <span className="meta"> · {s.returned} retourné(s)</span>}{s.cashed > 0 && <span className="meta"> · {s.cashed} encaissé(s)</span>}</div>
   </div>
 ))));
 
@@ -170,19 +211,21 @@ const lineTotals = (lines) => {
   const add = (key) => Math.round(lines.reduce((n, p) => n + (p[key] || 0), 0) * 1000) / 1000;
   const count = (test) => lines.filter(test).length;
   return {
-    articles: lines.length, units: add("purchase_qty"), purchase_total: add("purchase_total"), sold_units: add("sold_qty"), pending_units: add("pending_qty"), stock_units: add("stock"),
+    articles: lines.length, units: add("purchase_qty"), purchase_total: add("purchase_total"), sold_units: add("sold_qty"), sold_cost: add("sold_cost"), pending_units: add("pending_qty"), stock_units: add("stock"),
     revenue: add("revenue"), delivered_revenue: add("delivered_revenue"), profit: add("profit"),
     missing_cost: count((p) => p.purchase_price == null), missing_sale_price: count((p) => p.missing_sale_price),
     ...Object.fromEntries(Object.keys(SALE_STATE_LABELS).map((k) => [k, count((p) => p.sale_state === k)])),
   };
 };
 
-function Detail({ id, suppliers, onBack }) {
+function Detail({ id, suppliers, onBack, book, setBook }) {
   const api = useAuthedApi();
   const [po, setPo] = useState(null);
   const [state, setState] = useState("");
+  const [q, setQ] = useState("");
   const [modal, setModal] = useState("");
   const [exporting, setExporting] = useState("");
+  const [picked, setPicked] = useState(new Set());
   const real = id !== NO_ORDER;
 
   const load = useCallback(async () => {
@@ -217,7 +260,17 @@ function Detail({ id, suppliers, onBack }) {
     } catch { toast.error("Export impossible, réessaie"); }
     setExporting("");
   };
-  const shown = po.products.filter((p) => !state || p.sale_state === state);
+  const lines = inBook(po.products, book);
+  const text = q.trim().toLowerCase();
+  const found = lines.filter((p) => !text || matches(p, text));
+  const shown = found.filter((p) => !state || p.sale_state === state);
+  const cashable = shown.filter(canCash);
+  const chosen = lines.filter((p) => picked.has(p.id)); // kept when another state is chosen
+  const counted = chosen.length ? chosen : shown; // what the figures and the exports are about
+  const toCash = chosen.filter(canCash);
+  const all = shown.length > 0 && shown.every((p) => picked.has(p.id));
+  const toggle = (ids, on) => setPicked((s) => toggled(s, ids, on));
+  const sum = (key) => toCash.reduce((n, p) => n + p.ready[key], 0);
 
   return (
     <div data-testid="purchase-detail">
@@ -233,50 +286,59 @@ function Detail({ id, suppliers, onBack }) {
         {real && (
           <div className="flex gap-2 flex-wrap">
             <button className="btn btn-primary btn-sm" onClick={() => setModal("add")} data-testid="purchase-add-button"><Plus size={14} /> Ajouter des produits</button>
-            <button className="btn btn-ghost btn-sm" disabled={!!exporting} onClick={() => exportFile("pdf")} title="Bon à envoyer au fournisseur, sans les ventes ni le bénéfice" data-testid="purchase-export-pdf"><FileText size={13} /> {exporting === "pdf" ? "Patiente…" : "PDF"}</button>
-            <button className="btn btn-ghost btn-sm" disabled={!!exporting} onClick={() => exportFile("xlsx")} title="Bon à envoyer au fournisseur, sans les ventes ni le bénéfice" data-testid="purchase-export-xlsx"><FileSpreadsheet size={13} /> {exporting === "xlsx" ? "Patiente…" : "Excel"}</button>
+            <button className="btn btn-ghost btn-sm" disabled={!!exporting} onClick={() => exportFile("pdf")} title="Bon à envoyer au fournisseur, sans les ventes ni le bénéfice" data-testid="purchase-export-pdf"><FileText size={13} /> {exporting === "pdf" ? "Patiente…" : "PDF fournisseur"}</button>
+            <button className="btn btn-ghost btn-sm" disabled={!!exporting} onClick={() => exportFile("xlsx")} title="Bon à envoyer au fournisseur, sans les ventes ni le bénéfice" data-testid="purchase-export-xlsx"><FileSpreadsheet size={13} /> {exporting === "xlsx" ? "Patiente…" : "Excel fournisseur"}</button>
             <button className="btn btn-ghost btn-sm" onClick={() => setModal("edit")} data-testid="purchase-edit-button"><Pencil size={13} /> Modifier</button>
             <button className="btn btn-ghost btn-sm" onClick={remove} data-testid="purchase-delete-button"><Trash2 size={13} /> Supprimer</button>
           </div>
         )}
       </div>
-      <Totals t={lineTotals(shown)} />
-      {state && <p className="meta mb-3" data-testid="purchase-detail-filtered">Chiffres des {shown.length} produit(s) « {SALE_STATE_LABELS[state]} » sur {po.products.length}.</p>}
-      <div className="pills mb-3">
-        <button className={`pill ${state === "" ? "active" : ""}`} onClick={() => setState("")}>Tous<span className="pill-count">{po.products.length}</span></button>
-        {Object.entries(SALE_STATE_LABELS).map(([k, l]) => (
-          <button key={k} className={`pill ${state === k ? "active" : ""}`} onClick={() => setState(k)} data-testid={`purchase-state-${k}`}>{l}<span className="pill-count">{po.totals[k]}</span></button>
-        ))}
+      <Books book={book} setBook={setBook} />
+      <Totals t={lineTotals(counted)} />
+      {(chosen.length > 0 || shown.length < lines.length) && <p className="meta mb-3" data-testid="purchase-detail-filtered">Chiffres des {counted.length} produit(s) {chosen.length ? "coché(s)" : "affiché(s)"} sur {lines.length}.</p>}
+      <States lines={found} state={state} setState={setState} />
+      <div className="orders-toolbar">
+        <div className="search orders-search"><Search size={15} /><input placeholder="Un produit : nom, référence, marque…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="purchase-detail-search" /></div>
+        <ReportButtons ids={counted.map((p) => p.id)} book={book} name={po.reference} filters={[state && SALE_STATE_LABELS[state], q.trim() && `« ${q.trim()} »`, chosen.length > 0 && `${chosen.length} produit(s) coché(s)`]} />
+      </div>
+      <div className="orders-bar" data-testid="purchase-cash-bar">
+        <label className="check"><input type="checkbox" checked={all} disabled={!shown.length} onChange={() => toggle(shown.map((p) => p.id), !all)} data-testid="purchase-pick-all" />
+          {!chosen.length ? "Tout cocher" : toCash.length ? `${chosen.length} coché(s) · à encaisser : ${sum("qty")} pièce(s) livrée(s) · ${tnd(sum("amount"))} · bénéfice ${tnd(sum("profit"))}` : `${chosen.length} coché(s) · rien à encaisser`}</label>
+        <div className="flex gap-2 flex-wrap">
+          {cashable.length > 0 && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPicked(new Set(cashable.map((p) => p.id)))} data-testid="purchase-cash-all">Cocher les vendus à encaisser ({cashable.length})</button>}
+          {chosen.length > 0 && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPicked(new Set())}>Tout décocher</button>}
+          {toCash.length > 0 && <button type="button" className="btn btn-primary btn-sm" onClick={() => setModal("cash")} data-testid="purchase-cash"><Banknote size={14} /> Encaisser</button>}
+        </div>
       </div>
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
-          <thead><tr><th></th><th>Produit</th>{real && <><th>Prix d'achat (DT)</th><th>Qté achetée</th><th>Total achat</th></>}<th>Prix de vente</th><th>État</th><th>Ventes et clients</th><th>Chiffre</th><th>Bénéfice</th>{real && <th></th>}</tr></thead>
+          <thead><tr><th></th><th></th><th>Produit</th>{real && <><th>Prix d'achat (DT)</th><th>Qté achetée</th><th>Total achat</th></>}<th>Prix de vente</th><th>État</th><th>Ventes et clients</th><th>Chiffre</th><th>Bénéfice</th>{real && <th></th>}</tr></thead>
           <tbody>
             {shown.map((p) => (
               <tr key={p.id} data-testid={`purchase-line-${p.id}`}>
+                <td><input type="checkbox" className="order-check" checked={picked.has(p.id)} onChange={(e) => toggle([p.id], e.target.checked)} aria-label={`Cocher ${p.name}`}
+                  title={canCash(p) ? "À encaisser" : p.blocked && p.sold_qty ? `Impossible d'encaisser : ${p.blocked}` : "Rien à encaisser"} data-testid={`purchase-pick-${p.id}`} /></td>
                 <td>{p.image && <ProductLink id={p.id} onSaved={load}><img src={imgUrl(p.image)} alt="" className="w-12 h-12 object-cover rounded-sm bg-white" /></ProductLink>}</td>
                 <td><div className="brand">{p.brand}</div><ProductLink id={p.id} onSaved={load}>{p.name}</ProductLink><div className="meta">{p.sku}</div></td>
-                {real && <><CostCells line={p} onSave={saveLine} /><td className="mono whitespace-nowrap">{p.purchase_price == null ? "—" : tnd(p.purchase_total)}</td></>}
+                {real && <><CostCells line={po.products.find((x) => x.id === p.id)} onSave={saveLine} /><td className="mono whitespace-nowrap">{p.purchase_price == null ? "—" : tnd(p.purchase_total)}</td></>}
                 <td className="mono whitespace-nowrap">{tnd(p.price)}</td>
-                <td><span className={`status sale-${p.sale_state}`}>{SALE_STATE_LABELS[p.sale_state]}</span><div className="meta mt-1 whitespace-nowrap">{p.sold_qty} vendu(s) · {p.stock} en stock</div></td>
-                <td style={{ minWidth: 230 }}><Sales sales={p.sales} /></td>
+                <td><span className={`status sale-${p.sale_state}`}>{SALE_STATE_LABELS[p.sale_state]}</span><div className="meta mt-1 whitespace-nowrap">{p.sold_qty} vendu(s) · {p.stock} en stock</div><CashTag p={p} /></td>
+                <td style={{ minWidth: 230 }}><Sales sales={p.sales.filter((s) => book === "all" || (book === "cashed" ? s.cashed > 0 : !s.cashed || s.cashed < s.sold))} /></td>
                 <td className="mono whitespace-nowrap">{tnd(p.revenue)}</td>
                 <td className="mono whitespace-nowrap">{p.profit == null ? <span title={p.purchase_price == null ? "Prix d'achat manquant" : "Prix vendu manquant"}>—</span> : tnd(p.profit)}</td>
                 {real && <td><button className="icon-btn sm" onClick={() => detach(p)} title="Retirer du bon" data-testid={`purchase-detach-${p.id}`}><X size={14} /></button></td>}
               </tr>
             ))}
-            {!shown.length && <tr><td colSpan={11} className="meta text-center" style={{ padding: 24 }}>Aucun produit</td></tr>}
+            {!shown.length && <tr><td colSpan={12} className="meta text-center" style={{ padding: 24 }}>Aucun produit</td></tr>}
           </tbody>
         </table>
       </div>
       {modal === "edit" && <OrderForm order={po} suppliers={suppliers} onClose={() => setModal("")} onSaved={done} />}
+      {modal === "cash" && <ClosingForm ids={toCash.map((p) => p.id)} onClose={() => setModal("")} onSaved={() => { setModal(""); setPicked(new Set()); load(); }} />}
       {modal === "add" && <AddProducts order={po} onClose={() => setModal("")} onSaved={done} />}
     </div>
   );
 }
-
-/** The figures of these purchase orders together; `keys`: the figures to give, 0 without any order. */
-const sumTotals = (orders, keys) => Object.fromEntries(keys.map((k) => [k, Math.round(orders.reduce((n, o) => n + (o.totals[k] || 0), 0) * 1000) / 1000]));
 
 /** Supplier purchase orders: list with figures, then the detail of one (`openId`, kept by the parent). */
 export default function AdminPurchaseOrders({ openId, setOpenId }) {
@@ -285,6 +347,12 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
   const [q, setQ] = useState("");
   const [supplier, setSupplier] = useState("");
   const [status, setStatus] = useState("");
+  const [book, setBook] = useState("open");
+  const [state, setState] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [picked, setPicked] = useState(new Set()); // purchase orders
+  const [cashing, setCashing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [cats, setCats] = useState([]);
@@ -296,18 +364,32 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
   useEffect(() => { if (!openId) load(); }, [load, openId]);
   useEffect(() => { api("get", "/categories").then(setCats).catch((e) => toast.error(apiError(e))); }, [api]);
 
-  if (openId) return <Detail key={openId} id={openId} suppliers={data?.suppliers || []} onBack={back} />;
+  if (openId) return <Detail key={openId} id={openId} suppliers={data?.suppliers || []} onBack={back} book={book} setBook={setBook} />;
   if (!data) return <div className="meta">Chargement…</div>;
   const text = q.trim().toLowerCase();
-  const shown = data.items.filter((o) => (!supplier || o.supplier === supplier) && (!status || o.status === status)
-    && (!text || `${o.reference} ${o.supplier} ${o.note}`.toLowerCase().includes(text)));
+  // Each purchase order with the products the filters keep: searching a product shows its orders, with this product alone
+  const kept = data.items.filter((o) => (!supplier || o.supplier === supplier) && (!status || o.status === status) && (!from || o.date >= from) && (!to || o.date.slice(0, 10) <= to)).map((o) => {
+    const lines = inBook(o.lines, book);
+    const named = !text || `${o.reference} ${o.supplier} ${o.note}`.toLowerCase().includes(text);
+    return { ...o, named, lines: named ? lines : lines.filter((p) => matches(p, text)) };
+  }).filter((o) => o.lines.length || (o.named && book !== "cashed" && !o.totals.articles)); // a new order has no product yet
+  const shown = (state ? kept.map((o) => ({ ...o, lines: o.lines.filter((p) => p.sale_state === state) })).filter((o) => o.lines.length) : kept).map((o) => ({ ...o, figures: lineTotals(o.lines) }));
+  const chosen = shown.filter((o) => picked.has(o.id));
+  const counted = (chosen.length ? chosen : shown).flatMap((o) => o.lines);
+  const toCash = chosen.flatMap((o) => o.lines).filter(canCash);
+  const all = shown.length > 0 && chosen.length === shown.length;
+  const filtered = text || supplier || status || state || from || to;
+  const clear = () => { setQ(""); setSupplier(""); setStatus(""); setState(""); setFrom(""); setTo(""); };
+  const sum = (key) => toCash.reduce((n, p) => n + p.ready[key], 0);
 
   return (
     <div data-testid="admin-purchase-orders">
-      <Totals t={sumTotals(shown, Object.keys(data.totals))} />
-      {shown.length < data.items.length && <p className="meta mb-3" data-testid="purchase-filtered">Chiffres des {shown.length} bon(s) affiché(s) sur {data.items.length}.</p>}
+      <Books book={book} setBook={setBook} />
+      <Totals t={lineTotals(counted)} />
+      {(chosen.length > 0 || shown.length < data.items.length || state) && <p className="meta mb-3" data-testid="purchase-filtered">Chiffres de {counted.length} produit(s), dans {chosen.length || shown.length} bon(s) {chosen.length ? "coché(s)" : "affiché(s)"} sur {data.items.length}.</p>}
+      <States lines={kept.flatMap((o) => o.lines)} state={state} setState={setState} />
       <div className="orders-toolbar">
-        <div className="search orders-search"><Search size={15} /><input placeholder="Référence, fournisseur, note…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="purchase-search" /></div>
+        <div className="search orders-search"><Search size={15} /><input placeholder="Référence, fournisseur, note, produit…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="purchase-search" /></div>
         <select className="input orders-select" value={supplier} onChange={(e) => setSupplier(e.target.value)} aria-label="Fournisseur">
           <option value="">Tous les fournisseurs</option>
           {data.suppliers.map((s) => <option key={s} value={s}>{s}</option>)}
@@ -316,34 +398,48 @@ export default function AdminPurchaseOrders({ openId, setOpenId }) {
           <option value="">Tous les états</option>
           {Object.entries(PURCHASE_STATUS_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
         </select>
+        <input className="input orders-select" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} aria-label="Bons du" title="Bons du" data-testid="purchase-from" />
+        <input className="input orders-select" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="Bons au" title="Bons au" data-testid="purchase-to" />
+        {filtered && <button className="icon-btn" onClick={clear} title="Effacer les filtres" data-testid="purchase-clear"><X size={15} /></button>}
         <button className="icon-btn" onClick={load} title="Actualiser"><RefreshCw size={15} /></button>
         <button className="btn btn-primary btn-sm" onClick={() => setCreating(true)} data-testid="purchase-new"><Plus size={14} /> Nouveau bon</button>
         <button className="btn btn-ghost btn-sm" onClick={() => setImporting(true)} title="Créer un nouveau bon avec les produits d'un fichier Excel" data-testid="purchase-import"><FileSpreadsheet size={14} /> Importer Excel</button>
       </div>
+      <div className="orders-bar" data-testid="purchase-list-bar">
+        <label className="check"><input type="checkbox" checked={all} disabled={!shown.length} onChange={() => setPicked(all ? new Set() : new Set(shown.map((o) => o.id)))} data-testid="purchase-list-all" />
+          {!chosen.length ? "Tout cocher" : toCash.length ? `${chosen.length} bon(s) · à encaisser : ${sum("qty")} pièce(s) livrée(s) · ${tnd(sum("amount"))} · bénéfice ${tnd(sum("profit"))}` : `${chosen.length} bon(s) · rien à encaisser`}</label>
+        <div className="flex gap-2 flex-wrap">
+          <ReportButtons ids={counted.map((p) => p.id)} book={book} name="bons-de-commande" filters={[supplier, status && PURCHASE_STATUS_LABELS[status], state && SALE_STATE_LABELS[state], from && `du ${fmtDate(from)}`, to && `au ${fmtDate(to)}`, q.trim() && `« ${q.trim()} »`, chosen.length > 0 && `${chosen.length} bon(s) coché(s)`]} />
+          {toCash.length > 0 && <button type="button" className="btn btn-primary btn-sm" onClick={() => setCashing(true)} data-testid="purchase-list-cash"><Banknote size={14} /> Encaisser</button>}
+        </div>
+      </div>
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table">
-          <thead><tr><th>Référence</th><th>Fournisseur</th><th>État</th><th>Articles</th><th>Total achat</th><th>Vendu</th><th>Chiffre</th><th>Bénéfice</th></tr></thead>
+          <thead><tr><th></th><th>Référence</th><th>Fournisseur</th><th>État</th><th>Articles</th><th>Total achat</th><th>Vendu</th><th>Achat des vendus</th><th>Vente des vendus</th><th>Bénéfice</th></tr></thead>
           <tbody>
             {shown.map((o) => (
               <tr key={o.id} data-testid={`purchase-row-${o.id}`}>
+                <td><input type="checkbox" className="order-check" checked={picked.has(o.id)} onChange={(e) => setPicked((x) => toggled(x, [o.id], e.target.checked))} aria-label={`Cocher ${o.reference}`} data-testid={`purchase-tick-${o.id}`} /></td>
                 <td className="whitespace-nowrap"><button className="mono y underline" onClick={() => setOpenId(o.id)}>{o.reference}</button><div className="meta">{fmtDate(o.date)}{o.source === "import" && " · import Excel"}</div>
                   {o.note && <div className="meta" style={{ maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis" }} title={o.note}>{o.note}</div>}</td>
                 <td>{o.supplier || <span className="meta">Non précisé</span>}{o.supplier_phone && <div className="meta">{o.supplier_phone}</div>}</td>
-                <td><span className={`status po-${o.status}`}>{PURCHASE_STATUS_LABELS[o.status]}</span></td>
-                <td className="mono">{o.totals.articles}<div className="meta">{o.totals.units} pièce(s)</div></td>
-                <td className="mono whitespace-nowrap">{tnd(o.totals.purchase_total)}{o.totals.missing_cost > 0 && <div className="meta">{o.totals.missing_cost} prix manquant(s)</div>}</td>
-                <td className="mono whitespace-nowrap">{o.totals.sold_units} / {o.totals.units}</td>
-                <td className="mono whitespace-nowrap">{tnd(o.totals.revenue)}</td>
-                <td className="mono whitespace-nowrap">{tnd(o.totals.profit)}</td>
+                <td><span className={`status po-${o.status}`}>{PURCHASE_STATUS_LABELS[o.status]}</span>{o.lines.some((p) => p.ready.count > 0 && !p.blocked) && <div className="mt-1"><span className="status sale-partiel">À encaisser</span></div>}</td>
+                <td className="mono">{o.figures.articles}<div className="meta">{o.figures.units} pièce(s)</div></td>
+                <td className="mono whitespace-nowrap">{tnd(o.figures.purchase_total)}{o.figures.missing_cost > 0 && <div className="meta">{o.figures.missing_cost} prix manquant(s)</div>}</td>
+                <td className="mono whitespace-nowrap">{o.figures.sold_units} / {o.figures.units}</td>
+                <td className="mono whitespace-nowrap">{tnd(o.figures.sold_cost)}</td>
+                <td className="mono whitespace-nowrap">{tnd(o.figures.revenue)}</td>
+                <td className="mono whitespace-nowrap">{tnd(o.figures.profit)}</td>
               </tr>
             ))}
-            {!shown.length && <tr><td colSpan={8} className="meta text-center" style={{ padding: 24 }}>{data.items.length ? "Aucun bon ne correspond aux filtres" : "Aucun bon de commande : crées-en un, ou importe un fichier Excel."}</td></tr>}
+            {!shown.length && <tr><td colSpan={10} className="meta text-center" style={{ padding: 24 }}>{data.items.length ? "Aucun bon ne correspond aux filtres" : "Aucun bon de commande : crées-en un, ou importe un fichier Excel."}</td></tr>}
           </tbody>
         </table>
       </div>
       {data.unassigned > 0 && (
         <button className="btn btn-ghost btn-sm mt-4" onClick={() => setOpenId(NO_ORDER)} data-testid="purchase-unassigned">{data.unassigned} produit(s) sans bon de commande : voir leurs ventes</button>
       )}
+      {cashing && <ClosingForm ids={toCash.map((p) => p.id)} onClose={() => setCashing(false)} onSaved={() => { setCashing(false); setPicked(new Set()); load(); }} />}
       {creating && <OrderForm suppliers={data.suppliers} onClose={() => setCreating(false)} onSaved={(po) => { setCreating(false); setOpenId(po.id); }} />}
       {importing && <ImportProducts newOrderOnly cats={cats} onClose={() => setImporting(false)} onSaved={(res) => { setImporting(false); if (res.purchase_order) setOpenId(res.purchase_order.id); else load(); }} />}
     </div>

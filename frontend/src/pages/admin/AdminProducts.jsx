@@ -51,12 +51,12 @@ const StockCell = ({ p }) => (
   </div>
 );
 
-/** Every product the filters keep, not only those of the page. Money made needs finance.view: `revenue` is then missing. */
+/** Every product the filters keep, not only those of the page; the money leaves out what was cashed in. Money made needs finance.view: `revenue` is then missing. */
 const Figures = ({ s }) => (
   <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4" data-testid="admin-products-stats">
     {[["Pièces en stock", s.stock_units, `${s.articles} produit(s) · ${tnd(s.sale_value)} au prix de vente`],
       ["Total vendu", `${s.sold_units} pièce(s)`, `${s.vendu} produit(s) vendu(s) · ${s.partiel} en partie · ${s.non_vendu} non vendu(s)`],
-      ...(s.revenue === undefined ? [] : [["Chiffre d'affaires", tnd(s.revenue), `dont livré : ${tnd(s.delivered_revenue)}`],
+      ...(s.revenue === undefined ? [] : [["Chiffre d'affaires", tnd(s.revenue), s.cashed.sold_units ? `sans les ${s.cashed.sold_units} pièce(s) déjà encaissée(s) : ${tnd(s.cashed.revenue)}` : `dont livré : ${tnd(s.delivered_revenue)}`],
         ["Bénéfice", tnd(s.profit), s.missing_cost ? `${s.missing_cost} produit(s) sans prix d'achat non compté(s)` : `stock : ${tnd(s.cost_value)} au prix d'achat`]])].map(([k, v, hint]) => (
       <div className="stat" key={k}><div className="k">{k}</div><div className="v po-v">{v}</div><div className="meta mt-1">{hint}</div></div>
     ))}

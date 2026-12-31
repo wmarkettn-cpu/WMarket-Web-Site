@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ArrowDown, ArrowUp, Download } from "lucide-react";
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import AdminClosings from "@/pages/admin/AdminClosings";
 import AdminExpenses from "@/pages/admin/AdminExpenses";
 import AdminSettlements from "@/pages/admin/AdminSettlements";
 import PeriodPicker, { thisMonth, tick } from "@/pages/admin/PeriodPicker";
@@ -130,6 +131,7 @@ export default function AdminFinance({ me, view, onView }) {
     <div data-testid="admin-finance">
       <div className="pills mb-5">{viewsOf("finance", me).map(([k, l]) => <button key={k} className={`pill ${view === k ? "active" : ""}`} onClick={() => onView(k)} data-testid={`finance-view-${k}`}>{l}</button>)}</div>
       {view === "settlements" && <AdminSettlements />}
+      {view === "closings" && <AdminClosings />}
       {view === "expenses" && <AdminExpenses range={range} setRange={setRange} />}
       {view === "profit" && <><PeriodPicker range={range} setRange={setRange} />{r ? <Profit r={r} onChanged={() => setTries((n) => n + 1)} /> : <div className="empty">Chargement…</div>}</>}
     </div>

@@ -1,0 +1,142 @@
+# Products cashed in: they leave the next calculations, are never taken twice, and come back when the closing is undone
+import io
+import zipfile
+
+import pytest
+
+try:
+    from backend import closings, purchases, server
+    from backend.tests.mongo_api import PREP, api, ok  # noqa: F401
+except ModuleNotFoundError:
+    import closings
+    import purchases
+    import server
+    from mongo_api import PREP, api, ok  # noqa: F401
+
+URL = "/api/admin/closings"
+
+
+def plan(*ids, **kw):
+    return {"product_ids": list(ids), "date": server.today_tn(), **kw}
+
+
+def cash(api, *ids, code=201, expected=None, **kw):
+    if expected is None:
+        expected = ok(api.post(f"{URL}/preview", json={k: v for k, v in plan(*ids, **kw).items() if k not in ("shares", "person", "label", "note")}))["totals"]["amount"]
+    return ok(api.post(URL, json={"person": "Hela", "expected": expected, **plan(*ids, **kw)}), code)
+
+
+def deliver(api, o):
+    for s in ("en_preparation", "expediee", "livree"):
+        api.status(o, s)
+
+
+@pytest.fixture
+def shop(api):  # noqa: F811
+    """bag: 10 bought at 60, 3 delivered and 1 only confirmed, sold 100. belt: 2 bought at 20, both delivered, sold 50."""
+    bag, belt = api.product(price=100, stock=10, purchase_price=60), api.product("Ceinture", price=50, stock=2, purchase_price=20)
+    po = ok(api.post("/api/admin/purchase-orders", json={"supplier": "Ali", "status": "recu", "product_ids": [bag["id"], belt["id"]]}), 201)
+    first = api.order((bag["id"], 3), (belt["id"], 2))
+    deliver(api, first)
+    second = api.order((bag["id"], 1))
+    return {"bag": bag["id"], "belt": belt["id"], "po": po["id"], "first": first, "second": second}
+
+
+def books(api, shop):
+    b = ok(api.get(f"/api/admin/purchase-orders/{shop['po']}"))
+    t = [purchases.totals(closings.book(b["products"], k)) for k in ("open", "cashed")]
+    assert all(x["profit"] == x["revenue"] - x["sold_cost"] for x in t)
+    return tuple((x["units"], x["sold_units"], x["revenue"], x["profit"]) for x in t)
+
+
+def test_what_is_cashed_in_leaves_the_next_calculation(api, shop):  # noqa: F811
+    assert books(api, shop) == ((12, 6, 500, 220), (0, 0, 0, 0))
+    r = cash(api, shop["bag"], shop["belt"], deduction=30, label="Cloture 2026", shares=[{"name": "Ali", "percent": 60}, {"name": "Sami", "percent": 40}])
+    assert r["totals"] == {"products": 2, "qty": 5, "amount": 400, "cost": 220, "profit": 180, "deduction": 30, "net": 150}
+    assert [s["amount"] for s in r["shares"]] == [90, 60] and r["person"] == "Hela" and r["by"] == "admin@x.tn" and r["number"].endswith("-01")
+    assert books(api, shop) == ((7, 1, 100, 40), (5, 5, 400, 180))  # the confirmed order waits; the belt is over
+    p = {x["id"]: x for x in ok(api.get(f"/api/admin/purchase-orders/{shop['po']}"))["products"]}
+    assert p[shop["belt"]]["finished"] and p[shop["belt"]]["closing"]["person"] == "Hela" and not p[shop["bag"]]["finished"] and p[shop["bag"]]["ready"]["waiting"] == 1
+    s = ok(api.get("/api/admin/products/stats"))
+    assert (s["sold_units"], s["revenue"], s["profit"], s["cashed"]["profit"]) == (6, 100, 40, 180)
+    deliver(api, shop["second"])
+    assert cash(api, shop["bag"])["totals"]["amount"] == 100  # only the new sale
+    assert ok(api.get(f"{URL}/defaults"))["shares"] == [{"name": "Ali", "percent": 60}, {"name": "Sami", "percent": 40}]
+    listed = ok(api.get(URL))
+    assert len(listed["items"]) == 2 and listed["ready"] == []
+
+
+def test_nothing_left_changed_sales_and_wrong_shares_are_refused(api, shop):  # noqa: F811
+    assert "changé" in cash(api, shop["bag"], code=409, expected=1)["detail"]
+    for shares in ([{"name": "Ali", "percent": 60}], [{"name": " ", "percent": 100}], [{"name": "Ali", "percent": 50}, {"name": "ali", "percent": 50}]):
+        cash(api, shop["bag"], code=400, shares=shares)
+    cash(api, shop["bag"], code=400, date="2999-01-01", expected=0)
+    assert "Aucune vente" in cash(api, shop["bag"], code=409, date="2020-01-01")["detail"]  # delivered later: for the next time
+    cash(api, shop["bag"])
+    assert "Aucune vente" in cash(api, shop["bag"], code=409)["detail"]
+    assert api.as_(PREP).get(URL).status_code == 403
+
+
+def test_a_product_without_its_price_is_not_cashed_in(api):  # noqa: F811
+    p = api.product(price=100, stock=5)
+    deliver(api, api.order((p["id"], 1)))
+    assert "prix d'achat manquant" in cash(api, p["id"], code=409)["detail"]
+    out = api.product("Hors site", stock=3, purchase_price=10, purchase_sold=2, purchase_sold_price=25)
+    assert cash(api, out["id"])["totals"]["profit"] == 30
+
+
+def test_a_return_after_the_closing_is_taken_off_the_next_one(api, shop):  # noqa: F811
+    cash(api, shop["bag"], shop["belt"])
+    api.set("orders", {"id": shop["first"]["id"], "items.product_id": shop["bag"]}, {"items.$.returned_qty": 1})
+    r = cash(api, shop["bag"])
+    assert (r["totals"]["qty"], r["totals"]["amount"], r["totals"]["profit"]) == (-1, -100, -40)
+    assert books(api, shop)[1] == (4, 4, 300, 140)
+
+
+def test_undelivered_orders_on_request_then_cancelled(api, shop):  # noqa: F811
+    assert cash(api, shop["bag"], undelivered=True)["totals"]["qty"] == 4
+    api.status(shop["second"], "annulee")
+    assert cash(api, shop["bag"])["totals"]["amount"] == -100
+
+
+def test_undoing_a_closing_brings_its_sales_back(api, shop):  # noqa: F811
+    before = books(api, shop)
+    first = cash(api, shop["bag"], shop["belt"])
+    assert ok(api.get(f"{URL}/{first['id']}"))["lines"][0]["purchase_order"].startswith("BC-")
+    ok(api.delete(f"{URL}/{first['id']}"))
+    assert books(api, shop) == before and api.get(f"{URL}/{first['id']}").status_code == 404
+    assert cash(api, shop["bag"], shop["belt"])["number"].endswith("-02")  # a number is never given twice
+
+
+def test_two_people_cannot_cash_in_the_same_sale(api, shop):  # noqa: F811
+    async def twice():
+        await server.db.closing_items.create_index([("product_id", 1), ("order_id", 1), ("seq", 1)], unique=True, name="sale")
+        body = server.ClosingPlanIn(**plan(shop["bag"], shop["belt"]))
+        a, b = await server.closing_plan(body, []), await server.closing_plan(body, [])
+        info = {"date": body.date, "person": "Hela", "label": "", "note": "", "undelivered": False}
+        await closings.create(server.db, a, info, "a")
+        try:
+            await closings.create(server.db, b, info, "b")
+        except closings.ClosingError as e:
+            assert e.status == 409
+        return await server.db.closings.count_documents({}), await server.db.closing_items.count_documents({})
+    assert api.run(twice) == (1, 2)
+
+
+def test_the_report_only_has_the_products_asked(api, shop):  # noqa: F811
+    cash(api, shop["belt"])
+    over = ok(api.get("/api/admin/purchase-orders"))["items"][0]
+    assert over["totals"]["sold_cost"] == 280 and {x["name"]: x["finished"] for x in over["lines"]} == {"Sac": False, "Ceinture": True}
+
+    def report(book, *ids, kind="xlsx"):
+        r = api.post("/api/admin/purchase-orders/report", json={"product_ids": list(ids), "book": book, "format": kind, "filters": "Vendu"})
+        if kind == "pdf" or r.status_code != 200:
+            return r
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            return z.read("xl/sharedStrings.xml").decode() + z.read("xl/worksheets/sheet1.xml").decode()
+    xml = report("all", shop["bag"], shop["belt"])
+    assert [w for w in ("Prix d'achat", "Vendu en partie", "encaissé : 2", "<v>280", "<v>500") if w not in xml] == []
+    assert "Ceinture" not in report("all", shop["bag"]) and "Ceinture" not in report("open", shop["bag"], shop["belt"])
+    assert report("open", shop["belt"]).status_code == 404 and report("all", shop["bag"], kind="pdf").content.startswith(b"%PDF")
+    api.as_(PREP)
+    assert report("all", shop["bag"]).status_code == 403

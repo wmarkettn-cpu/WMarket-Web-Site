@@ -21,7 +21,7 @@ def dt(n) -> str:
     return f"{amount(n)} DT"
 
 
-def new_pdf(title: str):
+def new_pdf(title: str, orientation: str = "portrait"):
     from fpdf import FPDF  # imported on use: keeps the API's cold start short
 
     class Doc(FPDF):
@@ -31,7 +31,7 @@ def new_pdf(title: str):
             self.set_text_color(*GREY)
             self.cell(0, 6, f"{title} — page {self.page_no()} / {{nb}}", align="C")
 
-    pdf = Doc(format="A4")
+    pdf = Doc(orientation, format="A4")
     pdf.set_title(title)
     pdf.set_author("WMARKET")
     pdf.set_margins(14, 14)

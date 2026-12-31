@@ -8,7 +8,7 @@ const VIEWS = {
   shipping: [["ship", "À expédier"], ["shipments", "Expéditions"], ["pickups", "Enlèvements"], ["search", "Recherche First Delivery"], ["logs", "Journal"],
     ["config", "Configuration", "carrier.config"]],
   credits: [["credits", "Crédits"], ["clients", "Fiches clients"], ["campaigns", "Relances"], ["allowed", "Clients autorisés"], ["stats", "Statistiques"], ["settings", "Réglages"]],
-  finance: [["profit", "Bénéfices"], ["expenses", "Dépenses"], ["settlements", "Encaissements"]],
+  finance: [["profit", "Bénéfices"], ["expenses", "Dépenses"], ["settlements", "Encaissements"], ["closings", "Clôtures"]],
   users: [["list", "Utilisateurs"], ["roles", "Rôles et permissions"], ["audit", "Journal d'activité", "users.audit"]],
 };
 
