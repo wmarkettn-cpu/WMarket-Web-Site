@@ -50,6 +50,25 @@ function ClosingDetail({ id, onClose, onDeleted }) {
   );
 }
 
+/** Figures of several closings together; a person of the shares is counted once, however the name is typed. */
+const totalsOf = (closings) => {
+  const add = (list, value) => Math.round(list.reduce((n, x) => n + (value(x) || 0), 0) * 1000) / 1000;
+  const people = new Map();
+  closings.flatMap((c) => c.shares).forEach((s) => { const k = s.name.toLowerCase(); people.set(k, [...(people.get(k) || []), s]); });
+  return {
+    ...Object.fromEntries(["qty", "amount", "cost", "deduction", "net"].map((k) => [k, add(closings, (c) => c.totals[k])])),
+    shares: [...people.values()].map((list) => ({ name: list[0].name, amount: add(list, (s) => s.amount) })),
+  };
+};
+/** Pieces, sales, cost, profit and shares: the same cells for a closing and for the last row. */
+const Figures = ({ t, shares }) => (
+  <>
+    <td className="mono text-right">{t.qty}</td><td className="mono text-right whitespace-nowrap">{tnd(t.amount)}</td><td className="mono text-right whitespace-nowrap">{tnd(t.cost)}</td>
+    <td className="mono text-right whitespace-nowrap">{tnd(t.net)}{t.deduction > 0 && <div className="meta">après {tnd(t.deduction)} de frais</div>}</td>
+    <td>{shares.map((s) => <div className="meta whitespace-nowrap" key={s.name}>{s.name} : {tnd(s.amount)}</div>)}</td>
+  </>
+);
+
 /** Admin > Finances > Clôtures: the products sold and still to be cashed in, of every purchase order, then the closings made. */
 export default function AdminClosings() {
   const api = useAuthedApi();
@@ -69,6 +88,7 @@ export default function AdminClosings() {
   const chosen = cashable.filter((p) => picked.has(p.id));
   const all = cashable.length > 0 && chosen.length === cashable.length;
   const sum = (list, key) => list.reduce((n, p) => n + p.ready[key], 0);
+  const history = totalsOf(data.items);
   const clean = shown.filter((p) => !p.blocked);
   const blocked = shown.filter((p) => p.blocked);
   const toggle = (id) => setPicked((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
@@ -109,15 +129,15 @@ export default function AdminClosings() {
       <h4 className="od-title">Clôtures enregistrées</h4>
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table" data-testid="closing-history">
-          <thead><tr><th>Clôture</th><th>Date</th><th>Personne</th><th className="text-right">Pièces</th><th className="text-right">Ventes</th><th className="text-right">Bénéfice partagé</th><th>Partage</th></tr></thead>
+          <thead><tr><th>Clôture</th><th>Date</th><th>Personne</th><th className="text-right">Pièces</th><th className="text-right">Ventes</th><th className="text-right">Total achat</th><th className="text-right">Bénéfice partagé</th><th>Partage</th></tr></thead>
           <tbody>
             {data.items.map((c) => (
               <tr key={c.id}><td><button className="mono y underline" onClick={() => setOpenId(c.id)}>{c.number}</button><div className="meta">{c.label}</div></td><td className="whitespace-nowrap">{fmtDate(c.date)}</td><td>{c.person}</td>
-                <td className="mono text-right">{c.totals.qty}</td><td className="mono text-right whitespace-nowrap">{tnd(c.totals.amount)}</td><td className="mono text-right whitespace-nowrap">{tnd(c.totals.net)}</td>
-                <td>{c.shares.map((s) => <div className="meta whitespace-nowrap" key={s.name}>{s.name} : {tnd(s.amount)}</div>)}</td></tr>
+                <Figures t={c.totals} shares={c.shares} /></tr>
             ))}
-            {!data.items.length && <tr><td colSpan={7} className="meta text-center" style={{ padding: 24 }}>Aucune clôture pour l'instant.</td></tr>}
+            {!data.items.length && <tr><td colSpan={8} className="meta text-center" style={{ padding: 24 }}>Aucune clôture pour l'instant.</td></tr>}
           </tbody>
+          {data.items.length > 0 && <tfoot data-testid="closing-history-total"><tr><td colSpan={3}>Total · {data.items.length} clôture(s)</td><Figures t={history} shares={history.shares} /></tr></tfoot>}
         </table>
       </div>
       {cashing && <ClosingForm ids={chosen.map((p) => p.id)} onClose={() => setCashing(false)} onSaved={() => { setCashing(false); setPicked(new Set()); load(); }} />}
