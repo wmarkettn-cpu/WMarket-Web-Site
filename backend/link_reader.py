@@ -20,7 +20,7 @@ import socket
 import time
 from html.parser import HTMLParser
 from typing import List, Optional
-from urllib.parse import unquote, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlsplit
 
 import certifi
 import urllib3
@@ -93,6 +93,10 @@ MAX_CART, MAX_CART_TEXT = 50, 30_000
 
 class LinkError(Exception):
     pass
+
+
+class AiDown(LinkError):
+    """The AI did not answer: the picture or the text may well be good."""
 
 
 class Reading(BaseModel):
@@ -429,11 +433,19 @@ def cart_result(cart: Cart) -> dict:
 ARAB_SITES = ("SA", "AE", "KW", "QA", "BH", "OM")  # one SHEIN site, in Arabic or in English
 
 
-def cart_page(html: str) -> str:
+def qr_cart(url: str, html: str) -> dict:
+    """The same numbers, in the page behind the QR code of a share picture."""
+    found = {k: (re.search(rf'"{k}":"([^"\\]+)"', html) or [None, None])[1] for k in ("shareId", "localcountry", "share_type")}
+    if found["share_type"] != "cart" or not found["shareId"]:
+        raise LinkError("not a cart")
+    return {"group_id": found["shareId"], "local_country": found["localcountry"], "shc": parse_qs(urlsplit(url).query).get("shc", [""])[0]}
+
+
+def cart_page(url: str, html: str) -> str:
     """The page of a SHEIN shared cart, from the page of its short link. On a computer, the short link opens the home page instead."""
     m = re.search(r"share_receiver\?data=([^\"'&\s]+)", html)
     try:
-        d = json.loads(unquote(m[1])) if m else {}
+        d = json.loads(unquote(m[1])) if m else qr_cart(url, html)
         cart, shared, country = str(d["group_id"]), str(d.get("shc") or ""), str(d["local_country"]).upper()
     except (ValueError, KeyError, TypeError):
         raise LinkError("no cart")
@@ -445,19 +457,20 @@ def cart_page(html: str) -> str:
 
 async def cart_address(url: str) -> str:
     """Where a person can see the cart behind this link: only the short link is read here, never the cart."""
-    if (urlsplit(url).hostname or "").lower() != "onelink.shein.com":
+    at = urlsplit(url)
+    if (at.hostname or "").lower() != "onelink.shein.com" and ((at.hostname or "").lower(), at.path) != ("api-shein.shein.com", "/h5/sharejump/appjump"):
         return url
-    return cart_page((await asyncio.to_thread(fetch, url))[1])
+    return cart_page(url, (await asyncio.to_thread(fetch, url))[1])
 
 
 async def read_cart(provider: str, shot: Optional[tuple] = None, text: str = "") -> dict:
     """The articles of a cart, from one screenshot (bytes, type) or from the text of its page. Nothing is kept."""
     if not ai.has_key(provider):
-        raise LinkError("no AI")
+        raise AiDown("Aucune clé pour l'IA choisie dans Paramètres du site")
     question = "Liste les articles de ce panier." if shot else json.dumps({"page": text[:MAX_CART_TEXT]}, ensure_ascii=False)
     try:
         found = await asyncio.wait_for(asyncio.to_thread(ask, provider, question, shot, True), AI_SECONDS)
     except (ai.VisionError, asyncio.TimeoutError) as exc:
         logger.error("cart: %s failed: %s", provider, exc or "timeout")
-        raise LinkError("AI failed")
+        raise AiDown(str(exc) or "L'IA met trop de temps à répondre : réessaie")
     return cart_result(found)

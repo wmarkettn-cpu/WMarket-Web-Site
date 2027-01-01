@@ -5,7 +5,7 @@ import { useAuthedApi, apiError } from "@/lib/api";
 /** Opens the cart of a client, for the team: on a computer, the short link of SHEIN opens its home page instead of the cart. */
 export default function OpenCart({ url, label = "Ouvrir le panier", testid }) {
   const api = useAuthedApi();
-  const short = /^https?:\/\/onelink\.shein\.com\//i.test(url);
+  const short = /^https?:\/\/(onelink\.shein\.com\/|api-shein\.shein\.com\/h5\/sharejump\/appjump)/i.test(url);
   const [found, setFound] = useState({}); // {url, page} or {url, error}
   useEffect(() => {
     if (!short) return undefined;

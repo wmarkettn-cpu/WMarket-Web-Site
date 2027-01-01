@@ -2702,6 +2702,9 @@ async def read_web_cart(file: Optional[UploadFile] = File(None), text: str = For
     await limit_readings(member)
     try:
         return await link_reader.read_cart(await ai_provider(), await read_shot_file(file) if file else None, text)
+    except link_reader.AiDown as exc:  # the reason is for the team: a client can do nothing about it
+        raise HTTPException(status_code=503, detail=f"Lecture impossible pour le moment. {exc}" if users_admin.has(member, "orders.manage")
+                            else "La lecture automatique ne répond pas pour le moment : envoie seulement ton lien, ou ajoute les articles à la main")
     except link_reader.LinkError:
         raise HTTPException(status_code=422, detail=link_reader.UNREADABLE_CART)
 

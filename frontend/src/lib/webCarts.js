@@ -13,7 +13,7 @@ export const siteOf = (url) => {
   try { const host = new URL(url).hostname.toLowerCase(); return Object.keys(HOSTS).find((k) => HOSTS[k].test(host)) || "autre"; } catch { return "autre"; }
 };
 /** A SHEIN link to a whole cart, not to an article. */
-export const isCartLink = (url) => siteOf(url) === "shein" && /onelink\.|cart\/share|cart_share/i.test(url);
+export const isCartLink = (url) => siteOf(url) === "shein" && /onelink\.|cart\/share|cart_share|sharejump\/appjump/i.test(url);
 
 export const siteMoney = (n, currency) => `${Number(n).toLocaleString("fr-TN", { maximumFractionDigits: 2 })} ${currency}`;
 const round = (n, k) => Math.round((n + Number.EPSILON) * k) / k;

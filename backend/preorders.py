@@ -14,6 +14,7 @@ cannot answer an offer online: the shop records the answer they gave.
 A pre-order never touches the stock, the revenue or the loyalty points: only the order created from it does (`convertie`).
 Every status change is conditional on the status that was read, so two people cannot answer the same request differently.
 """
+import math
 import random
 import re
 import uuid
@@ -132,6 +133,11 @@ async def pricing(db) -> dict:
     return {**PRICING, **{k: doc[k] for k in PRICING if k in doc}, "currencies": list(CURRENCIES)}
 
 
+def to_tenth(n: float) -> float:
+    """Half goes up, as in the browser (webCarts.js): with round(), the offer could differ from the estimate the client saw."""
+    return math.floor((n + 2 ** -52) * 10 + 0.5) / 10
+
+
 def estimate(items: List[dict], rules: dict) -> Optional[dict]:
     """{totals: {currency: amount}, prices: [dinars of one piece, service included, or None], missing, subtotal, delivery_fee, total}.
     `total` is None while a price or a rate is missing: a part of the cart would look like the whole."""
@@ -143,7 +149,7 @@ def estimate(items: List[dict], rules: dict) -> Optional[dict]:
         if price:
             totals[currency] = round(totals.get(currency, 0) + price * i["qty"], 2)
         rate = rates.get(currency)
-        prices.append(round(price * rate * (1 + rules["service_percent"] / 100), 1) or 0.1 if price and rate else None)
+        prices.append(max(0.1, to_tenth(price * rate * (1 + rules["service_percent"] / 100))) if price and rate else None)
     missing = prices.count(None)
     subtotal = None if missing else round(sum(p * i["qty"] for p, i in zip(prices, items)), 3)
     return {"totals": totals, "prices": prices, "missing": missing, "subtotal": subtotal, "delivery_fee": rules["delivery_fee"],

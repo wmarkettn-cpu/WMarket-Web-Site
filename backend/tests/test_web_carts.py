@@ -168,10 +168,37 @@ def test_the_cart_behind_a_short_link(api, monkeypatch):
     assert get(other).json() == {"url": other} and get("https://onelink.shein.com.evil.tn/x").status_code == 200
     assert read == [SHORT]  # nothing else is opened by the server
     assert get("javascript:alert(1)").status_code == 422
-    assert "/ar-en/" in link_reader.cart_page(short_page(local_country="SA"))
+    assert "/ar-en/" in link_reader.cart_page(SHORT, short_page(local_country="SA"))
 
 
 @pytest.mark.parametrize("html", ["<p>expired</p>", short_page(group_id="a b"), short_page(local_country="../x"), '"share_receiver?data=%7Bx"'])
 def test_a_short_link_without_a_cart(api, monkeypatch, html):
     monkeypatch.setattr(link_reader, "fetch", lambda url: (url, html))
     assert api.get("/api/admin/preorders/cart-address", params={"url": SHORT}).status_code == 422
+
+
+QR = "https://api-shein.shein.com/h5/sharejump/appjump?link=RztC_b&localcountry=FR&shc=2_RztC"
+
+
+@pytest.mark.parametrize("kind, code", [("cart", 200), ("goods", 422)])
+def test_the_cart_behind_a_qr_code(api, monkeypatch, kind, code):
+    monkeypatch.setattr(link_reader, "fetch", lambda url: (url, f'{{"shareId":"gIzU3f","localcountry":"FR","share_type":"{kind}"}}'))
+    r = api.as_(ADMIN).get("/api/admin/preorders/cart-address", params={"url": QR})
+    assert r.status_code == code
+    assert code != 200 or r.json()["url"] == "https://m.shein.com/fr/cart/share/landing?shc=2_RztC&group_id=gIzU3f&local_country=FR&cart_share=1"
+
+
+def test_a_failing_ai_is_not_a_bad_picture(api, monkeypatch):
+    def down(*_):
+        raise link_reader.ai.VisionError(503, "Quota épuisé")
+    monkeypatch.setattr(link_reader.ai, "has_key", lambda p: True)
+    monkeypatch.setattr(link_reader, "ask", down)
+    for who, seen in ((ADMIN, True), (CLIENT, False)):
+        r = api.as_(who).post("/api/preorders/web/read-cart", data={"text": "Robe 10,50 EUR x2"})
+        assert r.status_code == 503 and ("Quota" in r.json()["detail"]) is seen
+
+
+def test_the_estimate_rounds_as_the_browser():
+    prices = [15.12, 15.02, 22.99, 24.49, 16.99, 13.18]
+    e = preorders.estimate([{**BAG, "site_price": p} for p in prices], {"rates": {"EUR": 5}, "service_percent": 0, "delivery_fee": 8})
+    assert e["prices"] == [75.6, 75.1, 115, 122.5, 84.9, 65.9] and e["total"] == 547

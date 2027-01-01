@@ -4,13 +4,14 @@ import { Bookmark, ClipboardPaste, ImagePlus, Link2, Plus, Sparkles, Trash2 } fr
 import { useAuthedApi, apiError, tnd } from "@/lib/api";
 import OpenCart from "@/components/preorder/OpenCart";
 import { shrinkPhoto } from "@/lib/photo";
-import { MAX_CART, SITES, SITE_ICONS, cartItem, estimateOf, inDinars, shopPrice, linkIn, isLink, siteMoney, siteOf } from "@/lib/webCarts";
+import { readQr } from "@/lib/readQr";
+import { MAX_CART, SITES, SITE_ICONS, cartItem, estimateOf, inDinars, shopPrice, isCartLink, linkIn, isLink, siteMoney, siteOf } from "@/lib/webCarts";
 import { COPY_CART, copiedCart, otherCart } from "@/lib/cartBookmark";
 
 const MAX_SHOTS = 5;
 const dt = (n) => (n == null ? "—" : tnd(n));
 const HELP = {
-  shein: ["Dans l'application SHEIN, ouvre ton panier et touche « Partager ».", "Copie le lien et colle-le ici (le message entier convient aussi).", "Pour voir le total tout de suite, ajoute des captures de ton panier où les noms et les prix sont écrits. L'image de partage avec le QR code ne suffit pas : dans ce cas, envoie seulement le lien."],
+  shein: ["Dans l'application SHEIN, ouvre ton panier et touche « Partager ».", "Copie le lien et colle-le ici (le message entier convient aussi).", "Pour voir le total tout de suite, ajoute des captures de ton panier où les noms et les prix sont écrits. Avec l'image de partage (QR code), nous retrouvons ton panier mais pas les prix."],
   amazon: ["Ouvre ton panier Amazon et fais une ou plusieurs captures.", "Ajoute-les ici : l'IA lit les articles et les prix.", "Amazon ne permet pas de partager un panier : si tu peux, ajoute aussi le lien de chaque article."],
 };
 
@@ -67,6 +68,7 @@ export default function CartEditor({ site, cart, onChange, shop }) {
   const [rules, setRules] = useState(null);
   const [reading, setReading] = useState("");
   const [text, setText] = useState(null); // null: closed
+  const [qr, setQr] = useState(false); // a share picture was given: a link, no price
   const [seen, setSeen] = useState(null); // total written on the page
   useEffect(() => { api("get", shop ? "/admin/preorders/pricing" : "/preorders/pricing").then(setRules).catch(() => {}); }, [api, shop]);
   const put = (values) => onChange((c) => ({ ...c, ...values }));
@@ -88,6 +90,8 @@ export default function CartEditor({ site, cart, onChange, shop }) {
     for (const [k, file] of list.slice(0, MAX_SHOTS).entries()) {
       setReading(`Lecture de la capture ${k + 1} sur ${Math.min(list.length, MAX_SHOTS)}…`);
       try {
+        const link = site === "shein" ? await readQr(file) : "";
+        if (isCartLink(link)) { onChange((c) => (c.url.trim() ? c : { ...c, url: link })); setQr(true); continue; }
         const fd = new FormData();
         fd.append("file", await shrinkPhoto(file));
         const r = await send(fd);
@@ -145,6 +149,7 @@ export default function CartEditor({ site, cart, onChange, shop }) {
         <button type="button" className="btn btn-ghost btn-sm" disabled={!!reading} onClick={() => setText(text === null ? "" : null)} data-testid="cart-text-open"><ClipboardPaste size={14} /> Coller le texte du panier</button>
       </div>
       {reading ? <p className="y text-sm mb-3" role="status">{reading}</p> : <p className="meta mb-3">Jusqu'à {MAX_SHOTS} captures à la fois. Elles servent seulement à remplir la liste : elles ne sont pas gardées.</p>}
+      {qr && !cart.items.length && <div className="od-note mb-4" role="status" data-testid="cart-qr"><b>Panier SHEIN reconnu grâce au QR code.</b> {shop ? "Cette image ne contient ni nom ni prix. Pour avoir les articles et le total : « Ouvrir le panier », puis le favori « Copier le panier », puis « Coller le panier copié »." : "Cette image ne contient pas les prix, mais le lien suffit : envoie ta demande et nous te répondons avec le prix de chaque article. Pour voir un total tout de suite, ajoute une capture de ton panier avec les prix."}</div>}
       {text !== null && (
         <div className="field"><label htmlFor="cart-text">Sur ordinateur : ouvre le panier, sélectionne toute la page (Ctrl+A), copie (Ctrl+C), puis colle ici</label>
           <textarea id="cart-text" className="input" rows={4} value={text} onChange={(e) => setText(e.target.value)} data-testid="cart-text" />
