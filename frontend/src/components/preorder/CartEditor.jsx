@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Bookmark, ClipboardPaste, ExternalLink, ImagePlus, Link2, Plus, Sparkles, Trash2 } from "lucide-react";
+import { Bookmark, ClipboardPaste, ImagePlus, Link2, Plus, Sparkles, Trash2 } from "lucide-react";
 import { useAuthedApi, apiError, tnd } from "@/lib/api";
+import OpenCart from "@/components/preorder/OpenCart";
 import { shrinkPhoto } from "@/lib/photo";
 import { MAX_CART, SITES, SITE_ICONS, cartItem, estimateOf, linkIn, isLink, siteMoney, siteOf } from "@/lib/webCarts";
 import { COPY_CART, copiedCart, otherCart } from "@/lib/cartBookmark";
 
 const MAX_SHOTS = 5;
 const HELP = {
-  shein: ["Dans l'application SHEIN, ouvre ton panier et touche « Partager ».", "Copie le lien et colle-le ici (le message entier convient aussi).", "Ajoute les captures de ton panier : l'IA lit les articles et les prix."],
+  shein: ["Dans l'application SHEIN, ouvre ton panier et touche « Partager ».", "Copie le lien et colle-le ici (le message entier convient aussi).", "Pour voir le total tout de suite, ajoute des captures de ton panier où les noms et les prix sont écrits. L'image de partage avec le QR code ne suffit pas : dans ce cas, envoie seulement le lien."],
   amazon: ["Ouvre ton panier Amazon et fais une ou plusieurs captures.", "Ajoute-les ici : l'IA lit les articles et les prix.", "Amazon ne permet pas de partager un panier : si tu peux, ajoute aussi le lien de chaque article."],
 };
 
@@ -30,11 +31,11 @@ function CopySteps({ url, busy, onPaste }) {
       <b>Copier tout le panier en un clic (sur ordinateur)</b>
       <ol className="cart-steps mt-2 mb-3">
         <li>La première fois seulement : fais glisser ce bouton dans la barre de favoris (Ctrl+Maj+B pour l'afficher) : <a ref={link} className="btn btn-ghost btn-sm" draggable onClick={(e) => { e.preventDefault(); toast.info("Fais glisser ce bouton dans ta barre de favoris, puis clique dessus sur la page du panier"); }} data-testid="cart-bookmark"><Bookmark size={13} /> Copier le panier</a></li>
-        <li>Ouvre le panier du client, puis clique sur le favori « Copier le panier ».</li>
-        <li>Reviens ici et colle : les articles et le total se remplissent.</li>
+        <li>Ouvre le panier du client avec le bouton ci-dessous, puis clique sur le favori « Copier le panier ».</li>
+        <li>Reviens ici et colle : les articles et le total se remplissent. SHEIN ne montre pas les quantités d'un panier partagé : demande-les au client.</li>
       </ol>
       <div className="flex gap-2 flex-wrap">
-        {open && <a className="btn btn-ghost btn-sm" href={open} target="_blank" rel="noopener noreferrer nofollow" data-testid="cart-open"><ExternalLink size={13} /> Ouvrir le panier</a>}
+        {open && <OpenCart url={open} testid="cart-open" />}
         <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={onPaste} data-testid="cart-paste"><ClipboardPaste size={14} /> Coller le panier copié</button>
       </div>
     </div>
@@ -99,6 +100,15 @@ export default function CartEditor({ site, cart, onChange, shop }) {
     const copied = copiedCart(raw);
     if (copied && site !== "autre" && siteOf(copied.url) !== site) { toast.error(`Le panier copié ne vient pas de ${SITES[site]}`); return; }
     if (copied && otherCart(copied.url, cart.url)) { toast.error("Le panier copié n'est pas celui de ce client : ouvre son lien, puis copie-le à nouveau"); return; }
+    if (copied?.found) {
+      const { items, currency, sold } = copied.found;
+      if (currency !== cart.currency && cart.items.some((i) => i.price)) { toast.error(`Prix en ${currency} alors que le panier est en ${cart.currency} : retire d'abord les articles déjà saisis`); return; }
+      add(copied.found); setSeen(null); setText(null);
+      if (!cart.url.trim()) put({ url: copied.url });
+      toast.success(`${items.length} article(s) copié(s). Vérifie les quantités avec le client : SHEIN ne les montre pas.`);
+      if (sold) toast.warning(`${sold} article(s) épuisé(s) sur SHEIN : non copié(s)`);
+      return;
+    }
     setReading("Lecture du panier…");
     try {
       const fd = new FormData();

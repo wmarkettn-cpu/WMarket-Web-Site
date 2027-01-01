@@ -1,5 +1,6 @@
 # Carts of SHEIN, Amazon...: read by the AI, estimated with the rates of the shop, corrected by the shop, answered by an offer
 import json
+from urllib.parse import quote
 
 import pytest
 
@@ -142,3 +143,29 @@ def test_an_offer_about_other_articles_is_refused(api):
 def test_shop_enters_a_cart_for_a_client(api):
     d = ok(api.as_(ADMIN).post("/api/admin/preorders", json={"items": [DRESS], "site": "shein", "customer": CONTACT}), 201)
     assert d["site"] == "shein" and d["estimate"]["totals"] == {"EUR": 21}
+
+
+SHORT = "https://onelink.shein.com/65/6d1mtgz0p1jf?shc=2_Rzt"
+
+
+def short_page(**kw):
+    data = json.dumps({"group_id": "gIzU3f-Q_", "local_country": "FR", "shc": "2_Rzt", **kw})
+    return f'<input id="deeplink" value="sheinlink://applink/share_receiver?data={quote(data)}" style="display: none"/>'
+
+
+def test_the_cart_behind_a_short_link(api, monkeypatch):
+    read = []
+    monkeypatch.setattr(link_reader, "fetch", lambda url: (read.append(url), (url, short_page()))[1])
+    get = lambda url: api.get("/api/admin/preorders/cart-address", params={"url": url})
+    assert get(SHORT).json() == {"url": "https://m.shein.com/fr/cart/share/landing?shc=2_Rzt&group_id=gIzU3f-Q_&local_country=FR&cart_share=1"}
+    other = "https://m.shein.com/fr/cart/share/landing?group_id=1"
+    assert get(other).json() == {"url": other} and get("https://onelink.shein.com.evil.tn/x").status_code == 200
+    assert read == [SHORT]  # nothing else is opened by the server
+    assert get("javascript:alert(1)").status_code == 422
+    assert "/ar-en/" in link_reader.cart_page(short_page(local_country="SA"))
+
+
+@pytest.mark.parametrize("html", ["<p>expired</p>", short_page(group_id="a b"), short_page(local_country="../x"), '"share_receiver?data=%7Bx"'])
+def test_a_short_link_without_a_cart(api, monkeypatch, html):
+    monkeypatch.setattr(link_reader, "fetch", lambda url: (url, html))
+    assert api.get("/api/admin/preorders/cart-address", params={"url": SHORT}).status_code == 422

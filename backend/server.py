@@ -2764,6 +2764,15 @@ async def set_preorder_pricing(body: PreorderPricingIn, admin: dict = Depends(fi
     return await preorders.pricing(db)
 
 
+@api_router.get("/admin/preorders/cart-address")
+async def preorder_cart_address(url: str = Query(max_length=2000, pattern=r"^[Hh][Tt][Tt][Pp][Ss]?://[^\s/]+\S*$"), _: dict = Depends(orders_only)):
+    """The page of a shared cart behind its short link, for the team to open it on a computer."""
+    try:
+        return {"url": await link_reader.cart_address(url)}
+    except link_reader.LinkError:
+        raise HTTPException(status_code=422, detail="Panier introuvable derrière ce lien : il a peut-être expiré, demande un nouveau lien au client")
+
+
 @api_router.put("/admin/preorders/{preorder_id}/items")
 async def set_preorder_items(preorder_id: str, body: WebItemsIn, admin: dict = Depends(orders_only)):
     """The articles as the shop found them in the cart of the client, before its offer."""
