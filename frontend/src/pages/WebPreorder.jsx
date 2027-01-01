@@ -4,10 +4,11 @@ import { toast } from "sonner";
 import { Plus, Trash2, CheckCircle2, ImagePlus, Link2, Sparkles } from "lucide-react";
 import { useAuthedApi, apiError } from "@/lib/api";
 import { shrinkPhoto } from "@/lib/photo";
+import CartEditor, { SitePicker } from "@/components/preorder/CartEditor";
+import { SITES, cartBody, cartProblem, emptyCart, isCartLink, isLink, linkIn } from "@/lib/webCarts";
 import PreorderContact, { usePreorderContact } from "@/components/preorder/PreorderContact";
 
 const MAX_ITEMS = 10;
-const isLink = (url) => /^https?:\/\/[^\s/]+\S*$/i.test(url.trim());
 const parts = (option) => option.split(",").map((s) => s.trim()).filter(Boolean);
 
 /** What was read behind the link or on the screenshot: to check before sending. */
@@ -32,6 +33,8 @@ export default function WebPreorder() {
   const api = useAuthedApi();
   const nextKey = useRef(1);
   const [items, setItems] = useState([{ key: 0, url: "", name: "", option: "", qty: 1 }]);
+  const [site, setSite] = useState("shein");
+  const [carts, setCarts] = useState({ shein: emptyCart(), amazon: emptyCart() }); // one each: changing site loses nothing
   const [contact, setContact, phoneOk] = usePreorderContact();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -71,12 +74,15 @@ export default function WebPreorder() {
   const submit = async (e) => {
     e.preventDefault();
     if (!phoneOk) return toast.error("Numéro de téléphone invalide");
-    const bad = items.findIndex((i) => !isLink(i.url));
+    const cart = carts[site];
+    const problem = cart && cartProblem(site, cart);
+    if (problem) return toast.error(problem);
+    const bad = cart ? -1 : items.findIndex((i) => !isLink(i.url));
     if (bad >= 0) return toast.error(`Article ${bad + 1} : colle le lien complet, qui commence par https://`);
     setBusy(true);
     try {
       setDone(await api("post", "/preorders/web", {
-        items: items.map(({ key, info, ...i }) => ({ ...i, url: i.url.trim(), qty: Number(i.qty) })), customer: contact, note }));
+        ...(cart ? cartBody(site, { ...cart, url: linkIn(cart.url) }) : { items: items.map(({ key, info, ...i }) => ({ ...i, url: i.url.trim(), qty: Number(i.qty) })) }), customer: contact, note }));
     } catch (err) { toast.error(apiError(err, "Envoi de la demande impossible")); }
     finally { setBusy(false); }
   };
@@ -95,16 +101,19 @@ export default function WebPreorder() {
   return (
     <div className="wrap" style={{ maxWidth: 860, paddingTop: 56 }} data-testid="web-preorder-page">
       <span className="eyebrow">Demande de devis</span>
-      <h1 className="section-title">Commander depuis un lien</h1>
-      <p className="text-[color:var(--texte-2)] mb-6">Tu as trouvé un article sur un autre site ? Colle son lien : l'IA peut remplir le nom et les choix à ta place, à partir du lien ou d'une capture d'écran. Nous te répondons avec un prix et une date de réception estimée. Rien n'est commandé tant que tu n'as pas accepté l'offre.</p>
+      <h1 className="section-title">SHEIN, Amazon ou un autre site</h1>
+      <p className="text-[color:var(--texte-2)] mb-6">Partage ton panier ou colle le lien d'un article : nous l'achetons pour toi. Tu vois une estimation, puis nous te répondons avec le prix exact et une date de réception. Rien n'est commandé tant que tu n'as pas accepté l'offre.</p>
       <form onSubmit={submit} className="grid gap-4">
-        {items.map((i, k) => (
+        <SitePicker site={site} onChange={setSite} />
+        {site !== "autre" && <div className="panel"><CartEditor key={site} site={site} cart={carts[site]} onChange={(change) => setCarts((all) => ({ ...all, [site]: change(all[site]) }))} /></div>}
+        {site === "autre" && items.map((i, k) => (
           <div className="panel" key={i.key} onPaste={pasteShot(i.key)} data-testid={`web-preorder-item-${k}`}>
             <div className="flex justify-between items-center mb-3">
               <span className="filter-label" style={{ margin: 0 }}><Link2 size={13} className="inline mr-2" />Article {k + 1}</span>
               {items.length > 1 && <button type="button" className="icon-btn sm" onClick={() => setItems(items.filter((x) => x.key !== i.key))} title="Retirer cet article" aria-label={`Retirer l'article ${k + 1}`}><Trash2 size={13} /></button>}
             </div>
             <div className="field"><label htmlFor={`web-url-${i.key}`}>Lien de l'article</label><input id={`web-url-${i.key}`} className="input" type="url" required maxLength={2000} placeholder="https://…" value={i.url} onChange={set(i.key, "url")} data-testid={`web-preorder-url-${k}`} />
+              {isCartLink(i.url) && <div className="od-note mt-2">C'est un panier SHEIN complet. <button type="button" className="y underline" onClick={() => { setCarts((all) => ({ ...all, shein: { ...all.shein, url: i.url } })); set(i.key, "url")({ target: { value: "" } }); setSite("shein"); }} data-testid={`web-preorder-to-shein-${k}`}>Le traiter comme un panier</button></div>}
               <div className="flex gap-2 flex-wrap mt-2">
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => readLink(i)} disabled={reading !== null || !i.url.trim()} data-testid={`web-preorder-read-${k}`}><Sparkles size={14} /> {reading?.key === i.key && !reading.shot ? "Lecture du lien…" : "Avec le lien (IA)"}</button>
               <label className="btn btn-ghost btn-sm cursor-pointer" aria-disabled={reading !== null} style={reading !== null ? { opacity: 0.5, pointerEvents: "none" } : undefined}><ImagePlus size={14} /> {reading?.key === i.key && reading.shot ? "Lecture de la capture…" : "Avec une capture d'écran (IA)"}
@@ -119,10 +128,11 @@ export default function WebPreorder() {
             </div>
           </div>
         ))}
-        {items.length < MAX_ITEMS && <button type="button" className="btn btn-ghost" onClick={add} data-testid="web-preorder-add"><Plus size={14} /> Ajouter un autre article</button>}
+        {site === "autre" && items.length < MAX_ITEMS && <button type="button" className="btn btn-ghost" onClick={add} data-testid="web-preorder-add"><Plus size={14} /> Ajouter un autre article</button>}
         <div className="panel">
           <PreorderContact contact={contact} onChange={setContact} />
           <div className="field"><label htmlFor="web-note">Précisions (facultatif)</label><textarea id="web-note" className="input" maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} /></div>
+          {site !== "autre" && !carts[site].items.length && <p className="meta mb-3">Pas de capture ? Tu peux envoyer seulement le lien : nous ouvrirons ton panier {SITES[site]} et calculerons le prix.</p>}
           <button className="btn btn-primary w-full" disabled={busy} data-testid="web-preorder-submit">{busy ? "Envoi…" : "Demander un devis"}</button>
         </div>
       </form>

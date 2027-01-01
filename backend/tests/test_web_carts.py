@@ -1,0 +1,144 @@
+# Carts of SHEIN, Amazon...: read by the AI, estimated with the rates of the shop, corrected by the shop, answered by an offer
+import json
+
+import pytest
+
+try:
+    from backend import link_reader, notify, preorders, server
+    from backend.tests.mongo_api import ADMIN, CLIENT, PREP, api, ok  # noqa: F401
+except ModuleNotFoundError:
+    import link_reader
+    import notify
+    import preorders
+    import server
+    from mongo_api import ADMIN, CLIENT, PREP, api, ok  # noqa: F401
+
+CONTACT = {"full_name": "Hela", "phone": "22 333 444", "city": "Tunis"}
+CART = "https://onelink.shein.com/53/abc?shc=2_x"
+DRESS = {"name": "Robe", "option": "Noir, M", "qty": 2, "site_price": 10.5, "site_currency": "EUR"}
+BAG = {"name": "Sac", "qty": 1, "site_price": 5, "site_currency": "EUR"}
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 60
+RULES = {"rates": {"EUR": 4}, "service_percent": 10, "delivery_fee": 8}
+
+
+@pytest.fixture(autouse=True)
+def no_limit(monkeypatch):
+    monkeypatch.setattr(server.preorders, "PER_MINUTE", 1000)
+
+
+def send(api, *items, code=201, **kw):
+    return ok(api.as_(CLIENT).post("/api/preorders/web", json={"items": list(items), "customer": CONTACT, **kw}), code)
+
+
+def found(**kw):
+    return link_reader.Cart(**{"items": [{"name": " Robe  noire", "option": "M", "qty": 2, "price": 10.499}, {"name": "x", "option": "", "qty": 1, "price": 1},
+                                         {"name": "Sac", "option": "", "qty": 0, "price": -3}], "total": 26, "currency": "eur", **kw})
+
+
+@pytest.mark.parametrize("url, site", [(CART, "shein"), ("https://fr.shein.com/a-p-1.html", "shein"), ("https://www.amazon.fr/dp/1", "amazon"), ("https://amazon.com.tr/x", "amazon"),
+                                       ("https://amzn.to/x", "amazon"), ("https://shein.com.evil.example/", "autre"), ("https://notshein.com/", "autre"), ("https://amazon.evil.fr/", "autre"), ("http://[", "autre")])
+def test_site_of_a_link(url, site):
+    assert preorders.site_of(url) == site
+
+
+def test_estimate():
+    e = preorders.estimate([DRESS, BAG], RULES)
+    assert (e["totals"], e["prices"], e["subtotal"], e["total"]) == ({"EUR": 26}, [46.2, 22], 114.4, 122.4)
+    for items, rules in (([DRESS, {**BAG, "site_price": None}], RULES), ([DRESS], {**RULES, "rates": {}})):  # a part must not look like the whole
+        e = preorders.estimate(items, rules)
+        assert e["total"] is None and e["missing"] == 1 and e["totals"] == {"EUR": 21}
+    assert preorders.estimate([{"name": "A", "qty": 1}], RULES) is None and preorders.estimate([{**BAG, "site_currency": "TND"}], RULES)["total"] == 13.5
+
+
+def test_what_the_ai_read_is_checked():
+    r = link_reader.cart_result(found())
+    assert r == {"items": [{"name": "Robe noire", "option": "M", "qty": 2, "price": 10.5}, {"name": "Sac", "option": "", "qty": 1, "price": None}], "total": 26, "currency": "EUR"}
+    assert all(i["price"] is None for i in link_reader.cart_result(found(currency="€?"))["items"])
+    with pytest.raises(link_reader.LinkError):
+        link_reader.cart_result(found(items=[]))
+
+
+@pytest.mark.parametrize("provider", ["gemini", "grok", "groq", "openrouter"])
+def test_each_service_reads_a_cart(monkeypatch, provider):
+    answer, sent = json.dumps(found().model_dump()), []
+    shape = {"gemini": {"steps": [{"type": "model_output", "content": [{"type": "text", "text": answer}]}]},
+             "grok": {"output": [{"type": "message", "content": [{"type": "output_text", "text": answer}]}]}}.get(provider, {"choices": [{"message": {"content": answer}}]})
+    monkeypatch.setattr(link_reader.ai, "call_gemini", lambda b: sent.append(b) or shape)
+    monkeypatch.setattr(link_reader.ai, "call_bearer", lambda p, u, b: sent.append(b) or shape)
+    assert len(link_reader.ask(provider, "le panier", (PNG, "image/png"), True).items) == 3
+    assert '"qty"' in json.dumps(sent[0]) and "le panier" in json.dumps(sent[0])
+
+
+def test_reading_a_cart(api, monkeypatch):
+    asked = []
+    monkeypatch.setattr(link_reader.ai, "has_key", lambda p: True)
+    monkeypatch.setattr(link_reader, "ask", lambda p, t, shot, cart: asked.append((t, shot and shot[1], cart)) or found())
+    api.as_(CLIENT)
+    url = "/api/preorders/web/read-cart"
+    assert ok(api.post(url, files={"file": ("a.png", PNG, "image/png")}))["currency"] == "EUR"
+    assert len(ok(api.post(url, data={"text": "Robe noire M 10,50 € x2"}))["items"]) == 2
+    assert asked[0][1:] == ("image/png", True) and "Robe noire" in asked[1][0]
+    assert api.post(url).status_code == 400 and api.post(url, files={"file": ("a.txt", b"hello", "text/plain")}).status_code == 400
+    monkeypatch.setattr(link_reader, "ask", lambda *a: found(items=[]))
+    assert "Aucun article" in ok(api.post(url, data={"text": "page vide du panier"}), 422)["detail"]
+
+
+def test_a_shared_cart_is_estimated_then_offered(api):
+    assert ok(api.as_(CLIENT).get("/api/preorders/pricing"))["rates"] == {}
+    assert send(api, DRESS, BAG, site="shein", cart_url=CART)["estimate"]["total"] is None  # no rate yet: no total made up
+    assert api.as_(PREP).put("/api/admin/preorders/pricing", json=RULES).status_code == 403
+    assert api.as_(ADMIN).put("/api/admin/preorders/pricing", json={**RULES, "rates": {"EUR": 0}}).status_code == 400
+    ok(api.put("/api/admin/preorders/pricing", json=RULES))
+    w = send(api, DRESS, BAG, site="shein", cart_url=CART, estimate={"total": 1})
+    assert w["estimate"]["total"] == 122.4 and w["site"] == "shein" and w["cart_url"] == CART
+    text = "".join(notify._preorder_lines(w))
+    assert "Robe" in text
+    api.as_(ADMIN)
+    assert [x["id"] for x in ok(api.get("/api/admin/preorders", params={"site": "shein", "q": "onelink"}))["items"]][0] == w["id"]
+    assert ok(api.get("/api/admin/preorders", params={"site": "amazon"}))["items"] == []
+    o = ok(api.post(f"/api/admin/preorders/{w['id']}/offer", json={"prices": w["estimate"]["prices"], "delivery_fee": 8, "eta": "2099-05-20"}))
+    assert o["offer"]["total"] == w["estimate"]["total"]  # the offer starts from the very figure the client saw
+
+
+def test_links_asked_for(api):
+    plain = {"name": "Lampe", "qty": 1}
+    assert "panier SHEIN" in send(api, plain, site="shein", code=400)["detail"]
+    send(api, plain, code=400), send(api, plain, cart_url=CART, code=400)  # another site: one link each, as before
+    send(api, {**plain, "url": "https://x.tn/1"}), send(api, plain, site="amazon"), send(api, plain, site="shein", cart_url=CART)
+    assert "Amazon" in send(api, plain, site="amazon", cart_url=CART, code=400)["detail"]
+    send(api, {**plain, "url": "javascript:alert(1)"}, code=422), send(api, plain, site="shein", cart_url="javascript:x", code=422)
+    assert "devise" in send(api, {**plain, "url": "https://x.tn/1", "site_price": 3}, code=400)["detail"]
+    send(api, *[{**plain, "url": "https://x.tn/1"}] * 51, code=422)
+
+
+def test_the_shop_details_the_cart(api):
+    ok(api.as_(ADMIN).put("/api/admin/preorders/pricing", json=RULES))
+    w = send(api, {"name": "Panier SHEIN", "qty": 1}, site="shein", cart_url=CART)
+    url, body = f"/api/admin/preorders/{w['id']}", {"items": [DRESS, BAG], "site": "shein", "cart_url": CART}
+    assert api.put(f"{url}/items", json=body).status_code == 403
+    d = ok(api.as_(PREP).put(f"{url}/items", json=body))
+    assert len(d["items"]) == 2 and d["estimate"]["total"] == 122.4 and d["status"] == "en_attente"
+    assert len(ok(api.as_(CLIENT).get("/api/preorders/me"))[0]["items"]) == 2
+    ok(api.as_(ADMIN).post(f"{url}/offer", json={"prices": [46.2, 22], "delivery_fee": 8, "eta": "2099-05-20"}))
+    assert api.put(f"{url}/items", json=body).status_code == 409  # the client is reading the offer
+    ok(api.patch(f"{url}/status", json={"status": "annulee"})), ok(api.patch(f"{url}/status", json={"status": "en_cours"}))
+    d = ok(api.put(f"{url}/items", json={**body, "items": [DRESS]}))
+    assert d["offer"] is None and len(d["items"]) == 1
+
+
+def test_an_offer_about_other_articles_is_refused(api):
+    w = send(api, {"name": "Panier SHEIN", "qty": 1}, site="shein", cart_url=CART)
+
+    async def race():
+        seen = await preorders.get(server.db, w["id"])
+        await preorders.replace_items(server.db, seen, [DRESS, BAG], {})
+        try:
+            await preorders.change(server.db, seen, "offre", "a", {"offer": {"id": "x"}})
+        except server.HTTPException as e:
+            return e.status_code
+    assert api.run(race) == 409
+
+
+def test_shop_enters_a_cart_for_a_client(api):
+    d = ok(api.as_(ADMIN).post("/api/admin/preorders", json={"items": [DRESS], "site": "shein", "customer": CONTACT}), 201)
+    assert d["site"] == "shein" and d["estimate"]["totals"] == {"EUR": 21}

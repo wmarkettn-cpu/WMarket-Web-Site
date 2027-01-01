@@ -420,6 +420,10 @@ def notify_preorder(p: dict, what: str) -> list[dict]:
         return []
     c, lines, link = p["customer"], _preorder_lines(p), f"{site_url()}/admin?tab=preorders"
     who = f"{c['full_name']} · {c['phone']} · {c['city']}"
+    if p.get("cart_url"):
+        lines = [f"Panier {p['site'].capitalize()} : {p['cart_url']}", *lines]
+    if (p.get("estimate") or {}).get("total"):
+        lines.append(f"Estimation : {_fmt(p['estimate']['total'])}")
     note = f"\nNote : {p['note']}" if p.get("note") else ""
     body = (f'<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#111"><h2>{html.escape(what)} {p["number"]}</h2>'
             f'<p>{html.escape(who)}</p><ul>{"".join(f"<li>{html.escape(x)}</li>" for x in lines)}</ul><p>{html.escape(note.strip())}</p>'

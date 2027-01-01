@@ -5,6 +5,9 @@ Two kinds:
 - `web`: one or more articles found on other sites, given by their links. The shop answers with an offer (price of each
   article, delivery, estimated date), which the client accepts or refuses.
 
+A `web` request says where it comes from (`site`), with the link of the shared cart (`cart_url`) and the prices read there (`site_price`,
+`site_currency`): with the rates of the shop they give an estimate in dinars, which also fills the offer. Only the offer counts.
+
 The shop can also enter one for a client (`user_id`: their account, None without one). A client without an account
 cannot answer an offer online: the shop records the answer they gave.
 
@@ -16,12 +19,18 @@ import re
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 KINDS = ("stock", "web")
+SITES = ("shein", "amazon", "autre")
+SITE_HOSTS = {"shein": r"(.+\.)?shein\.(com|co\.uk|tw|se|in|com\.[a-z]{2})",
+              "amazon": r"(.+\.)?amazon\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})|amzn\.(to|eu|asia)|a\.co"}
+CURRENCIES = ("EUR", "USD", "SAR", "AED", "GBP", "TND")
+PRICING_ID, PRICING = "preorder_pricing", {"rates": {}, "service_percent": 0.0, "delivery_fee": 8.0}
 STATUSES = ("en_attente", "en_cours", "offre", "acceptee", "refusee", "convertie", "terminee", "annulee")
 OPEN = ("en_attente", "en_cours")  # the shop still has to answer
 TODO = ("en_attente", "acceptee")  # the shop has something to do now
@@ -60,14 +69,14 @@ async def new_number(db) -> str:
 
 
 async def create(db, kind: str, member: dict, items: List[dict], customer: dict, note: str,
-                 by: str = "client", admin_note: str = "") -> dict:
+                 by: str = "client", admin_note: str = "", extra: Optional[dict] = None) -> dict:
     """`by`: the member of the team who enters it for the client; a sold-out product is then already being dealt with."""
     at = now_iso()
     status = "en_cours" if by != "client" and kind == "stock" else "en_attente"
     doc = {"id": str(uuid.uuid4()), "number": await new_number(db), "kind": kind, "status": status,
            "user_id": member["user_id"], "email": member.get("email", ""), "items": items, "customer": customer,
            "note": note.strip(), "admin_note": admin_note.strip(), "offer": None, "order": None, "created_at": at, "updated_at": at,
-           "history": [{"status": status, "at": at, "by": by}]}
+           "history": [{"status": status, "at": at, "by": by}], **(extra or {})}
     if kind == "stock":
         doc["open_key"] = open_key(doc)
     try:
@@ -95,13 +104,60 @@ async def change(db, doc: dict, status: str, by: str, fields: Optional[dict] = N
             update["$set"]["open_key"] = open_key(doc)
         else:
             update["$unset"] = {"open_key": ""}
-    flt = {"id": doc["id"], "status": doc["status"], **({"offer.id": offer_id} if offer_id else {})}
+    flt = {"id": doc["id"], "status": doc["status"], **({"offer.id": offer_id} if offer_id else {}),
+           **({"items": doc["items"]} if status == "offre" else {})}  # the prices of an offer follow these very articles
     try:
         out = await db.preorders.find_one_and_update(flt, update, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     except DuplicateKeyError:
         raise HTTPException(status_code=409, detail="Le client a déjà une autre précommande en cours pour cet article")
     if not out:
         raise HTTPException(status_code=409, detail="La précommande a changé entre-temps, recharge la page")
+    return out
+
+
+# ---------- Carts of other sites ----------
+def site_of(url: str) -> str:
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return "autre"
+    return next((site for site, rx in SITE_HOSTS.items() if re.fullmatch(rx, host)), "autre")
+
+
+async def pricing(db) -> dict:
+    """What the shop asks for: dinars for one unit of each currency, its service, its delivery."""
+    doc = await db.settings.find_one({"_id": PRICING_ID}) or {}
+    return {**PRICING, **{k: doc[k] for k in PRICING if k in doc}, "currencies": list(CURRENCIES)}
+
+
+def estimate(items: List[dict], rules: dict) -> Optional[dict]:
+    """{totals: {currency: amount}, prices: [dinars of one piece, service included, or None], missing, subtotal, delivery_fee, total}.
+    `total` is None while a price or a rate is missing: a part of the cart would look like the whole."""
+    if not any(i.get("site_price") for i in items):
+        return None
+    rates, totals, prices = {**rules["rates"], "TND": 1}, {}, []
+    for i in items:
+        price, currency = i.get("site_price"), i.get("site_currency")
+        if price:
+            totals[currency] = round(totals.get(currency, 0) + price * i["qty"], 2)
+        rate = rates.get(currency)
+        prices.append(round(price * rate * (1 + rules["service_percent"] / 100), 1) or 0.1 if price and rate else None)
+    missing = prices.count(None)
+    subtotal = None if missing else round(sum(p * i["qty"] for p, i in zip(prices, items)), 3)
+    return {"totals": totals, "prices": prices, "missing": missing, "subtotal": subtotal, "delivery_fee": rules["delivery_fee"],
+            "total": None if missing else round(subtotal + rules["delivery_fee"], 3),
+            "rates": {c: rates[c] for c in totals if c in rates}, "service_percent": rules["service_percent"]}
+
+
+async def replace_items(db, doc: dict, items: List[dict], extra: dict) -> dict:
+    """The shop corrects or completes the articles before its offer. An older offer, taken back, no longer matches them."""
+    if doc["kind"] != "web":
+        raise HTTPException(status_code=400, detail="Seuls les articles d'une demande de devis se modifient")
+    out = await db.preorders.find_one_and_update({"id": doc["id"], "status": {"$in": list(OPEN)}, "updated_at": doc["updated_at"]},
+                                                 {"$set": {"items": items, "offer": None, "updated_at": now_iso(), **extra}},
+                                                 projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not out:
+        raise HTTPException(status_code=409, detail="Une offre est déjà partie ou la demande a changé : recharge la page")
     return out
 
 
@@ -139,11 +195,13 @@ def build_offer(doc: dict, prices: List[Optional[float]], delivery_fee: float, e
             "total": round(subtotal + delivery_fee, 3), "eta": eta, "message": message.strip(), "at": now_iso(), "by": by}
 
 
-async def listing(db, status: str, kind: str, q: str) -> dict:
+async def listing(db, status: str, kind: str, q: str, site: str = "") -> dict:
     flt: dict = {"kind": kind} if kind else {}
+    if site:
+        flt.update({"kind": "web", "site": {"$in": [None, site]} if site == "autre" else site})
     if q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
-        flt["$or"] = [{k: rx} for k in ("number", "email", "customer.full_name", "customer.phone", "items.name", "items.ref", "items.url")]
+        flt["$or"] = [{k: rx} for k in ("number", "email", "customer.full_name", "customer.phone", "items.name", "items.ref", "items.url", "cart_url")]
     items = await db.preorders.find({**flt, **({"status": status} if status else {})}, {"_id": 0}).sort("created_at", -1).to_list(MAX_LISTED)
     return {"items": await with_stock(db, items), "counts": await counts(db, flt)}
 

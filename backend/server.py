@@ -9,7 +9,7 @@ import uuid
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated, List, Literal, Optional
+from typing import Annotated, Dict, List, Literal, Optional
 from urllib.parse import quote
 
 import gridfs
@@ -2541,31 +2541,48 @@ class WebLinkIn(BaseModel):
     url: str = Field(max_length=2000, pattern=r"^[Hh][Tt][Tt][Pp][Ss]?://[^\s/]+\S*$")  # opened by the shop: http(s) only
 
 
-class WebItemIn(WebLinkIn):
+OPTIONAL_LINK = r"^$|^[Hh][Tt][Tt][Pp][Ss]?://[^\s/]+\S*$"
+
+
+class WebItemIn(BaseModel):
+    url: str = Field(default="", max_length=2000, pattern=OPTIONAL_LINK)  # may be missing from a cart, or when the shop enters it
     name: str = Field(min_length=2, max_length=200)
     option: str = Field(default="", max_length=120)  # size, colour...
     qty: int = Field(default=1, ge=1, le=50)
+    site_price: Optional[float] = Field(default=None, gt=0, le=1_000_000)  # of one piece, as seen on the site
+    site_currency: str = Field(default="", pattern=r"^([A-Z]{3})?$")
 
 
-class WebPreorderIn(BaseModel):
+class WebCartIn(BaseModel):
+    site: Literal[preorders.SITES] = "autre"
+    cart_url: str = Field(default="", max_length=2000, pattern=OPTIONAL_LINK)  # the cart or the list the client shares
+
+
+class WebPreorderIn(WebCartIn):
     """Articles of other sites: the shop answers with an offer."""
-    items: List[WebItemIn] = Field(min_length=1, max_length=10)
+    items: List[WebItemIn] = Field(min_length=1, max_length=link_reader.MAX_CART)
     customer: PreorderContactIn
     note: str = Field(default="", max_length=1000)
 
 
-class AdminWebItemIn(WebItemIn):
-    url: str = Field(default="", max_length=2000, pattern=r"^$|^[Hh][Tt][Tt][Pp][Ss]?://[^\s/]+\S*$")  # the client may only have described it
+class WebItemsIn(WebCartIn):
+    items: List[WebItemIn] = Field(min_length=1, max_length=link_reader.MAX_CART)
 
 
-class AdminPreorderIn(BaseModel):
+class PreorderPricingIn(BaseModel):
+    rates: Dict[Literal[preorders.CURRENCIES], float]  # dinars asked for one unit
+    service_percent: float = Field(default=0, ge=0, le=200)
+    delivery_fee: float = Field(default=0, ge=0, le=10000)
+
+
+class AdminPreorderIn(WebCartIn):
     """Entered by the shop for a client: a product of the shop (`product_id`), or else articles to quote (`items`)."""
     user_id: Optional[str] = Field(default=None, max_length=64)  # the client's account; None = no account
     email: str = Field(default="", max_length=200, pattern=r"^(|[^@\s]+@[^@\s]+\.[^@\s]+)$")  # without an account
     product_id: Optional[str] = Field(default=None, max_length=64)
     option: str = Field(default="", max_length=80)
     qty: int = Field(default=1, ge=1, le=50)
-    items: List[AdminWebItemIn] = Field(default=[], max_length=10)
+    items: List[WebItemIn] = Field(default=[], max_length=link_reader.MAX_CART)
     customer: PreorderContactIn
     note: str = Field(default="", max_length=1000)
     admin_note: str = Field(default="", max_length=2000)
@@ -2577,7 +2594,7 @@ class OfferAnswerIn(BaseModel):
 
 
 class OfferIn(BaseModel):
-    prices: List[Optional[float]] = Field(min_length=1, max_length=10)  # unit price of each article, None = cannot be found
+    prices: List[Optional[float]] = Field(min_length=1, max_length=link_reader.MAX_CART)  # unit price of each article, None = cannot be found
     delivery_fee: float = Field(default=0, ge=0, le=10000)
     eta: str = Field(pattern=DATE_RX)
     message: str = Field(default="", max_length=1000)
@@ -2614,8 +2631,16 @@ def preorder_item(p: dict, option: str, qty: int) -> dict:
             "image": (p["images"] or [""])[0], "option": option, "qty": qty}
 
 
-def web_items(items: List[WebItemIn]) -> List[dict]:
-    return [{**i.model_dump(), "name": i.name.strip(), "option": i.option.strip()} for i in items]
+async def web_request(body: WebCartIn) -> tuple:
+    """(articles, {site, cart_url, estimate}) of a request about another site. The estimate is worked out here, never taken from the client."""
+    if body.cart_url and body.site != "autre" and preorders.site_of(body.cart_url) != body.site:
+        raise HTTPException(status_code=400, detail=f"Ce lien n'est pas un lien {body.site.capitalize()}")
+    items = []
+    for i in body.items:
+        if i.site_price and not i.site_currency:
+            raise HTTPException(status_code=400, detail="Indique la devise des prix")
+        items.append({**i.model_dump(), "name": i.name.strip(), "option": i.option.strip(), "site_currency": i.site_currency if i.site_price else ""})
+    return items, {"site": body.site, "cart_url": body.cart_url, "estimate": preorders.estimate(items, await preorders.pricing(db))}
 
 
 @api_router.post("/preorders", status_code=201)
@@ -2633,25 +2658,53 @@ async def create_preorder(body: PreorderIn, member: dict = Depends(current_membe
 @api_router.post("/preorders/web", status_code=201)
 async def create_web_preorder(body: WebPreorderIn, member: dict = Depends(current_member)):
     await rate_limit.enforce(db, f"preorder:{member['user_id']}", preorders.PER_MINUTE)
-    doc = await preorders.create(db, "web", member, web_items(body.items), preorder_contact(body.customer), body.note)
+    # The shop must be able to find the articles: a link each, or the cart; on Amazon, which shares no cart, the names are enough
+    if body.site != "amazon" and not (body.site == "shein" and body.cart_url) and not all(i.url for i in body.items):
+        raise HTTPException(status_code=400, detail="Colle le lien de ton panier SHEIN" if body.site == "shein" else "Colle le lien de chaque article")
+    items, extra = await web_request(body)
+    doc = await preorders.create(db, "web", member, items, preorder_contact(body.customer), body.note, extra=extra)
     await run_notifications(notify.notify_preorder, doc, "Nouvelle demande de devis")
     return preorders.client_view(doc)
 
 
 async def limit_readings(member: dict) -> None:
-    """Links and screenshots count together: they share the AI's quota."""
-    await rate_limit.enforce(db, f"link:{member['user_id']}", link_reader.PER_MINUTE)
-    await rate_limit.enforce(db, f"link-day:{member['user_id']}", link_reader.PER_DAY, 86400)
+    """Links and screenshots count together: they share the AI's quota. The team reads the carts of many clients."""
+    more = 5 if users_admin.has(member, "orders.manage") else 1
+    await rate_limit.enforce(db, f"link:{member['user_id']}", link_reader.PER_MINUTE * more)
+    await rate_limit.enforce(db, f"link-day:{member['user_id']}", link_reader.PER_DAY * more, 86400)
+
+
+async def read_shot_file(file: UploadFile) -> tuple:
+    data = await file.read(product_vision.MAX_PHOTO_BYTES + 1)
+    ctype = sniff_image(data)
+    if ctype not in product_vision.PHOTO_TYPES or len(data) > product_vision.MAX_PHOTO_BYTES:
+        raise HTTPException(status_code=400, detail="Capture trop lourde ou format non pris en charge (JPEG, PNG ou WebP)")
+    return data, ctype
+
+
+@api_router.get("/preorders/pricing")
+async def preorder_pricing(_: dict = Depends(current_member)):
+    """The rates behind the estimate shown while the client fills a cart."""
+    return await preorders.pricing(db)
+
+
+@api_router.post("/preorders/web/read-cart")
+async def read_web_cart(file: Optional[UploadFile] = File(None), text: str = Form("", max_length=link_reader.MAX_CART_TEXT), member: dict = Depends(current_member)):
+    """The articles of a cart, from a screenshot or from the text copied on its page. Saves nothing."""
+    if not file and len(text.strip()) < 10:
+        raise HTTPException(status_code=400, detail="Ajoute une capture du panier, ou colle le texte de sa page")
+    await limit_readings(member)
+    try:
+        return await link_reader.read_cart(await ai_provider(), await read_shot_file(file) if file else None, text)
+    except link_reader.LinkError:
+        raise HTTPException(status_code=422, detail=link_reader.UNREADABLE_CART)
 
 
 @api_router.post("/preorders/web/read-shot")
 async def read_web_shot(file: UploadFile = File(...), member: dict = Depends(current_member)):
     """Same as read_web_link, from a screenshot of the article. The picture is not kept."""
     await limit_readings(member)
-    data = await file.read(product_vision.MAX_PHOTO_BYTES + 1)
-    ctype = sniff_image(data)
-    if ctype not in product_vision.PHOTO_TYPES or len(data) > product_vision.MAX_PHOTO_BYTES:
-        raise HTTPException(status_code=400, detail="Capture trop lourde ou format non pris en charge (JPEG, PNG ou WebP)")
+    data, ctype = await read_shot_file(file)
     try:
         return await link_reader.read_shot(data, ctype, await ai_provider())
     except link_reader.LinkError:
@@ -2697,8 +2750,27 @@ async def cancel_my_preorder(preorder_id: str, member: dict = Depends(current_me
 
 @api_router.get("/admin/preorders")
 async def admin_preorders(status: Literal[("", *preorders.STATUSES)] = "", kind: Literal[("", *preorders.KINDS)] = "",
-                          q: str = Query("", max_length=80), _: dict = Depends(orders_only)):
-    return await preorders.listing(db, status, kind, q)
+                          site: Literal[("", *preorders.SITES)] = "", q: str = Query("", max_length=80), _: dict = Depends(orders_only)):
+    return await preorders.listing(db, status, kind, q, site)
+
+
+@api_router.put("/admin/preorders/pricing")
+async def set_preorder_pricing(body: PreorderPricingIn, admin: dict = Depends(finance_only)):
+    """Used by the next estimates: the ones already made keep the rates of their day."""
+    if any(not 0 < r <= 1000 for r in body.rates.values()):
+        raise HTTPException(status_code=400, detail="Un taux doit être supérieur à 0")
+    await db.settings.update_one({"_id": preorders.PRICING_ID}, {"$set": body.model_dump()}, upsert=True)
+    await users_admin.log(db, admin, "preorder.pricing", details={"label": " · ".join([*(f"1 {c} = {r:g} DT" for c, r in body.rates.items()), f"service {body.service_percent:g} %"])})
+    return await preorders.pricing(db)
+
+
+@api_router.put("/admin/preorders/{preorder_id}/items")
+async def set_preorder_items(preorder_id: str, body: WebItemsIn, admin: dict = Depends(orders_only)):
+    """The articles as the shop found them in the cart of the client, before its offer."""
+    before = await preorders.get(db, preorder_id)
+    doc = await preorders.replace_items(db, before, *await web_request(body))
+    await log_preorder(admin, "preorder.items", doc, label=f"{doc['number']} · {len(doc['items'])} article(s)")
+    return (await preorders.with_stock(db, [doc]))[0]
 
 
 @api_router.post("/admin/preorders", status_code=201)
@@ -2712,9 +2784,9 @@ async def admin_create_preorder(body: AdminPreorderIn, admin: dict = Depends(ord
         client = await db.users.find_one({"$and": [IN_ENV, {"user_id": body.user_id}]}, {"_id": 0, "user_id": 1, "email": 1})
         if not client:
             raise HTTPException(status_code=404, detail="Compte client introuvable")
-    items = [preorder_item(await preorder_product(body.product_id), body.option, body.qty)] if body.product_id else web_items(body.items)
+    items, extra = ([preorder_item(await preorder_product(body.product_id), body.option, body.qty)], None) if body.product_id else await web_request(body)
     doc = await preorders.create(db, "stock" if body.product_id else "web", client, items, preorder_contact(body.customer), body.note,
-                                 _by(admin), body.admin_note)
+                                 _by(admin), body.admin_note, extra)
     await log_preorder(admin, "preorder.create", doc, customer=doc["customer"]["full_name"])
     return (await preorders.with_stock(db, [doc]))[0]
 

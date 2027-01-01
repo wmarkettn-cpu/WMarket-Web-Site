@@ -3,6 +3,8 @@ import { toast } from "sonner";
 import { X, Search, Plus, Trash2, UserCheck } from "lucide-react";
 import { useAuthedApi, tnd, imgUrl, GOUVERNORATS, apiError } from "@/lib/api";
 import ProductLink from "@/pages/admin/ProductLink";
+import CartEditor, { SitePicker } from "@/components/preorder/CartEditor";
+import { cartBody, cartProblem, emptyCart, linkIn } from "@/lib/webCarts";
 
 const MAX_ITEMS = 10;
 const BLANK = { name: "", url: "", option: "", qty: 1 };
@@ -31,6 +33,8 @@ export default function NewPreorder({ onClose, onCreated }) {
   const [option, setOption] = useState("");
   const [qty, setQty] = useState(1);
   const [items, setItems] = useState([BLANK]);
+  const [site, setSite] = useState("shein");
+  const [cart, setCart] = useState(emptyCart());
   const [who, setWho] = useState("");
   const [account, setAccount] = useState(null);
   const [customer, setCustomer] = useState({ full_name: "", phone: "", city: "Tunis" });
@@ -53,11 +57,14 @@ export default function NewPreorder({ onClose, onCreated }) {
   const submit = async (e) => {
     e.preventDefault();
     if (kind === "stock" && !product) return toast.error("Choisis le produit à précommander");
+    const web = kind === "web" && site !== "autre" ? { ...cart, url: linkIn(cart.url) } : null;
+    const problem = web && cartProblem(site, web, true);
+    if (problem) return toast.error(problem);
     if (!/^[0-9+\s]{8,20}$/.test(customer.phone)) return toast.error("Numéro de téléphone invalide");
     setBusy(true);
     try {
       const doc = await api("post", "/admin/preorders", {
-        ...(kind === "stock" ? { product_id: product.id, option, qty: Number(qty) } : { items: items.map((i) => ({ ...i, url: i.url.trim(), qty: Number(i.qty) })) }),
+        ...(kind === "stock" ? { product_id: product.id, option, qty: Number(qty) } : web ? cartBody(site, web) : { items: items.map((i) => ({ ...i, url: i.url.trim(), qty: Number(i.qty) })) }),
         user_id: account?.user_id, email: account ? "" : email.trim(), customer, note, admin_note: adminNote,
       });
       toast.success(`Précommande ${doc.number} créée`);
@@ -118,7 +125,9 @@ export default function NewPreorder({ onClose, onCreated }) {
           ) : (
             <div className="od-box">
               <p className="meta mb-3">Tu indiqueras les prix et la date de réception juste après, dans l'offre.</p>
-              {items.map((i, k) => (
+              <div className="mb-4"><SitePicker site={site} onChange={setSite} prefix="new-preorder" /></div>
+              {site !== "autre" && <CartEditor key={site} site={site} cart={cart} onChange={setCart} shop />}
+              {site === "autre" && items.map((i, k) => (
                 <div key={k} className="mb-3 pb-2 border-b border-[var(--ligne)]">
                   <div className="flex justify-between items-center mb-2"><span className="eyebrow">Article {k + 1}</span>
                     {items.length > 1 && <button type="button" className="icon-btn sm" onClick={() => setItems(items.filter((_, j) => j !== k))} title="Retirer" aria-label={`Retirer l'article ${k + 1}`}><Trash2 size={12} /></button>}</div>
@@ -130,7 +139,7 @@ export default function NewPreorder({ onClose, onCreated }) {
                   </div>
                 </div>
               ))}
-              {items.length < MAX_ITEMS && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setItems([...items, BLANK])}><Plus size={13} /> Ajouter un article</button>}
+              {site === "autre" && items.length < MAX_ITEMS && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setItems([...items, BLANK])}><Plus size={13} /> Ajouter un article</button>}
             </div>
           )}
 

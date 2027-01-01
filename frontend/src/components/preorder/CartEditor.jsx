@@ -1,0 +1,126 @@
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { ClipboardPaste, ImagePlus, Link2, Plus, Sparkles, Trash2 } from "lucide-react";
+import { useAuthedApi, apiError, tnd } from "@/lib/api";
+import { shrinkPhoto } from "@/lib/photo";
+import { MAX_CART, SITES, SITE_ICONS, cartItem, estimateOf, linkIn, siteMoney } from "@/lib/webCarts";
+
+const MAX_SHOTS = 5;
+const HELP = {
+  shein: ["Dans l'application SHEIN, ouvre ton panier et touche « Partager ».", "Copie le lien et colle-le ici (le message entier convient aussi).", "Ajoute les captures de ton panier : l'IA lit les articles et les prix."],
+  amazon: ["Ouvre ton panier Amazon et fais une ou plusieurs captures.", "Ajoute-les ici : l'IA lit les articles et les prix.", "Amazon ne permet pas de partager un panier : si tu peux, ajoute aussi le lien de chaque article."],
+};
+
+/** Where the articles come from. */
+export const SitePicker = ({ site, onChange, prefix = "web-preorder" }) => (
+  <div className="site-pick" role="group" aria-label="Site des articles">
+    {Object.entries(SITES).map(([k, label]) => { const Icon = SITE_ICONS[k]; return (
+      <button key={k} type="button" className={site === k ? "active" : ""} aria-pressed={site === k} onClick={() => onChange(k)} data-testid={`${prefix}-site-${k}`}><Icon size={20} /><b>{label}</b><span className="meta">{k === "autre" ? "Le lien de chaque article" : "Ton panier complet"}</span></button>); })}
+  </div>
+);
+
+/** What a cart costs: in the currency of the site, then in dinars. `e`: an estimate of webCarts.js or of the server. */
+export function Estimate({ e, shop }) {
+  if (!e) return null;
+  return (
+    <div data-testid="cart-estimate">
+      <div className="line"><span>Total sur le site</span><span>{Object.entries(e.totals).map(([c, n]) => siteMoney(n, c)).join(" + ")}</span></div>
+      {e.total != null ? <>
+        <div className="line"><span>Articles en dinars{shop && e.service_percent ? ` (service ${e.service_percent} % compris)` : ""}</span><span>{tnd(e.subtotal)}</span></div>
+        <div className="line"><span>Livraison</span><span>{e.delivery_fee ? tnd(e.delivery_fee) : "Gratuite"}</span></div>
+        <div className="line total"><span>Total estimé</span><b data-testid="cart-estimate-total">{tnd(e.total)}</b></div>
+      </> : <p className="meta mt-2">{e.missing && e.rate !== false ? "Il manque un prix ou un taux : le total en dinars sera dans notre offre." : "Le total en dinars sera dans notre offre."}</p>}
+      <p className="meta mt-2">{shop ? "D'après les prix lus ou tapés : vérifie-les sur le site avant d'envoyer l'offre." : "Estimation seulement : les prix et promos du site peuvent changer. Seule notre offre compte, et tu restes libre de la refuser."}</p>
+    </div>
+  );
+}
+
+/** A cart of another site: its link, its articles read from screenshots or from the text of its page, and what it costs. */
+export default function CartEditor({ site, cart, onChange, shop }) {
+  const api = useAuthedApi();
+  const [rules, setRules] = useState(null);
+  const [reading, setReading] = useState("");
+  const [text, setText] = useState(null); // null: closed
+  const [seen, setSeen] = useState(null); // total written on the page
+  useEffect(() => { api("get", "/preorders/pricing").then(setRules).catch(() => {}); }, [api]);
+  const put = (values) => onChange((c) => ({ ...c, ...values }));
+  const setItem = (key, k) => (e) => { const v = e.target.value; onChange((c) => ({ ...c, items: c.items.map((i) => (i.key === key ? { ...i, [k]: v } : i)) })); };
+
+  /** Screenshots overlap: an article already there is not added twice. */
+  const add = (found) => onChange((c) => {
+    const id = (i) => [i.name.toLowerCase().trim(), i.option.toLowerCase().trim(), Number(i.price) || 0].join("|");
+    const known = new Set(c.items.map(id));
+    const fresh = found.items.filter((i) => !known.has(id(i))).map((i) => cartItem({ ...i, price: i.price ?? "" }));
+    return { ...c, currency: found.currency || c.currency, items: [...c.items, ...fresh].slice(0, MAX_CART) };
+  });
+  const send = (fd) => api("post", "/preorders/web/read-cart", fd);
+  const readShots = async (files) => {
+    const list = files.filter((f) => f.type.startsWith("image/"));
+    if (!list.length || reading) return;
+    if (list.length > MAX_SHOTS) toast.warning(`${MAX_SHOTS} captures à la fois : les suivantes n'ont pas été lues`);
+    let read = 0, currency = cart.items.some((i) => i.price) ? cart.currency : "";
+    for (const [k, file] of list.slice(0, MAX_SHOTS).entries()) {
+      setReading(`Lecture de la capture ${k + 1} sur ${Math.min(list.length, MAX_SHOTS)}…`);
+      try {
+        const fd = new FormData();
+        fd.append("file", await shrinkPhoto(file));
+        const r = await send(fd);
+        if (currency && r.currency && r.currency !== currency) { toast.error(`Capture ${k + 1} : prix en ${r.currency} alors que le panier est en ${currency}`); continue; }
+        currency = currency || r.currency;
+        add(r); setSeen(r.total ? { total: r.total, currency: r.currency } : null); read += r.items.length;
+      } catch (err) { toast.error(`Capture ${k + 1} : ${apiError(err, "lecture impossible")}`); if (err.response?.status === 429) break; }
+    }
+    setReading("");
+    if (read) toast.success("Articles lus : vérifie-les avant d'envoyer");
+  };
+  const readText = async () => {
+    setReading("Lecture du texte…");
+    try {
+      const fd = new FormData();
+      fd.append("text", text.slice(0, 30000));
+      const r = await send(fd);
+      add(r); setSeen(r.total ? { total: r.total, currency: r.currency } : null); setText(null);
+      toast.success("Articles lus : vérifie-les avant d'envoyer");
+    } catch (err) { toast.error(apiError(err, "Lecture impossible")); }
+    setReading("");
+  };
+  const paste = (e) => { const files = [...e.clipboardData.files]; if (files.some((f) => f.type.startsWith("image/"))) { e.preventDefault(); readShots(files); } };
+
+  return (
+    <div onPaste={paste} data-testid="cart-editor">
+      {!shop && HELP[site] && <ol className="cart-steps mb-4">{HELP[site].map((x) => <li key={x}>{x}</li>)}</ol>}
+      <div className="field"><label htmlFor="cart-url">{site === "shein" ? "Lien du panier SHEIN partagé" : "Lien du panier ou de la liste (facultatif)"}</label>
+        <div className="search" style={{ maxWidth: "none" }}><Link2 size={15} /><input id="cart-url" placeholder={site === "shein" ? "https://onelink.shein.com/…" : "https://…"} value={cart.url} onChange={(e) => put({ url: e.target.value.length > 2000 ? cart.url : e.target.value })} onBlur={() => put({ url: linkIn(cart.url) })} data-testid="cart-url" /></div></div>
+      <div className="flex gap-2 flex-wrap mb-2">
+        <label className="btn btn-primary btn-sm cursor-pointer" aria-disabled={!!reading} style={reading ? { opacity: 0.5, pointerEvents: "none" } : undefined}><ImagePlus size={14} /> Captures du panier (IA)
+          <input type="file" className="sr-only" accept="image/*" multiple disabled={!!reading} onChange={(e) => { const f = [...e.target.files]; e.target.value = ""; readShots(f); }} data-testid="cart-shots" /></label>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={!!reading} onClick={() => setText(text === null ? "" : null)} data-testid="cart-text-open"><ClipboardPaste size={14} /> Coller le texte du panier</button>
+      </div>
+      {reading ? <p className="y text-sm mb-3" role="status">{reading}</p> : <p className="meta mb-3">Jusqu'à {MAX_SHOTS} captures à la fois. Elles servent seulement à remplir la liste : elles ne sont pas gardées.</p>}
+      {text !== null && (
+        <div className="field"><label htmlFor="cart-text">Sur ordinateur : ouvre le panier, sélectionne toute la page (Ctrl+A), copie (Ctrl+C), puis colle ici</label>
+          <textarea id="cart-text" className="input" rows={4} value={text} onChange={(e) => setText(e.target.value)} data-testid="cart-text" />
+          <button type="button" className="btn btn-primary btn-sm mt-2" disabled={!!reading || text.trim().length < 10} onClick={readText} data-testid="cart-text-read"><Sparkles size={14} /> Lire les articles</button></div>
+      )}
+
+      {cart.items.length > 0 && (
+        <div className="flex justify-between items-center gap-3 flex-wrap mt-4 mb-2"><b>{cart.items.length} article(s)</b>
+          <label className="meta flex items-center gap-2">Prix en <select className="input orders-select" value={cart.currency} onChange={(e) => put({ currency: e.target.value })} data-testid="cart-currency">{[...new Set([...(rules?.currencies || ["EUR", "USD", "TND"]), cart.currency])].map((c) => <option key={c}>{c}</option>)}</select></label></div>
+      )}
+      {cart.items.map((i, k) => (
+        <div className="cart-line" key={i.key} data-testid={`cart-item-${k}`}>
+          <input className="input cart-name" required minLength={2} maxLength={200} placeholder="Nom de l'article" value={i.name} onChange={setItem(i.key, "name")} aria-label={`Nom de l'article ${k + 1}`} />
+          <input className="input cart-option" maxLength={120} placeholder="Taille, couleur" value={i.option} onChange={setItem(i.key, "option")} aria-label={`Taille ou couleur de l'article ${k + 1}`} />
+          <input className="input" type="number" required min={1} max={50} title="Quantité" value={i.qty} onChange={setItem(i.key, "qty")} aria-label={`Quantité de l'article ${k + 1}`} />
+          <input className="input" type="number" min="0.01" max={1000000} step="0.01" placeholder="Prix" title={`Prix d'une pièce en ${cart.currency}`} value={i.price} onChange={setItem(i.key, "price")} aria-label={`Prix d'une pièce de l'article ${k + 1}`} data-testid={`cart-price-${k}`} />
+          <button type="button" className="icon-btn sm" onClick={() => put({ items: cart.items.filter((x) => x.key !== i.key) })} title="Retirer cet article" aria-label={`Retirer l'article ${k + 1}`}><Trash2 size={13} /></button>
+          {site !== "shein" && <input className="input cart-link" type="url" maxLength={2000} placeholder="Lien de l'article (facultatif)" value={i.url} onChange={setItem(i.key, "url")} aria-label={`Lien de l'article ${k + 1}`} />}
+        </div>
+      ))}
+      {cart.items.length < MAX_CART && <button type="button" className="btn btn-ghost btn-sm mt-2" onClick={() => put({ items: [...cart.items, cartItem()] })} data-testid="cart-add"><Plus size={14} /> Ajouter un article à la main</button>}
+      {cart.items.length > 0 && <div className="od-box mt-4"><Estimate e={estimateOf(cart.items, cart.currency, rules)} shop={shop} />
+        {!cart.items.some((i) => Number(i.price) > 0) && <p className="meta">Ajoute les prix pour voir le total.</p>}
+        {seen && <p className="meta mt-1">Total écrit sur la page : {siteMoney(seen.total, seen.currency)} (réductions ou livraison du site comprises, selon la page).</p>}</div>}
+    </div>
+  );
+}

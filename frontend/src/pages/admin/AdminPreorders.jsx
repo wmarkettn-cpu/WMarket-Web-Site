@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Search, RefreshCw, X, Phone, MessageCircle, Send, ShoppingBag, Ban, RotateCcw, Check, Plus } from "lucide-react";
-import { useAuthedApi, apiError, tnd, fmtDate, fmtDateTime, todayTn, PREORDER_STATUS_LABELS, PREORDER_KIND_LABELS } from "@/lib/api";
-import { PreorderStatus, PreorderItems, OfferTotals } from "@/components/preorder/PreorderParts";
+import { Search, RefreshCw, X, Phone, MessageCircle, Send, ShoppingBag, Ban, RotateCcw, Check, Plus, ListChecks, Coins } from "lucide-react";
+import { useAuthedApi, apiError, can, tnd, fmtDate, fmtDateTime, todayTn, PREORDER_STATUS_LABELS, PREORDER_KIND_LABELS } from "@/lib/api";
+import { PreorderStatus, PreorderItems, CartSummary, OfferTotals } from "@/components/preorder/PreorderParts";
+import CartEditor from "@/components/preorder/CartEditor";
+import { SITES, cartBody, cartOf, cartProblem, linkIn, siteMoney } from "@/lib/webCarts";
+import PreorderPricing from "@/pages/admin/PreorderPricing";
 import NewOrder from "@/pages/admin/NewOrder";
 import NewPreorder from "@/pages/admin/NewPreorder";
 import { timeAgo, waPhone } from "@/pages/admin/orderUtils";
@@ -20,9 +23,9 @@ const StockNow = ({ p }) => {
 function OfferForm({ preorder: p, onSent }) {
   const api = useAuthedApi();
   const o = p.offer;
-  const [prices, setPrices] = useState(p.items.map((_, k) => o?.prices[k] ?? ""));
+  const [prices, setPrices] = useState(p.items.map((_, k) => (o ? o.prices[k] : p.estimate?.prices[k]) ?? ""));
   const [missing, setMissing] = useState(p.items.map((_, k) => !!o && o.prices[k] == null));
-  const [fee, setFee] = useState(o?.delivery_fee ?? 8);
+  const [fee, setFee] = useState(o?.delivery_fee ?? p.estimate?.delivery_fee ?? 8);
   const [eta, setEta] = useState(o?.eta || "");
   const [message, setMessage] = useState(o?.message || "");
   const [busy, setBusy] = useState(false);
@@ -44,9 +47,10 @@ function OfferForm({ preorder: p, onSent }) {
 
   return (
     <form className="od-box" onSubmit={submit} data-testid="preorder-offer-form">
+      {!o && p.estimate?.prices.some((x) => x != null) && <p className="od-note mb-3" data-testid="preorder-offer-prefilled">Prix remplis avec tes tarifs ({Object.entries(p.estimate.rates).map(([c, r]) => `1 ${c} = ${r} DT`).join(", ")}{p.estimate.service_percent ? `, service ${p.estimate.service_percent} %` : ""}). Vérifie-les sur le site avant d'envoyer.</p>}
       {p.items.map((i, k) => (
         <div key={k} className="flex gap-3 items-center flex-wrap mb-3">
-          <span className="flex-1 min-w-[160px] text-sm">{i.name}{i.option && ` · ${i.option}`} × {i.qty}</span>
+          <span className="flex-1 min-w-[160px] text-sm">{i.name}{i.option && ` · ${i.option}`} × {i.qty}{i.site_price && <span className="meta"> · {siteMoney(i.site_price, i.site_currency)} sur le site</span>}</span>
           <input className="input" style={{ width: 130 }} type="number" step="0.001" min="0.001" required={!missing[k]} disabled={missing[k]} placeholder="Prix unitaire" aria-label={`Prix unitaire de ${i.name}`}
             value={missing[k] ? "" : prices[k]} onChange={(e) => setPrices(at(prices, k, e.target.value))} data-testid={`preorder-offer-price-${k}`} />
           <label className="check"><input type="checkbox" checked={missing[k]} onChange={(e) => setMissing(at(missing, k, e.target.checked))} data-testid={`preorder-offer-missing-${k}`} /> Indisponible</label>
@@ -64,10 +68,34 @@ function OfferForm({ preorder: p, onSent }) {
 
 const offerText = ({ offer: o, items }) => ` Notre offre :\n${items.map((i, k) => `- ${i.name}${i.option ? ` (${i.option})` : ""} x${i.qty} : ${o.prices[k] == null ? "indisponible" : tnd(o.prices[k] * i.qty)}`).join("\n")}\nLivraison : ${o.delivery_fee ? tnd(o.delivery_fee) : "gratuite"}\nTotal : ${tnd(o.total)}\nRéception estimée : ${fmtDate(o.eta)}${o.message ? `\n${o.message}` : ""}\nEst-ce que tu l'acceptes ?`;
 
+/** The articles as the shop finds them in the cart of the client, before its offer. */
+function ItemsForm({ preorder: p, onSaved, onClose }) {
+  const api = useAuthedApi();
+  const [cart, setCart] = useState(() => { const c = cartOf(p); return p.items.length === 1 && p.cart_url && !p.items[0].site_price && /^Panier .* partagé$/.test(p.items[0].name) ? { ...c, items: [] } : c; });
+  const [busy, setBusy] = useState(false);
+  const site = p.site || "autre";
+  const save = async () => {
+    const body = { ...cart, url: linkIn(cart.url) };
+    const problem = cart.items.length ? cartProblem(site, body, true) : "Ajoute les articles du panier";
+    if (problem) return toast.error(problem);
+    setBusy(true);
+    try { onSaved(await api("put", `/admin/preorders/${p.id}/items`, cartBody(site, body))); toast.success("Articles enregistrés"); }
+    catch (err) { toast.error(apiError(err, "Enregistrement impossible")); setBusy(false); }
+    return undefined;
+  };
+  return (
+    <div className="od-box" data-testid="preorder-items-form">
+      <CartEditor site={site} cart={cart} onChange={setCart} shop />
+      <div className="flex gap-2 mt-4"><button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={save} data-testid="preorder-items-save"><Check size={13} /> {busy ? "Patiente…" : "Enregistrer les articles"}</button><button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>Fermer</button></div>
+    </div>
+  );
+}
+
 function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
   const api = useAuthedApi();
   const [note, setNote] = useState(p.admin_note || "");
   const [busy, setBusy] = useState(false);
+  const [detailing, setDetailing] = useState(false);
   const c = p.customer;
   const web = p.kind === "web";
   const ready = web ? p.status === "acceptee" : OPEN.includes(p.status);
@@ -129,12 +157,16 @@ function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
           <h4 className="od-title">{web ? "Articles demandés" : "Article précommandé"}</h4>
           <div className="od-box">
             {!web && <div className="mb-2"><ProductLink id={p.items[0].product_id} className="meta">Ouvrir la fiche produit</ProductLink></div>}
+            {web && <CartSummary preorder={p} offer={p.offer} shop />}
             <PreorderItems preorder={p} offer={p.offer} />
             {p.offer ? <OfferTotals offer={p.offer} /> : !web && <div className="meta mt-2">Réf. {p.items[0].ref} · prix au moment de la demande</div>}
           </div>
 
-          {web && ["en_attente", "en_cours", "offre", "refusee"].includes(p.status) && (
-            <><h4 className="od-title">{p.offer ? "Modifier l'offre" : "Répondre par une offre"}</h4><OfferForm key={p.offer?.id || "new"} preorder={p} onSent={onUpdated} /></>
+          {web && OPEN.includes(p.status) && (detailing ? <ItemsForm preorder={p} onClose={() => setDetailing(false)} onSaved={(doc) => { setDetailing(false); onUpdated(doc); }} />
+            : <button type="button" className="btn btn-ghost btn-sm mt-3" onClick={() => setDetailing(true)} data-testid="preorder-items-edit"><ListChecks size={13} /> Détailler ou corriger les articles</button>)}
+
+          {web && !detailing && ["en_attente", "en_cours", "offre", "refusee"].includes(p.status) && (
+            <><h4 className="od-title">{p.offer ? "Modifier l'offre" : "Répondre par une offre"}</h4><OfferForm key={p.offer?.id || p.updated_at} preorder={p} onSent={onUpdated} /></>
           )}
 
           <h4 className="od-title">Note interne <span className="meta">(invisible pour le client)</span></h4>
@@ -152,11 +184,13 @@ function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
 }
 
 /** Pre-orders, apart from the orders: out-of-stock products, and quotes on articles of other sites. */
-export default function AdminPreorders({ onTodo }) {
+export default function AdminPreorders({ me, onTodo }) {
   const api = useAuthedApi();
   const [data, setData] = useState(null);
   const [status, setStatus] = useState("");
-  const [kind, setKind] = useState("");
+  const [kind, setKind] = useState(""); // "stock", "web", or "web:<site>"
+  const [pricing, setPricing] = useState(false);
+  const closePricing = useCallback(() => setPricing(false), []);
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(null);
@@ -167,7 +201,7 @@ export default function AdminPreorders({ onTodo }) {
   const refreshTodo = useCallback(() => { api("get", "/admin/preorders/todo").then((r) => onTodo(r.todo)).catch(() => {}); }, [api, onTodo]);
   const load = useCallback((silent = false) => {
     refreshTodo();
-    return api("get", "/admin/preorders", null, { params: { status, kind, q: query } })
+    return api("get", "/admin/preorders", null, { params: { status, kind: kind.split(":")[0], site: kind.split(":")[1] || "", q: query } })
       .then(setData).catch((e) => { if (!silent) toast.error(apiError(e, "Chargement des précommandes impossible")); });
   }, [api, status, kind, query, refreshTodo]);
   useEffect(() => {
@@ -186,8 +220,10 @@ export default function AdminPreorders({ onTodo }) {
         <select className="input orders-select" value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Type de précommande" data-testid="admin-preorders-kind">
           <option value="">Tous les types</option>
           {Object.entries(PREORDER_KIND_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          {Object.entries(SITES).map(([k, l]) => <option key={k} value={`web:${k}`}>Devis · {l}</option>)}
         </select>
         <button className="icon-btn" onClick={() => load()} title="Actualiser" aria-label="Actualiser"><RefreshCw size={15} /></button>
+        {can(me, "finance.view") && <button className="btn btn-ghost btn-sm" onClick={() => setPricing(true)} data-testid="admin-preorder-pricing"><Coins size={14} /> Tarifs des paniers</button>}
         <button className="btn btn-primary btn-sm" onClick={() => setAdding(true)} data-testid="admin-preorder-new"><Plus size={14} /> Nouvelle précommande</button>
       </div>
       <div className="pills mb-4">
@@ -205,17 +241,19 @@ export default function AdminPreorders({ onTodo }) {
             <div className="flex items-center gap-2 flex-wrap">
               <span className="mono y" style={{ fontWeight: 700 }}>{p.number}</span>
               <PreorderStatus status={p.status} />
-              <span className="tag-note admin">{PREORDER_KIND_LABELS[p.kind]}</span>
+              <span className="tag-note admin">{p.kind === "web" && p.site && p.site !== "autre" ? `Panier ${SITES[p.site]}` : PREORDER_KIND_LABELS[p.kind]}</span>
               <StockNow p={p} />
               <span className="meta">{timeAgo(p.created_at)}</span>
               {p.offer && !OPEN.includes(p.status) && <span className="meta">{tnd(p.offer.total)} · réception le {fmtDate(p.offer.eta)}</span>}
+              {OPEN.includes(p.status) && p.estimate?.total != null && <span className="meta">estimé {tnd(p.estimate.total)}</span>}
               {p.order && <span className="meta">Commande {p.order.number}</span>}
             </div>
             <div className="text-sm mt-1"><b>{p.customer.full_name}</b> · <span className="mono">{p.customer.phone}</span> · <span className="meta">{p.customer.city}</span></div>
-            <div className="text-sm mt-1">{p.items.map((i) => `${i.name}${i.option ? ` · ${i.option}` : ""} × ${i.qty}`).join(", ")}</div>
+            <div className="text-sm mt-1">{p.items.slice(0, 5).map((i) => `${i.name}${i.option ? ` · ${i.option}` : ""} × ${i.qty}`).join(", ")}{p.items.length > 5 && ` et ${p.items.length - 5} autre(s)`}</div>
           </button>
         ))}
       </div>
+      {pricing && <PreorderPricing onClose={closePricing} />}
       {adding && <NewPreorder onClose={() => setAdding(false)} onCreated={(doc) => { setAdding(false); updated(doc); }} />}
       {open && !ordering && <Detail key={open.id} preorder={open} onClose={() => setOpen(null)} onUpdated={updated} onOrder={setOrdering} />}
       {ordering && <NewOrder preorder={ordering} onClose={() => setOrdering(null)} onCreated={() => { setOrdering(null); setOpen(null); load(true); }} />}

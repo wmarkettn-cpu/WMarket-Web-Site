@@ -123,7 +123,7 @@ const Panel = () => {
           {shown === "dashboard" && <><Stats /><div className="mt-8"><AdminOrders compact me={me} onChat={chatLink} onCredit={creditLink} /></div></>}
           {shown === "products" && <AdminCatalogue {...inner} openId={purchase} setOpenId={setPurchase} />}
           {shown === "orders" && <AdminOrders me={me} onChat={chatLink} onCredit={creditLink} />}
-          {shown === "preorders" && <AdminPreorders onTodo={setPreorders} />}
+          {shown === "preorders" && <AdminPreorders me={me} onTodo={setPreorders} />}
           {shown === "messages" && <AdminWhatsapp key={chat} {...inner} initial={chat} onUnread={setUnread} />}
           {shown === "shipping" && <AdminShipping {...inner} />}
           {shown === "credits" && <AdminCredits key={credit} {...inner} openId={credit} onTodo={setCreditTodo} />}

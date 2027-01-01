@@ -126,7 +126,7 @@ def test_failed_order_gives_the_request_back(api, monkeypatch):
 def test_quote_offer_and_answer(api):
     for url in ("javascript:alert(1)", "ftp://x.tn/a", "shop.example/p", "https://", "https://a b"):
         quote(api, {**LINK, "url": url}, code=422)
-    quote(api, *[LINK] * 11, code=422)
+    quote(api, *[LINK] * 51, code=422)
     w = quote(api, LINK, {**LINK, "name": "Tapis", "qty": 1})
     two = {"prices": [50.5, None]}
     offer(api, w, 400), offer(api, w, 400, prices=[None, None]), offer(api, w, 400, prices=[0, 1])

@@ -3,8 +3,9 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Check, X, Link2 } from "lucide-react";
 import { useAuthedApi, apiError, fmtDateTime } from "@/lib/api";
+import { SITES } from "@/lib/webCarts";
 import { refreshNotifications } from "@/components/shop/NotificationBell";
-import { PreorderStatus, PreorderItems, OfferTotals } from "@/components/preorder/PreorderParts";
+import { PreorderStatus, PreorderItems, CartSummary, OfferTotals } from "@/components/preorder/PreorderParts";
 
 const HELP = {
   stock: { en_attente: "Nous t'appelons dès que l'article est disponible.", en_cours: "Nous nous occupons de ta précommande." },
@@ -34,11 +35,12 @@ function Card({ preorder: p, onChange, onStale }) {
       <div className="flex justify-between items-start flex-wrap gap-3 mb-3">
         <div>
           <div className="mono y" style={{ fontWeight: 700 }}>{p.number}</div>
-          <div className="meta">{p.kind === "web" ? "Devis sur lien" : "Article épuisé"} · {fmtDateTime(p.created_at)}</div>
+          <div className="meta">{p.kind === "web" ? `Devis ${SITES[p.site] && p.site !== "autre" ? SITES[p.site] : "sur lien"}` : "Article épuisé"} · {fmtDateTime(p.created_at)}</div>
         </div>
         <PreorderStatus client status={p.status} testid={`account-preorder-status-${p.number}`} />
       </div>
       <PreorderItems preorder={p} offer={offer} />
+      {p.kind === "web" && <div className="mt-3"><CartSummary preorder={p} offer={offer} /></div>}
       {offer && <OfferTotals offer={offer} />}
       {p.order && <div className="mt-3 text-sm">Commande <Link className="y mono" to="/compte?tab=commandes">{p.order.number}</Link></div>}
       {HELP[p.kind][p.status] && <div className="meta mt-3">{HELP[p.kind][p.status]}</div>}
@@ -65,7 +67,7 @@ export default function PreorderList() {
 
   return (
     <div className="grid gap-4" data-testid="account-preorders">
-      <div><Link to="/precommande" className="btn btn-ghost btn-sm"><Link2 size={14} /> Demander un devis depuis un lien</Link></div>
+      <div><Link to="/precommande" className="btn btn-ghost btn-sm"><Link2 size={14} /> Demander un devis : SHEIN, Amazon ou un lien</Link></div>
       {!list && (failed ? <div className="empty">Précommandes indisponibles. <button className="y underline" onClick={load}>Réessayer</button></div> : <div className="meta">Chargement…</div>)}
       {list?.length === 0 && <div className="empty">Aucune précommande pour l'instant.</div>}
       {list?.map((p) => <Card key={p.id} preorder={p} onStale={load} onChange={(n) => setList((l) => l.map((x) => (x.id === n.id ? n : x)))} />)}

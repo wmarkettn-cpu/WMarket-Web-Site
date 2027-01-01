@@ -1,4 +1,6 @@
 import { ExternalLink } from "lucide-react";
+import { Estimate } from "@/components/preorder/CartEditor";
+import { SITES, siteMoney } from "@/lib/webCarts";
 import { imgUrl, tnd, fmtDate, PREORDER_STATUS_LABELS, PREORDER_TONES } from "@/lib/api";
 
 const CLIENT_LABELS = { ...PREORDER_STATUS_LABELS, en_attente: "En attente", offre: "Offre reçue" };
@@ -18,6 +20,7 @@ export function PreorderItems({ preorder: p, offer }) {
           {i.image && <img src={imgUrl(i.image)} alt="" className="w-11 h-11 object-cover rounded-sm bg-white shrink-0" />}
           <span className="min-w-0">{i.name}{i.option && ` · ${i.option}`} × {i.qty}
             {i.url && <a className="meta y block" href={i.url} target="_blank" rel="noopener noreferrer nofollow">{host(i.url)} <ExternalLink size={11} className="inline" /></a>}
+            {i.site_price && <span className="meta block">{siteMoney(i.site_price, i.site_currency)} la pièce sur le site</span>}
           </span>
         </span>
         <span className="whitespace-nowrap">{price == null ? (offer ? <span className="meta">Indisponible</span> : "") : tnd(price * i.qty)}</span>
@@ -25,6 +28,14 @@ export function PreorderItems({ preorder: p, offer }) {
     );
   });
 }
+
+/** The shared cart behind a request, and what it was estimated at before the offer. */
+export const CartSummary = ({ preorder: p, offer, shop }) => (
+  <>
+    {p.cart_url && <a className="btn btn-ghost btn-sm mb-3" href={p.cart_url} target="_blank" rel="noopener noreferrer nofollow" data-testid="preorder-cart-link"><ExternalLink size={13} /> Ouvrir le panier {SITES[p.site] || ""}</a>}
+    {!offer && p.estimate && <div className="mb-3"><Estimate e={p.estimate} shop={shop} /></div>}
+  </>
+);
 
 export function OfferTotals({ offer }) {
   return (
