@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ClipboardPaste, ImagePlus, Link2, Plus, Sparkles, Trash2 } from "lucide-react";
+import { Bookmark, ClipboardPaste, ExternalLink, ImagePlus, Link2, Plus, Sparkles, Trash2 } from "lucide-react";
 import { useAuthedApi, apiError, tnd } from "@/lib/api";
 import { shrinkPhoto } from "@/lib/photo";
-import { MAX_CART, SITES, SITE_ICONS, cartItem, estimateOf, linkIn, siteMoney } from "@/lib/webCarts";
+import { MAX_CART, SITES, SITE_ICONS, cartItem, estimateOf, linkIn, isLink, siteMoney, siteOf } from "@/lib/webCarts";
+import { COPY_CART, copiedCart, otherCart } from "@/lib/cartBookmark";
 
 const MAX_SHOTS = 5;
 const HELP = {
@@ -18,6 +19,27 @@ export const SitePicker = ({ site, onChange, prefix = "web-preorder" }) => (
       <button key={k} type="button" className={site === k ? "active" : ""} aria-pressed={site === k} onClick={() => onChange(k)} data-testid={`${prefix}-site-${k}`}><Icon size={20} /><b>{label}</b><span className="meta">{k === "autre" ? "Le lien de chaque article" : "Ton panier complet"}</span></button>); })}
   </div>
 );
+
+/** The team opens the cart in its own browser and copies it in one click. React refuses such links: the address is set by hand. */
+function CopySteps({ url, busy, onPaste }) {
+  const link = useRef(null);
+  useEffect(() => { link.current.setAttribute("href", COPY_CART); }, []);
+  const open = isLink(linkIn(url)) ? linkIn(url) : "";
+  return (
+    <div className="od-note mb-4" data-testid="cart-copy">
+      <b>Copier tout le panier en un clic (sur ordinateur)</b>
+      <ol className="cart-steps mt-2 mb-3">
+        <li>La première fois seulement : fais glisser ce bouton dans la barre de favoris (Ctrl+Maj+B pour l'afficher) : <a ref={link} className="btn btn-ghost btn-sm" draggable onClick={(e) => { e.preventDefault(); toast.info("Fais glisser ce bouton dans ta barre de favoris, puis clique dessus sur la page du panier"); }} data-testid="cart-bookmark"><Bookmark size={13} /> Copier le panier</a></li>
+        <li>Ouvre le panier du client, puis clique sur le favori « Copier le panier ».</li>
+        <li>Reviens ici et colle : les articles et le total se remplissent.</li>
+      </ol>
+      <div className="flex gap-2 flex-wrap">
+        {open && <a className="btn btn-ghost btn-sm" href={open} target="_blank" rel="noopener noreferrer nofollow" data-testid="cart-open"><ExternalLink size={13} /> Ouvrir le panier</a>}
+        <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={onPaste} data-testid="cart-paste"><ClipboardPaste size={14} /> Coller le panier copié</button>
+      </div>
+    </div>
+  );
+}
 
 /** What a cart costs: in the currency of the site, then in dinars. `e`: an estimate of webCarts.js or of the server. */
 export function Estimate({ e, shop }) {
@@ -73,16 +95,28 @@ export default function CartEditor({ site, cart, onChange, shop }) {
     setReading("");
     if (read) toast.success("Articles lus : vérifie-les avant d'envoyer");
   };
-  const readText = async () => {
-    setReading("Lecture du texte…");
+  const readText = async (raw) => {
+    const copied = copiedCart(raw);
+    if (copied && site !== "autre" && siteOf(copied.url) !== site) { toast.error(`Le panier copié ne vient pas de ${SITES[site]}`); return; }
+    if (copied && otherCart(copied.url, cart.url)) { toast.error("Le panier copié n'est pas celui de ce client : ouvre son lien, puis copie-le à nouveau"); return; }
+    setReading("Lecture du panier…");
     try {
       const fd = new FormData();
-      fd.append("text", text.slice(0, 30000));
+      fd.append("text", (copied?.text ?? raw).slice(0, 30000));
       const r = await send(fd);
+      if (r.currency && r.currency !== cart.currency && cart.items.some((i) => i.price)) { toast.error(`Prix en ${r.currency} alors que le panier est en ${cart.currency} : retire d'abord les articles déjà saisis`); setReading(""); return; }
       add(r); setSeen(r.total ? { total: r.total, currency: r.currency } : null); setText(null);
-      toast.success("Articles lus : vérifie-les avant d'envoyer");
+      if (copied && !cart.url.trim()) put({ url: copied.url });
+      toast.success(`${r.items.length} article(s) lu(s) : vérifie-les avant d'envoyer`);
     } catch (err) { toast.error(apiError(err, "Lecture impossible")); }
     setReading("");
+  };
+  /** The browser may refuse to read the clipboard: the text box is then opened, for Ctrl+V. */
+  const pasteCopied = async () => {
+    let raw;
+    try { raw = await navigator.clipboard.readText(); } catch { setText(""); toast.info("Le navigateur n'a pas donné accès à la copie : colle avec Ctrl+V dans la case, puis « Lire les articles »"); return; }
+    if (!copiedCart(raw)) { toast.error("Aucun panier copié : clique d'abord sur le favori « Copier le panier », sur la page du panier"); return; }
+    readText(raw);
   };
   const paste = (e) => { const files = [...e.clipboardData.files]; if (files.some((f) => f.type.startsWith("image/"))) { e.preventDefault(); readShots(files); } };
 
@@ -91,6 +125,7 @@ export default function CartEditor({ site, cart, onChange, shop }) {
       {!shop && HELP[site] && <ol className="cart-steps mb-4">{HELP[site].map((x) => <li key={x}>{x}</li>)}</ol>}
       <div className="field"><label htmlFor="cart-url">{site === "shein" ? "Lien du panier SHEIN partagé" : "Lien du panier ou de la liste (facultatif)"}</label>
         <div className="search" style={{ maxWidth: "none" }}><Link2 size={15} /><input id="cart-url" placeholder={site === "shein" ? "https://onelink.shein.com/…" : "https://…"} value={cart.url} onChange={(e) => put({ url: e.target.value.length > 2000 ? cart.url : e.target.value })} onBlur={() => put({ url: linkIn(cart.url) })} data-testid="cart-url" /></div></div>
+      {shop && <CopySteps url={cart.url} busy={!!reading} onPaste={pasteCopied} />}
       <div className="flex gap-2 flex-wrap mb-2">
         <label className="btn btn-primary btn-sm cursor-pointer" aria-disabled={!!reading} style={reading ? { opacity: 0.5, pointerEvents: "none" } : undefined}><ImagePlus size={14} /> Captures du panier (IA)
           <input type="file" className="sr-only" accept="image/*" multiple disabled={!!reading} onChange={(e) => { const f = [...e.target.files]; e.target.value = ""; readShots(f); }} data-testid="cart-shots" /></label>
@@ -100,7 +135,7 @@ export default function CartEditor({ site, cart, onChange, shop }) {
       {text !== null && (
         <div className="field"><label htmlFor="cart-text">Sur ordinateur : ouvre le panier, sélectionne toute la page (Ctrl+A), copie (Ctrl+C), puis colle ici</label>
           <textarea id="cart-text" className="input" rows={4} value={text} onChange={(e) => setText(e.target.value)} data-testid="cart-text" />
-          <button type="button" className="btn btn-primary btn-sm mt-2" disabled={!!reading || text.trim().length < 10} onClick={readText} data-testid="cart-text-read"><Sparkles size={14} /> Lire les articles</button></div>
+          <button type="button" className="btn btn-primary btn-sm mt-2" disabled={!!reading || text.trim().length < 10} onClick={() => readText(text)} data-testid="cart-text-read"><Sparkles size={14} /> Lire les articles</button></div>
       )}
 
       {cart.items.length > 0 && (
