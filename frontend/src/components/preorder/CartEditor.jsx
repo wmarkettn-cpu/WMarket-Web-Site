@@ -64,8 +64,9 @@ export function Estimate({ e, shop, rules }) {
   );
 }
 
-/** A cart of another site: its link, its articles read from screenshots or from the text of its page, and what it costs. */
-export default function CartEditor({ site, cart, onChange, shop }) {
+/** `onShein(link)`: a SHEIN share picture was given while another site was chosen.
+ *  A cart of another site: its link, its articles read from screenshots or from the text of its page, and what it costs. */
+export default function CartEditor({ site, cart, onChange, shop, onShein }) {
   const api = useAuthedApi();
   const [rules, setRules] = useState(null);
   const [reading, setReading] = useState("");
@@ -99,9 +100,14 @@ export default function CartEditor({ site, cart, onChange, shop }) {
     let read = 0, currency = cart.items.some((i) => i.price) ? cart.currency : "";
     for (const [k, file] of list.slice(0, MAX_SHOTS).entries()) {
       setReading(`Lecture de la capture ${k + 1} sur ${Math.min(list.length, MAX_SHOTS)}…`);
+      let link = "";
       try {
-        const link = site === "shein" ? await readQr(file) : "";
-        if (isCartLink(link)) { onChange((c) => (c.url.trim() ? c : { ...c, url: link })); setQr(true); continue; }
+        link = await readQr(file);
+        if (isCartLink(link || "") && site !== "shein") {
+          if (onShein) { setReading(""); onShein(link); toast.info("C'est un panier SHEIN : nous sommes passés sur SHEIN"); return; }
+          toast.error(`Capture ${k + 1} : c'est un panier SHEIN, pas ${SITES[site]}`); continue;
+        }
+        if (isCartLink(link || "")) { onChange((c) => (c.url.trim() ? c : { ...c, url: link })); setQr(true); continue; }
         const { pieces, cut } = await cutLongShot(file);
         let got = 0, empty = null;
         for (const [n, piece] of pieces.entries()) {
@@ -116,7 +122,7 @@ export default function CartEditor({ site, cart, onChange, shop }) {
         }
         if (!got && empty) throw empty;
         if (cut) toast.warning(`Capture ${k + 1} trop longue : le bas n'a pas été lu, ajoute une autre capture de la fin du panier`);
-      } catch (err) { toast.error(`Capture ${k + 1} : ${apiError(err, "lecture impossible")}`); if (err.response?.status === 429) break; }
+      } catch (err) { toast.error(`Capture ${k + 1} : ${link === null && err.response?.status === 422 ? "le lecteur de QR code ne s'est pas chargé. Recharge la page, puis recommence" : apiError(err, "lecture impossible")}`); if (err.response?.status === 429) break; }
     }
     setReading("");
     if (read) toast.success("Articles lus : vérifie-les avant d'envoyer");
@@ -160,7 +166,7 @@ export default function CartEditor({ site, cart, onChange, shop }) {
       {!shop && HELP[site] && <ol className="cart-steps mb-4">{HELP[site].map((x) => <li key={x}>{x}</li>)}</ol>}
       <div className="field"><label htmlFor="cart-url">{site === "shein" ? "Lien du panier SHEIN partagé" : "Lien du panier ou de la liste (facultatif)"}</label>
         <div className="search" style={{ maxWidth: "none" }}><Link2 size={15} /><input id="cart-url" placeholder={site === "shein" ? "https://onelink.shein.com/…" : "https://…"} value={cart.url} onChange={(e) => put({ url: e.target.value.length > 2000 ? cart.url : e.target.value })} onBlur={() => put({ url: linkIn(cart.url) })} data-testid="cart-url" /></div></div>
-      {!shop && site === "shein" && isCartLink(linkIn(cart.url)) && !cart.items.length && !reading && (
+      {!shop && !qr && site === "shein" && isCartLink(linkIn(cart.url)) && !cart.items.length && !reading && (
         <div className="od-note mb-4" role="status" data-testid="cart-link-only"><b>Lien bien reçu. Il manque encore les articles.</b> SHEIN ne nous laisse pas lire un panier à partir de son lien. Pour voir le tableau et les prix avant de décider, {onComputer() ? "copie ton panier en un clic ci-dessous, ou ajoute des captures." : "ajoute des captures de ton panier avec le bouton jaune."}</div>)}
       {(shop || (site === "shein" && onComputer())) && <CopySteps url={cart.url} busy={!!reading} onPaste={pasteCopied} shop={shop} />}
       <div className="flex gap-2 flex-wrap mb-2">
@@ -169,7 +175,7 @@ export default function CartEditor({ site, cart, onChange, shop }) {
         <button type="button" className="btn btn-ghost btn-sm" disabled={!!reading} onClick={() => setText(text === null ? "" : null)} data-testid="cart-text-open"><ClipboardPaste size={14} /> Coller le texte du panier</button>
       </div>
       {reading ? <p className="y text-sm mb-3" role="status">{reading}</p> : <p className="meta mb-3">Jusqu'à {MAX_SHOTS} captures à la fois. Elles servent seulement à remplir la liste : elles ne sont pas gardées.</p>}
-      {qr && !cart.items.length && <div className="od-note mb-4" role="status" data-testid="cart-qr"><b>Panier SHEIN reconnu grâce au QR code.</b> {shop ? "Cette image ne contient ni nom ni prix. Pour avoir les articles et le total : « Ouvrir le panier », puis le favori « Copier le panier », puis « Coller le panier copié »." : "Cette image ne contient pas les prix, ni les noms. Pour voir le tableau et le total, ajoute une capture de ton panier avec les prix."}</div>}
+      {qr && !cart.items.length && <div className="od-note mb-4" role="status" data-testid="cart-qr"><b>Panier SHEIN reconnu grâce au QR code.</b> {shop ? "Cette image ne contient ni nom ni prix. Pour avoir les articles et le total : « Ouvrir le panier », puis le favori « Copier le panier », puis « Coller le panier copié »." : "Cette image ne montre ni les noms ni les prix. Tu as deux choix : ajoute des captures de la page de ton panier, là où les prix sont écrits, pour voir le tableau tout de suite ; ou touche « Demander les prix » en bas, et nous remplissons le tableau pour toi. Rien n'est commandé avant ton accord."}</div>}
       {text !== null && (
         <div className="field"><label htmlFor="cart-text">Sur ordinateur : ouvre le panier, sélectionne toute la page (Ctrl+A), copie (Ctrl+C), puis colle ici</label>
           <textarea id="cart-text" className="input" rows={4} value={text} onChange={(e) => setText(e.target.value)} data-testid="cart-text" />

@@ -1,8 +1,11 @@
-/** The link in the QR code of a picture, or "". The picture stays in the browser. */
+/** The link in the QR code of a picture, "" without one, null when the reader could not be loaded. The picture stays in the browser. */
 export async function readQr(file) {
+  const load = () => import("jsqr"); // only loaded when a picture is given
+  const reader = await load().catch(() => new Promise((next) => setTimeout(next, 800)).then(load)).catch(() => null);
+  if (!reader) return null;
   const url = URL.createObjectURL(file);
   try {
-    const { default: jsQR } = await import("jsqr"); // only loaded when a picture is given
+    const { default: jsQR } = reader;
     const img = new Image();
     img.src = url;
     await img.decode();
@@ -17,7 +20,7 @@ export async function readQr(file) {
       if (found?.data) return found.data;
       if (scale === 1) break;
     }
-  } catch { /* not a picture the browser can open, or no connection: read as an ordinary screenshot */ } finally {
+  } catch { /* not a picture the browser can open, read as an ordinary screenshot */ } finally {
     URL.revokeObjectURL(url);
   }
   return "";

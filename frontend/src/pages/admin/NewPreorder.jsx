@@ -126,7 +126,7 @@ export default function NewPreorder({ onClose, onCreated }) {
             <div className="od-box">
               <p className="meta mb-3">Tu indiqueras les prix et la date de réception juste après, dans l'offre.</p>
               <div className="mb-4"><SitePicker site={site} onChange={setSite} prefix="new-preorder" /></div>
-              {site !== "autre" && <CartEditor key={site} site={site} cart={cart} onChange={setCart} shop />}
+              {site !== "autre" && <CartEditor key={site} site={site} cart={cart} onChange={setCart} onShein={(url) => { setCart((c) => ({ ...c, url })); setSite("shein"); }} shop />}
               {site === "autre" && items.map((i, k) => (
                 <div key={k} className="mb-3 pb-2 border-b border-[var(--ligne)]">
                   <div className="flex justify-between items-center mb-2"><span className="eyebrow">Article {k + 1}</span>

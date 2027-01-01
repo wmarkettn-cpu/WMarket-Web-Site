@@ -110,7 +110,7 @@ export default function WebPreorder() {
       <p className="text-[color:var(--texte-2)] mb-6">Partage ton panier ou colle le lien d'un article : nous l'achetons pour toi. Tu vois le tableau des articles et des prix avant d'envoyer, puis nous te répondons avec le prix exact et une date de réception. Rien n'est commandé tant que tu n'as pas accepté l'offre.</p>
       <form onSubmit={submit} className="grid gap-4">
         <SitePicker site={site} onChange={setSite} />
-        {site !== "autre" && <div className="panel"><CartEditor key={site} site={site} cart={carts[site]} onChange={(change) => setCarts((all) => ({ ...all, [site]: change(all[site]) }))} /></div>}
+        {site !== "autre" && <div className="panel"><CartEditor key={site} site={site} cart={carts[site]} onChange={(change) => setCarts((all) => ({ ...all, [site]: change(all[site]) }))} onShein={(url) => { setCarts((all) => ({ ...all, shein: { ...all.shein, url: all.shein.url.trim() || url } })); setSite("shein"); }} /></div>}
         {site === "autre" && items.map((i, k) => (
           <div className="panel" key={i.key} onPaste={pasteShot(i.key)} data-testid={`web-preorder-item-${k}`}>
             <div className="flex justify-between items-center mb-3">
