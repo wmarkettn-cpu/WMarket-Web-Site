@@ -13,11 +13,12 @@ const STATES = {
   credit: ["confirmee", "Payée à crédit", () => "Rien d'autre à encaisser"],
   annulee: ["annulee", "Commande annulée", () => ""],
 };
+export const MoneyBadge = ({ m }) => <span className={`status ${STATES[m.state][0]}`} data-state={m.state}>{STATES[m.state][1]}</span>;
 /** Where the money of an order is. `m`: settlements.money_of on the server. */
-export const MoneyState = ({ m, brief }) => {
-  const [tone, label, text] = STATES[m.state];
-  return <div data-testid="order-money" data-state={m.state}><span className={`status ${tone}`}>{label}</span> <span className="meta">{text(m)}</span>
-    {!brief && m.credit && <div className="meta mt-1">Crédit {m.credit.number} : {tnd(m.credit.paid)} encaissés, {m.credit.rest > 0 ? `reste ${tnd(m.credit.rest)}` : "tout est payé"}</div>}</div>;
+export const MoneyState = ({ m }) => {
+  const text = STATES[m.state][2];
+  return <div data-testid="order-money" data-state={m.state}><MoneyBadge m={m} /> <span className="meta">{text(m)}</span>
+    {m.credit && <div className="meta mt-1">Crédit {m.credit.number} : {tnd(m.credit.paid)} encaissés, {m.credit.rest > 0 ? `reste ${tnd(m.credit.rest)}` : "tout est payé"}</div>}</div>;
 };
 
 /** Something can be received for this order: its own money, the carrier's, or the rest of its credit. */

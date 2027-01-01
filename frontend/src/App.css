@@ -751,6 +751,11 @@ svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
 .th-sort:hover, th[aria-sort="ascending"] .th-sort, th[aria-sort="descending"] .th-sort { color: var(--jaune); }
 .table tfoot td { font-weight: 700; border-top: 2px solid var(--ligne); border-bottom: 0; }
 .table-total tfoot td { position: sticky; bottom: 0; background: var(--noir-2); } /* the totals stay in sight while the rows scroll */
+.table .col-end { position: sticky; right: 0; background: var(--noir-2); text-align: right; padding-left: 8px; padding-right: 12px; } /* the action of a row, in sight when the table scrolls sideways */
+.icon-btn.pay { background: var(--jaune); border-color: var(--jaune); color: #0a0a0a; }
+.icon-btn.pay:hover { color: #0a0a0a; opacity: .85; }
+.row-toggle { display: inline-flex; vertical-align: middle; padding: 6px; margin: -6px 2px -6px -6px; color: var(--gris); }
+.row-toggle:hover { color: var(--jaune); }
 .credit-bar { height: 4px; margin-top: 5px; min-width: 60px; border-radius: 4px; background: var(--ligne); overflow: hidden; }
 .credit-bar.wide { height: 6px; margin-top: 2px; }
 .credit-bar i { display: block; height: 100%; border-radius: 4px; background: #3fae72; }

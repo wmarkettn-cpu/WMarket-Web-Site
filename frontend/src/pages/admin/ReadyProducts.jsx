@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
-import { Banknote, X } from "lucide-react";
+import { Banknote, ChevronDown, ChevronRight, X } from "lucide-react";
 import ClosingForm from "@/pages/admin/ClosingForm";
-import { CollectForm, MoneyState, canCollect } from "@/pages/admin/CollectPanel";
+import { CollectForm, MoneyBadge, MoneyState, canCollect } from "@/pages/admin/CollectPanel";
 import { GridBar, HiddenTicks, add, useGrid } from "@/pages/admin/Grid";
 import OrderLink from "@/pages/admin/OrderLink";
 import ProductLink from "@/pages/admin/ProductLink";
@@ -21,6 +21,7 @@ const owed = (r) => (r.credit?.rest || 0) + (r.cash || 0);
 /** The products sold and still to be cashed in, under the order they were sold in. `products`, `orders`: `ready` and `orders` of /admin/closings. */
 export default function ReadyProducts({ products, orders, me, onChanged }) {
   const [picked, setPicked] = useState(new Set());
+  const [opened, setOpened] = useState(new Set()); // the orders whose details are shown
   const [cashing, setCashing] = useState(false);
   const [paying, setPaying] = useState(null); // the order whose money is being recorded
   const rows = products.flatMap((p) => p.ready.rows.map((r) => ({ ...r, key: `${p.id}|${r.order_id}`, p, order: orders[r.order_id] })));
@@ -44,6 +45,8 @@ export default function ReadyProducts({ products, orders, me, onChanged }) {
   const taken = [...chosen, ...rows.filter((r) => r.state === "fix" && canTake(r) && mine.has(r.p.id) && !chosen.some((c) => c.key === r.key))];
   const now = (list) => list.filter((r) => !r.p.blocked && ["ready", "fix"].includes(r.state));
   const tick = (list) => setPicked((s) => { const n = new Set(s), on = list.every((r) => n.has(r.key)); list.forEach((r) => (on ? n.delete(r.key) : n.add(r.key))); return n; });
+  const flip = (id) => setOpened((s) => { const n = new Set(s); if (!n.delete(id)) n.add(id); return n; });
+  const allOpen = groups.length > 0 && groups.every((x) => opened.has(x.id));
   const fixes = shown.filter((r) => r.state === "fix"), unpaid = shown.filter((r) => r.state === "unpaid"), waiting = shown.filter((r) => r.state === "waiting");
   const blocked = new Set(shown.filter((r) => r.p.blocked).map((r) => r.p.id)).size;
   const due = add(groups, (x) => value(x, "missing")), dueOrders = groups.filter((x) => value(x, "missing")).length;
@@ -63,30 +66,37 @@ export default function ReadyProducts({ products, orders, me, onChanged }) {
       <div className="orders-bar">
         <label className="check"><input type="checkbox" checked={all} disabled={!takable.length} onChange={() => setPicked(all ? new Set() : new Set(takable.map((r) => r.key)))} data-testid="closing-all" />
           {chosen.length ? `${new Set(chosen.map((r) => r.order_id)).size} commande(s) · ${add(now(taken), (r) => r.qty)} pièce(s) livrée(s) · ${tnd(add(now(taken), (r) => r.amount))} · bénéfice ${tnd(profitOf(now(taken)))}` : "Tout cocher"}</label>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={!groups.length} onClick={() => setOpened(allOpen ? new Set() : new Set(groups.map((x) => x.id)))} data-testid="ready-open-all">{allOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />} {allOpen ? "Fermer les détails" : "Ouvrir les détails"}</button>
         <button className="btn btn-primary btn-sm" disabled={!chosen.length} onClick={() => setCashing(true)} title="Fait une clôture : ces ventes sortent des prochains calculs" data-testid="closing-open"><Banknote size={14} /> Clôturer les ventes cochées</button>
       </div>
       <HiddenTicks n={rows.filter((r) => canTake(r) && picked.has(r.key)).length - chosen.length} />
       {fixes.length > 0 && <div className="od-note mb-3" data-testid="closing-fixes">Corrections : {fixes.length} vente(s) déjà clôturée(s) ont changé ensuite (annulation, retour, prix). Elles ne sont pas dans les colonnes du tableau, mais seront retirées de la prochaine clôture du même produit, pour {tnd(add(fixes, (r) => r.amount))} de ventes.</div>}
       <div className="panel overflow-x-auto" style={{ padding: 0, maxHeight: 620, overflowY: "auto" }}>
         <table className="table table-total" data-testid="closing-ready">
-          <thead><tr><th></th><SortTh k="date" number {...th}>Commande</SortTh><SortTh k="client" {...th}>Client</SortTh><SortTh k="qty" right {...th}>Pièces</SortTh><SortTh k="amount" right {...th}>Ventes</SortTh><SortTh k="cost" right {...th}>Achat</SortTh><SortTh k="profit" right {...th}>Bénéfice</SortTh><SortTh k="paid" right {...th}>Crédit encaissé</SortTh><SortTh k="rest" right {...th}>Crédit restant</SortTh><SortTh k="missing" right {...th}>Manque du client</SortTh></tr></thead>
+          <thead><tr><th></th><SortTh k="date" number {...th}>Commande</SortTh><SortTh k="client" {...th}>Client</SortTh><SortTh k="qty" right {...th}>Pièces</SortTh><SortTh k="amount" right {...th}>Ventes</SortTh><SortTh k="cost" right {...th}>Achat</SortTh><SortTh k="profit" right {...th}>Bénéfice</SortTh><SortTh k="paid" right {...th}>Crédit encaissé</SortTh><SortTh k="rest" right {...th}>Crédit restant</SortTh><SortTh k="missing" right {...th}>Manque du client</SortTh><th className="col-end"></th></tr></thead>
           <tbody>
             {groups.map(({ id, rows: list, order }) => {
               const free = list.filter(canTake), m = order?.money, lack = Math.max(0, ...list.map(owed)), sold = sales(list);
+              const name = list[0].number || "les ventes hors site", open = opened.has(id), on = free.filter((r) => picked.has(r.key)).length;
+              const toggle = { onClick: () => flip(id), style: { cursor: "pointer" } };
+              const collect = ["aucun", "a_recevoir"].includes(m?.state) ? (m.credit?.rest > 0 ? "Encaisser avec le crédit" : "Encaisser") : "Encaisser le crédit";
               return (
                 <Fragment key={id}>
                   <tr data-testid={`ready-order-${list[0].number || id}`} style={{ background: "var(--noir-2)" }}>
-                    <td><input type="checkbox" className="order-check" disabled={!free.length} title={free.length ? undefined : "Rien à clôturer : le client n'a pas tout payé, ou il manque un prix"} checked={free.length > 0 && free.every((r) => picked.has(r.key))} onChange={() => tick(free)} aria-label={`Cocher ${list[0].number || "les ventes hors site"}`} data-testid={`ready-pick-${list[0].number || id}`} /></td>
-                    <td>{id === OUTSIDE ? <b>Ventes hors site</b> : <><OrderLink id={order?.id} number={list[0].number} me={me} onChanged={onChanged} /> {order ? <span className={`status ${order.status}`}>{STATUS_LABELS[order.status]}</span> : <span className="meta">supprimée</span>}</>}
-                      {order && <div className="meta">{fmtDate(order.created_at)} · total {tnd(order.total)}</div>}
-                      {m && m.state !== "annulee" && <div className="mt-1"><MoneyState m={m} brief /></div>}
-                      {canCollect(m, me) && <button type="button" className="btn btn-primary btn-sm mt-2" onClick={() => setPaying(order)} data-testid={`ready-collect-${list[0].number}`}><Banknote size={13} /> {!["aucun", "a_recevoir"].includes(m.state) ? "Encaisser le crédit" : m.credit?.rest > 0 ? "Encaisser avec le crédit" : "Encaisser"}</button>}</td>
-                    <td>{list[0].client || "—"}{order?.customer?.phone && <div className="meta mono">{order.customer.phone}</div>}</td>
-                    <td className={num}><b>{add(sold, (r) => r.qty)}</b></td><td className={num}><b>{tnd(add(sold, (r) => r.amount))}</b></td><td className={num}><b>{tnd(costOf(sold))}</b></td><td className={num}><b>{tnd(profitOf(sold))}</b></td>
-                    <td className={num}>{m?.credit ? <>{tnd(m.credit.paid)}<div className="meta">sur {tnd(m.credit.amount)}</div></> : "—"}</td><td className={num}>{m?.credit ? <>{tnd(m.credit.rest)}<div className="meta">{m.credit.number}</div></> : "—"}</td>
-                    <td className={num}>{lack > 0 ? <b className="trend-bad">{tnd(lack)}</b> : "—"}</td>
+                    <td><input type="checkbox" className="order-check" disabled={!free.length} title={free.length ? undefined : "Rien à clôturer : le client n'a pas tout payé, ou il manque un prix"} ref={(el) => { if (el) el.indeterminate = on > 0 && on < free.length; }} checked={free.length > 0 && on === free.length} onChange={() => tick(free)} aria-label={`Cocher ${name}`} data-testid={`ready-pick-${list[0].number || id}`} /></td>
+                    <td className="whitespace-nowrap"><button type="button" className="row-toggle" onClick={() => flip(id)} aria-expanded={open} aria-label={`Détails de ${name}`} title={open ? "Fermer les détails" : "Ouvrir les détails"} data-testid={`ready-toggle-${list[0].number || id}`}>{open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</button>
+                      {id === OUTSIDE ? <b>Ventes hors site</b> : <><OrderLink id={order?.id} number={list[0].number} me={me} onChanged={onChanged} /> {m ? <MoneyBadge m={m} /> : <span className="meta">supprimée</span>}</>}
+                      {list.some((r) => r.p.blocked) && <span className="status annulee ml-1" title="Il manque un prix d'achat ou un prix vendu">À compléter</span>}{list.some((r) => r.state === "fix") && <span className="status annulee ml-1" title="Vente déjà clôturée qui a changé ensuite">Correction</span>}</td>
+                    <td {...toggle}>{list[0].client || "—"}</td>
+                    {[add(sold, (r) => r.qty), tnd(add(sold, (r) => r.amount)), tnd(costOf(sold)), tnd(profitOf(sold))].map((v, i) => <td key={i} className={num} {...toggle}><b>{v}</b></td>)}
+                    <td className={num} {...toggle}>{m?.credit ? tnd(m.credit.paid) : "—"}</td><td className={num} {...toggle}>{m?.credit ? tnd(m.credit.rest) : "—"}</td>
+                    <td className={num} {...toggle}>{lack > 0 ? <b className="trend-bad">{tnd(lack)}</b> : "—"}</td>
+                    <td className="col-end">{canCollect(m, me) && <button type="button" className="icon-btn sm pay" onClick={() => setPaying(order)} title={collect} aria-label={`${collect} ${name}`} data-testid={`ready-collect-${list[0].number}`}><Banknote size={15} /></button>}</td>
                   </tr>
-                  {list.map((r) => (
+                  {open && order && <tr data-testid={`ready-details-${list[0].number}`}><td></td><td colSpan={10} style={{ paddingLeft: 26 }}>
+                    <div className="meta mb-1"><span className={`status ${order.status}`}>{STATUS_LABELS[order.status]}</span> {[fmtDate(order.created_at), `total ${tnd(order.total)}`, order.customer?.phone].filter(Boolean).join(" · ")}</div>
+                    <MoneyState m={m} /></td></tr>}
+                  {open && list.map((r) => (
                     <tr key={r.key} data-testid={`ready-row-${r.key}`}>
                       <td></td>
                       <td colSpan={2} style={{ paddingLeft: 26 }}><label className="inline-flex gap-2 items-start"><input type="checkbox" className="order-check" disabled={!canTake(r)} title={r.p.blocked ? `Impossible à clôturer : ${r.p.blocked}` : r.state === "unpaid" ? "Impossible à clôturer : le client n'a pas tout payé" : undefined} checked={canTake(r) && picked.has(r.key)} onChange={() => tick([r])} aria-label={`Cocher ${r.p.name}`} data-testid={`closing-pick-${r.key}`} /></label>{" "}
@@ -96,17 +106,17 @@ export default function ReadyProducts({ products, orders, me, onChanged }) {
                       {r.state === "fix" ? <td colSpan={4} className="meta text-right">hors total</td> : <>
                         <td className={num}>{r.qty}</td><td className={num}>{tnd(r.amount)}<div className="meta" title="Prix de vente de la fiche produit">fiche : {tnd(r.p.price)}</div></td>
                         {r.p.blocked ? <td colSpan={2} className="meta text-right">{r.p.blocked}</td> : <><td className={num}>{tnd(r.cost)}<div className="meta" title="Prix d'achat d'une pièce, de la fiche produit">{tnd(r.p.unit_cost)} / pièce</div></td><td className={num}>{tnd(Math.round((r.amount - r.cost) * 1000) / 1000)}</td></>}</>}
-                      <td colSpan={3}></td>
+                      <td colSpan={4}></td>
                     </tr>
                   ))}
                 </Fragment>
               );
             })}
-            {!groups.length && <tr><td colSpan={10} className="meta text-center" style={{ padding: 24 }}>{rows.length ? "Aucune vente avec ces filtres." : "Tout est clôturé."}</td></tr>}
+            {!groups.length && <tr><td colSpan={11} className="meta text-center" style={{ padding: 24 }}>{rows.length ? "Aucune vente avec ces filtres." : "Tout est clôturé."}</td></tr>}
           </tbody>
           {groups.length > 0 && <tfoot data-testid="closing-ready-total"><tr><td colSpan={3}>Total · {groups.filter((x) => x.id !== OUTSIDE).length} commande(s){blocked > 0 && <div className="meta">achat et bénéfice sans les {blocked} produit(s) à compléter</div>}</td>
             <td className={num}>{add(sales(shown), (r) => r.qty)}</td><td className={num}>{tnd(add(sales(shown), (r) => r.amount))}</td><td className={num}>{tnd(costOf(sales(shown)))}</td><td className={num}>{tnd(profitOf(sales(shown)))}</td>
-            {["paid", "rest"].map((k) => <td key={k} className={num}>{credits.length ? tnd(credit[k]) : "—"}{credits.length > 0 && k === "paid" && <div className="meta">sur {tnd(credit.amount)}</div>}</td>)}<td className={num}>{due > 0 ? tnd(due) : "—"}</td></tr></tfoot>}
+            {["paid", "rest"].map((k) => <td key={k} className={num}>{credits.length ? tnd(credit[k]) : "—"}{credits.length > 0 && k === "paid" && <div className="meta">sur {tnd(credit.amount)}</div>}</td>)}<td className={num}>{due > 0 ? tnd(due) : "—"}</td><td></td></tr></tfoot>}
         </table>
       </div>
       {cashing && <ClosingForm ids={[...mine]} sales={taken.map((r) => ({ product_id: r.p.id, order_id: r.order_id }))} onClose={() => setCashing(false)} onSaved={() => { setCashing(false); setPicked(new Set()); onChanged(); }} />}
