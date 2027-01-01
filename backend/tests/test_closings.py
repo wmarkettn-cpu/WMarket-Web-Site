@@ -266,3 +266,38 @@ def test_articles_added_after_a_closing_wait_for_the_money_and_credits_are_shown
     ok(api.put(f"/api/admin/orders/{o['id']}/items", json={"items": [{"index": 0, "qty": 2}], "seen": o["total"], "seen_units": 1}))
     r = ready_of(api, shop["bag"])
     assert (r["qty"], r["unpaid"]) == (0, 1)
+
+
+def test_where_the_money_of_an_order_is(api):  # noqa: F811
+    bag = api.product(stock=9, purchase_price=60)["id"]
+
+    def money(o):
+        return ok(api.get(f"/api/admin/finance/orders/{o['id']}/money"))
+    o = api.order((bag, 1))
+    assert (money(o)["state"], money(o)["due"], money(o)["credit"]) == ("aucun", 108, None)
+    deliver(api, o)
+    assert (money(o)["state"], money(o)["amount"], money(o)["method"]) == ("encaissee", 108, "especes")
+    sent = api.order((bag, 1))
+    p = api.parcel(sent, 0)
+    assert money(sent)["state"] == "transport"
+    api.set("shipments", {"id": p["id"]}, {"state_code": 2})
+    m = money(sent)
+    assert (m["state"], m["amount"], m["shipment_id"]) == ("a_recevoir", 108, p["id"])
+    s = ok(api.post("/api/admin/finance/settlements", json={"date": server.today_tn(), "reference": "V1", "amount": 100, "fees": 8, "shipment_ids": [p["id"]]}), 201)
+    assert s["gap"] == 0 and (money(sent)["state"], money(sent)["reference"]) == ("verse", "V1")
+    back = api.order((bag, 1))
+    api.parcel(back, 5)
+    assert money(back)["state"] == "aucun"  # returned: the shop can still sell it by hand
+
+    # The credit: its order in the list, in the file of the client and in its own page
+    url, owing = "/api/admin/credits", api.order((bag, 1))
+    c = ok(api.post(url, json={"order_id": owing["id"]}), 201)
+    ok(api.post(f"{url}/{c['id']}/accept", json={"rev": c["rev"], "amount": 108, "mode": "libre", "notify": False}))
+    assert (money(owing)["state"], money(owing)["credit"]["rest"]) == ("credit", 108)
+    short = {"id": owing["id"], "status": "confirmee", "total": 108, "units": 1, "names": ["Sac"]}
+    assert ok(api.get(url))["items"][0]["order"] == short and ok(api.get(f"{url}/clients/{c['client_id']}"))["credits"][0]["order"] == short
+    d = ok(api.get(f"{url}/{c['id']}"))["order"]
+    assert d["money"]["state"] == "credit" and d["items"][0]["name"] == "Sac"
+    api.status(back, "annulee")
+    assert money(back)["state"] == "annulee"
+    assert api.as_(PREP).get(f"/api/admin/finance/orders/{o['id']}/money").status_code == 403

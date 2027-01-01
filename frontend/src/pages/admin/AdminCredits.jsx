@@ -5,7 +5,7 @@ import { useAuthedApi, can, apiError, fmtDate, tnd, todayTn, CREDIT_STATUS_LABEL
 import CreditDetail, { CREDITS_URL as URL, SentMessages, saveBlob } from "@/pages/admin/CreditDetail";
 import CreditCampaigns from "@/pages/admin/CreditCampaigns";
 import CreditImport from "@/pages/admin/CreditImport";
-import { ClientsView, CREDIT_FILTERS, CreditsView, Due, given, Paid, useExport } from "@/pages/admin/CreditLists";
+import { CreditOrder, ClientsView, CREDIT_FILTERS, CreditsView, Due, given, Paid, useExport } from "@/pages/admin/CreditLists";
 import CreditStats from "@/pages/admin/CreditStats";
 import DirectCredit from "@/pages/admin/DirectCredit";
 import { notifFailures, notifSentVia, waPhone } from "@/pages/admin/orderUtils";
@@ -156,12 +156,13 @@ function ClientNotice({ c, onSent }) {
   );
 }
 
-function ClientFile({ id, onClose, onOpen, onEdit, onGone, onCredit }) {
+function ClientFile({ me, id, onClose, onOpen, onEdit, onGone, onCredit }) {
   const api = useAuthedApi();
   const save = useExport();
   const [c, setC] = useState(null);
   const [shown, setShown] = useState("ouvert"); // ouvert | soldee | "" (all)
-  useEffect(() => { api("get", `${URL}/clients/${id}`).then(setC).catch((e) => { toast.error(apiError(e)); onClose(); }); }, [api, id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const load = useCallback(() => api("get", `${URL}/clients/${id}`).then(setC).catch((e) => { toast.error(apiError(e)); onClose(); }), [api, id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [load]);
   const statement = async () => { try { saveBlob(await api("get", `${URL}/clients/${id}/statement`, undefined, { responseType: "blob" }), `releve-${c.name}-${todayTn()}.pdf`); } catch { toast.error("Relevé indisponible"); } };
   const remove = async () => {
     if (!window.confirm(`Supprimer la fiche de ${c.name} ?`)) return;
@@ -197,16 +198,16 @@ function ClientFile({ id, onClose, onOpen, onEdit, onGone, onCredit }) {
         {groups.map(([k, l, test]) => <button key={k} type="button" className={`pill pill-sm ${shown === k ? "active" : ""}`} aria-pressed={shown === k} onClick={() => setShown(k)} data-testid={`credit-client-show-${k || "tous"}`}>{l}<span className="pill-count">{c.credits.filter(test).length}</span></button>)}
       </div>
       <div className="overflow-x-auto mb-4"><table className="table" data-testid="credit-client-credits">
-        <thead><tr><th>Crédit</th><th>État</th><th>Échéance</th><th className="text-right">Montant</th><th className="text-right">Réglé</th><th className="text-right">Reste</th></tr></thead>
+        <thead><tr><th>Crédit</th><th>Commande</th><th>État</th><th>Échéance</th><th className="text-right">Montant</th><th className="text-right">Réglé</th><th className="text-right">Reste</th></tr></thead>
         <tbody>
           {list.map((x) => (
             <tr key={x.id} className="user-row" onClick={() => onOpen(x.id)}>
-              <td><button className="mono y">{x.number}</button><div className="meta">{x.order_number || x.article}</div></td><td><span className={`status ${CREDIT_TONES[x.status]}`}>{CREDIT_STATUS_LABELS[x.status]}</span></td>
+              <td><button className="mono y">{x.number}</button></td><td><CreditOrder c={x} me={me} onChanged={load} /></td><td><span className={`status ${CREDIT_TONES[x.status]}`}>{CREDIT_STATUS_LABELS[x.status]}</span></td>
               <td><Due x={x} none={x.status === "active" ? "Sans date fixée" : "—"} /></td><td className="mono text-right whitespace-nowrap">{tnd(x.amount)}</td>
               <td className="mono text-right whitespace-nowrap"><Paid paid={x.paid} total={x.amount - x.waived} /></td><td className="mono text-right whitespace-nowrap"><b>{tnd(x.balance)}</b></td>
             </tr>
           ))}
-          {!list.length && <tr><td colSpan={6} className="meta text-center" style={{ padding: 18 }}>{!c.credits.length ? "Aucun crédit." : shown === "ouvert" ? "Aucun crédit en cours. Les autres sont dans « Tous »." : "Aucun crédit soldé."}</td></tr>}
+          {!list.length && <tr><td colSpan={7} className="meta text-center" style={{ padding: 18 }}>{!c.credits.length ? "Aucun crédit." : shown === "ouvert" ? "Aucun crédit en cours. Les autres sont dans « Tous »." : "Aucun crédit soldé."}</td></tr>}
         </tbody>
       </table></div>
       <ClientNotice c={c} onSent={setC} />
@@ -354,7 +355,7 @@ export default function AdminCredits({ me, view, onView, openId = "", onTodo }) 
         <span><BellRing size={14} className="inline" /> <b>{data.due_clients} client{data.due_clients > 1 ? "s ont" : " a"}</b> une échéance venue, aujourd'hui ou en retard.</span>
         <button type="button" className="btn btn-primary btn-sm" onClick={() => onView("campaigns")} data-testid="credit-due-campaign">Préparer la relance</button></div>}
       <div className="flex gap-2 flex-wrap mb-4">{viewsOf("credits", me).map(([k, l]) => <button key={k} className={`pill pill-sm ${view === k ? "active" : ""}`} onClick={() => onView(k)} data-testid={`credit-view-${k}`}>{l}</button>)}</div>
-      {view === "credits" && <CreditsView data={data} f={f} setF={setF} onOpen={openCredit} onNew={() => setCreating({})} onImport={() => setImporting(true)} />}
+      {view === "credits" && <CreditsView me={me} onChanged={changed} data={data} f={f} setF={setF} onOpen={openCredit} onNew={() => setCreating({})} onImport={() => setImporting(true)} />}
       {view === "clients" && <ClientsView version={version} onClient={openClient} onNew={() => setForm({})} />}
       {view === "allowed" && <Allowed version={version} areas={data.settings.open_areas} onClient={openClient} onForm={(client) => setForm({ client })} onChanged={changed} />}
       {view === "campaigns" && <CreditCampaigns version={version} onClient={openClient} onSent={changed} />}
@@ -362,8 +363,8 @@ export default function AdminCredits({ me, view, onView, openId = "", onTodo }) 
       {view === "settings" && <Settings settings={data.settings} onSaved={changed} />}
       {creating && <NewCredit client={creating.client} defaultLimit={data.settings.default_limit} onClose={() => setCreating(null)} onCreated={(id) => { setCreating(null); changed(); openCredit(id); }} />}
       {importing && <Modal title="Importer des crédits" onClose={() => setImporting(false)} testid="credit-import-modal"><CreditImport onDone={() => { setImporting(false); changed(); }} /></Modal>}
-      {open && <CreditDetail key={open} id={open} onClose={close} onChanged={changed} onClient={openClient} canDelete={can(me, "credits.delete")} />}
-      {file && <ClientFile key={file} id={file} onClose={() => setFile("")} onOpen={openCredit} onEdit={edit} onGone={() => { setFile(""); changed(); }} onCredit={(client) => { setFile(""); setCreating({ client }); }} />}
+      {open && <CreditDetail me={me} key={open} id={open} onClose={close} onChanged={changed} onClient={openClient} canDelete={can(me, "credits.delete")} />}
+      {file && <ClientFile me={me} key={file} id={file} onClose={() => setFile("")} onOpen={openCredit} onEdit={edit} onGone={() => { setFile(""); changed(); }} onCredit={(client) => { setFile(""); setCreating({ client }); }} />}
       {form && <ClientForm client={form.client} onClose={() => setForm(null)} onSaved={(id) => { setForm(null); changed(); setFile(id); }} />}
     </div>
   );

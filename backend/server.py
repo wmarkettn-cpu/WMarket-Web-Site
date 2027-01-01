@@ -3548,6 +3548,15 @@ async def undo_collection(lot_id: str, admin: dict = Depends(finance_only)):
     return {"count": count}
 
 
+@api_router.get("/admin/finance/orders/{order_id}/money")
+async def order_money(order_id: str, _: dict = Depends(finance_only)):
+    """Is the money of this order recorded in the finances, and where?"""
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    return await settlements.money_of(db, o)
+
+
 @api_router.post("/admin/finance/orders/{order_id}/collected")
 async def order_collected(order_id: str, body: CollectedIn, admin: dict = Depends(finance_only)):
     """Money of an order the carrier does not transport (taken at the shop, delivered by hand), or its cancellation."""
@@ -4134,7 +4143,7 @@ async def credit_client_file(client_id: str) -> dict:
     c = await credits.get_client(db, client_id)
     rows = await credits.find(db, today_tn(), client_id=client_id)
     reach, m = await credit_client_reach(c), credits.summary(c, rows)
-    return {**c, **credits.client_figures(rows, today_tn()), **await credits.standing(db, c), "credits": [credits.light(v) for v in rows], "messages": c.get("messages", []),
+    return {**c, **credits.client_figures(rows, today_tn()), **await credits.standing(db, c), "credits": await credits.with_orders(db, [credits.light(v) for v in rows]), "messages": c.get("messages", []),
             "summary": m and m["text"], "reach": {**reach, "chat": bool(reach["chat"])}}
 
 

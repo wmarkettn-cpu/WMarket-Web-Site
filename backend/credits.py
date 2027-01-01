@@ -31,10 +31,10 @@ from pymongo.errors import DuplicateKeyError
 
 try:
     from backend.risk import phone_key
-    from backend.settlements import RETURNED, cash_due, day, money, now_iso
+    from backend.settlements import RETURNED, cash_due, day, money, now_iso, money_of
 except ModuleNotFoundError:
     from risk import phone_key
-    from settlements import RETURNED, cash_due, day, money, now_iso
+    from settlements import RETURNED, cash_due, day, money, now_iso, money_of
 
 STATUSES = {"demande": "En attente", "active": "En cours", "soldee": "Soldé", "refusee": "Refusé", "annulee": "Annulé"}
 METHODS = {"especes": "Espèces", "carte": "Carte bancaire", "virement": "Virement", "cheque": "Chèque", "mobile": "Paiement mobile", "autre": "Autre"}
@@ -855,6 +855,14 @@ def light(v: dict) -> dict:
     return {k: x for k, x in v.items() if k not in ("history", "documents", "messages", "payments", "installments")}
 
 
+async def with_orders(db, rows: List[dict]) -> List[dict]:
+    """Each credit with its order in short: {id, status, total, units, names}; None without an order, or when it was deleted."""
+    found = {o["id"]: {"id": o["id"], "status": o["status"], "total": o["total"], "units": sum(i["qty"] for i in o["items"]), "names": [i["name"] for i in o["items"]][:3]}
+             async for o in db.orders.find({"id": {"$in": [v["order_id"] for v in rows if v.get("order_id")]}},
+                                           {"_id": 0, "id": 1, "status": 1, "total": 1, "items.qty": 1, "items.name": 1})}
+    return [{**v, "order": found.get(v.get("order_id"))} for v in rows]
+
+
 def statistics(rows: List[dict], today: str, start: str = "", end: str = "") -> dict:
     """by_month: the months of the period, three years at most; without a start, the last twelve."""
     granted = [c for c in rows if c["status"] in ("active", "soldee")]
@@ -942,7 +950,7 @@ async def overview(db, today: str, status: str = "", q: str = "", sort: str = ""
     counts = {k: sum(1 for c in fitting if has_status(c, k)) for k in (*STATUSES, "ouvert", "retard")}
     shown = [c for c in fitting if has_status(c, status)]
     asked = sum(1 for c in rows if c["status"] == "demande")
-    return {"items": [light(c) for c in shown[:500]], "total": len(shown), "hidden": len(fitting) - len(shown), "counts": counts,
+    return {"items": await with_orders(db, [light(c) for c in shown[:500]]), "total": len(shown), "hidden": len(fitting) - len(shown), "counts": counts,
             "totals": {k: money(sum(c[k] for c in shown)) for k in ("amount", "paid", "balance", "late_amount")},
             "due_clients": len({c["client_id"] for c in rows if DUE["venue"](c, today)}),
             "stats": {**statistics(shown, today), "asked": sum(1 for c in shown if c["status"] == "demande")},
@@ -959,7 +967,8 @@ async def detail(db, c: dict, today: str) -> dict:
     client = await get_client(db, c["client_id"])
     client.pop("messages", None)
     order = await db.orders.find_one({"id": c["order_id"]}, {**ORDER_FIELDS, "items": 1})
-    return {**view(c, today), "client": {**client, **await standing(db, client)}, "order": order and {**order, "cash_due": cash_due(order)}}
+    return {**view(c, today), "client": {**client, **await standing(db, client)},
+            "order": order and {**order, "cash_due": cash_due(order), "money": await money_of(db, order)}}
 
 
 # ---------- Message about all the credits of a client ----------

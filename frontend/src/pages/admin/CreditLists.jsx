@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Download, FileText, Plus, RotateCcw, Search, Upload } from "lucide-react";
-import { useAuthedApi, apiError, fmtDate, tnd, todayTn, CREDIT_STATUS_LABELS, CREDIT_TONES } from "@/lib/api";
+import { useAuthedApi, apiError, fmtDate, tnd, todayTn, CREDIT_STATUS_LABELS, CREDIT_TONES, STATUS_LABELS } from "@/lib/api";
+import OrderLink from "@/pages/admin/OrderLink";
 import SortTh from "@/pages/admin/SortTh";
 import { CREDITS_URL as URL, saveBlob } from "@/pages/admin/CreditDetail";
 import { timeAgo } from "@/pages/admin/orderUtils";
@@ -11,6 +12,14 @@ export const AGES = { "1-30": "1 à 30 jours", "31-60": "31 à 60 jours", "61-90
 export const CREDIT_FILTERS = { status: "ouvert", q: "", due: "", age: "", kind: "", start: "", end: "", least: "", sort: "due" };
 const DUES = { venue: "Échéance venue", aujourdhui: "Aujourd'hui", 7: "Sous 7 jours", 30: "Sous 30 jours", sans_date: "Sans date fixée" };
 const SITUATIONS = { doit: "Doivent de l'argent", venue: "Échéance venue", retard: "En retard", semaine: "Échéance venue ou sous 7 jours", sans_date: "Doivent sans date fixée", plafond: "Plafond dépassé", bloque: "Crédit bloqué", zero: "Ne doivent rien" };
+
+/** The order of a credit, in a list: its number opens it. */
+export const CreditOrder = ({ c, me, onChanged }) => (!c.order_number ? <span className="meta">{c.article || "—"}</span> : <>
+  <OrderLink id={c.order?.id} number={c.order_number} me={me} onChanged={onChanged} />{" "}
+  {c.order ? <span className={`status ${c.order.status}`}>{STATUS_LABELS[c.order.status]}</span> : <span className="meta">supprimée</span>}
+  {c.order && <div className="meta">{tnd(c.order.total)} · {c.order.units} article{c.order.units > 1 ? "s" : ""}</div>}
+  {c.order && <div className="meta truncate" style={{ maxWidth: 230 }} title={c.order.names.join(", ")}>{c.order.names.join(", ")}</div>}
+</>);
 
 /** Only the filters in use go to the server. */
 export const given = (f) => Object.fromEntries(Object.entries(f).filter(([, v]) => v !== ""));
@@ -48,7 +57,7 @@ const Select = ({ value, onChange, label, options, testid }) => (
 const Hidden = ({ n, what, onShow }) => n > 0 && <div className="meta mt-3" data-testid="credit-hidden">{n} {what} <button type="button" className="y" style={{ textDecoration: "underline" }} onClick={onShow}>Tout afficher</button></div>;
 
 /** `data`: credits.overview for the filters `f`. */
-export function CreditsView({ data, f, setF, onOpen, onNew, onImport }) {
+export function CreditsView({ data, f, setF, onOpen, onNew, onImport, me, onChanged }) {
   const save = useExport();
   const { counts, items, totals } = data;
   const set = (k) => (v) => setF({ ...f, [k]: v });
@@ -80,11 +89,12 @@ export function CreditsView({ data, f, setF, onOpen, onNew, onImport }) {
       </div>
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
         <table className="table" data-testid="credit-table">
-          <thead><tr><SortTh k="number" {...th}>Crédit</SortTh><SortTh k="client" {...th}>Client</SortTh><th>État</th><SortTh k="due" {...th}>Échéance</SortTh><SortTh k="amount" right {...th}>Montant</SortTh><SortTh k="paid" right {...th}>Réglé</SortTh><SortTh k="balance" right {...th}>Reste</SortTh></tr></thead>
+          <thead><tr><SortTh k="number" {...th}>Crédit</SortTh><th>Commande</th><SortTh k="client" {...th}>Client</SortTh><th>État</th><SortTh k="due" {...th}>Échéance</SortTh><SortTh k="amount" right {...th}>Montant</SortTh><SortTh k="paid" right {...th}>Réglé</SortTh><SortTh k="balance" right {...th}>Reste</SortTh></tr></thead>
           <tbody>
             {items.map((c) => (
               <tr key={c.id} className="user-row" onClick={() => onOpen(c.id)} data-testid={`credit-row-${c.number}`}>
-                <td><button className="mono y" style={{ fontWeight: 700 }}>{c.number}</button><div className="meta">{c.order_number || c.article}</div><div className="meta">{fmtDate(c.created_at)}</div></td>
+                <td><button className="mono y" style={{ fontWeight: 700 }}>{c.number}</button><div className="meta">{fmtDate(c.created_at)}</div></td>
+                <td data-testid={`credit-order-${c.number}`}><CreditOrder c={c} me={me} onChanged={onChanged} /></td>
                 <td>{c.client_name}<div className="meta mono">{c.client_phone || "Téléphone à compléter"}</div></td>
                 <td><span className={`status ${CREDIT_TONES[c.status]}`}>{CREDIT_STATUS_LABELS[c.status]}</span></td>
                 <td><Due x={c} none={c.status === "active" ? "Sans date fixée" : "—"} /></td>
@@ -94,9 +104,9 @@ export function CreditsView({ data, f, setF, onOpen, onNew, onImport }) {
                   <td className="mono text-right whitespace-nowrap"><b>{tnd(c.balance)}</b></td></>}
               </tr>
             ))}
-            {!items.length && <tr><td colSpan={7} className="meta text-center" style={{ padding: 24 }}>Aucun crédit ne correspond.</td></tr>}
+            {!items.length && <tr><td colSpan={8} className="meta text-center" style={{ padding: 24 }}>Aucun crédit ne correspond.</td></tr>}
           </tbody>
-          {items.length > 0 && <tfoot><tr data-testid="credit-totals"><td colSpan={4}>Total · {data.total} crédit{data.total > 1 ? "s" : ""}{totals.late_amount > 0 && ` · ${tnd(totals.late_amount)} en retard`}</td>{[totals.amount, totals.paid, totals.balance].map((n, i) => <td key={i} className="mono text-right whitespace-nowrap">{tnd(n)}</td>)}</tr></tfoot>}
+          {items.length > 0 && <tfoot><tr data-testid="credit-totals"><td colSpan={5}>Total · {data.total} crédit{data.total > 1 ? "s" : ""}{totals.late_amount > 0 && ` · ${tnd(totals.late_amount)} en retard`}</td>{[totals.amount, totals.paid, totals.balance].map((n, i) => <td key={i} className="mono text-right whitespace-nowrap">{tnd(n)}</td>)}</tr></tfoot>}
         </table>
       </div>
       {data.total > items.length && <div className="meta mt-3">{items.length} crédits affichés sur {data.total} : affine la recherche, ou exporte la liste.</div>}

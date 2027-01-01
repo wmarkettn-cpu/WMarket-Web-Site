@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, Ban, CalendarClock, Check, Download, FileText, Link2, MessageCircle, Paperclip, Percent, Phone, Plus, Receipt, Send, Trash2, X } from "lucide-react";
-import { useAuthedApi, apiError, fmtDate, fmtDateTime, tnd, todayTn, CREDIT_DOC_LABELS, CREDIT_ROW_LABELS, CREDIT_ROW_TONES, CREDIT_STATUS_LABELS, CREDIT_TONES, PAYMENT_LABELS, STATUS_LABELS } from "@/lib/api";
+import { useAuthedApi, apiError, fmtDate, fmtDateTime, imgUrl, tnd, todayTn, CREDIT_DOC_LABELS, CREDIT_ROW_LABELS, CREDIT_ROW_TONES, CREDIT_STATUS_LABELS, CREDIT_TONES, PAYMENT_LABELS, STATUS_LABELS } from "@/lib/api";
 import { OrderPicker } from "@/pages/admin/AttachCredit";
+import { MoneyState } from "@/pages/admin/CollectPanel";
+import OrderLink from "@/pages/admin/OrderLink";
+import ProductLink from "@/pages/admin/ProductLink";
 import CreditPlan, { milli, newPlan, planBody } from "@/pages/admin/CreditPlan";
 import { notifFailures, notifSentVia, waPhone } from "@/pages/admin/orderUtils";
 
@@ -149,7 +152,7 @@ function Messages({ c, act }) {
 }
 
 /** One credit, from the request to the last payment. */
-export default function CreditDetail({ id, onClose, onChanged, onClient, canDelete = false }) {
+export default function CreditDetail({ me, id, onClose, onChanged, onClient, canDelete = false }) {
   const api = useAuthedApi();
   const [c, setC] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -164,6 +167,7 @@ export default function CreditDetail({ id, onClose, onChanged, onClient, canDele
     return () => window.removeEventListener("keydown", esc);
   }, [onClose]);
 
+  const orderChanged = () => { load(); onChanged(); }; // from its window, opened over this one
   const run = async (fn, done) => {
     setBusy(true);
     try {
@@ -221,7 +225,7 @@ export default function CreditDetail({ id, onClose, onChanged, onClient, canDele
       <div className="overlay" onClick={onClose} />
       <aside className="drawer order-drawer" data-testid="credit-detail">
         <div className="drawer-head">
-          <div><h3 className="mono y">{c?.number || "…"}</h3>{c && <div className="meta">{[c.order_number && `Commande ${c.order_number}`, c.article].filter(Boolean).join(" · ")} · {fmtDate(c.created_at)}</div>}</div>
+          <div><h3 className="mono y">{c?.number || "…"}</h3>{c && <div className="meta">{c.order_number && <>Commande <OrderLink id={c.order?.id} number={c.order_number} me={me} onChanged={orderChanged} /> · </>}{c.article && `${c.article} · `}{fmtDate(c.created_at)}</div>}</div>
           <div className="flex gap-2">
             {canDelete && c && <button className="icon-btn" disabled={busy} onClick={erase} title="Supprimer le crédit (super admin)" data-testid="credit-delete"><Trash2 size={16} /></button>}
             <button className="icon-btn" onClick={onClose} title="Fermer"><X size={16} /></button>
@@ -232,7 +236,6 @@ export default function CreditDetail({ id, onClose, onChanged, onClient, canDele
             <div className="flex gap-2 items-center flex-wrap">
               <span className={`status ${CREDIT_TONES[c.status]}`} data-testid="credit-status">{CREDIT_STATUS_LABELS[c.status]}</span>
               {c.late_amount > 0 && <span className="status risk-high"><AlertTriangle size={11} className="inline" /> {tnd(c.late_amount)} en retard de {c.late_days} jour{c.late_days > 1 ? "s" : ""}</span>}
-              {c.order?.status && <span className="meta">Commande : {STATUS_LABELS[c.order.status]}</span>}
             </div>
 
             {["active", "soldee"].includes(c.status) && (
@@ -246,6 +249,26 @@ export default function CreditDetail({ id, onClose, onChanged, onClient, canDele
             {panel === "order" && !c.order_id && <OrderPicker c={c} onPick={(o, other_client) => act("order", { order_id: o.id, other_client }, `Crédit rattaché à ${o.number}`)} />}
             {c.waived > 0 && <div className="meta mt-2">Remises accordées : {tnd(c.waived)}</div>}
             {c.status === "refusee" && <div className="od-note mt-3">Motif du refus : {c.refusal}</div>}
+
+            {c.order_number && <>
+              <h4 className="od-title">Commande</h4>
+              <div className="od-box" data-testid="credit-order">
+                {!c.order ? <div className="meta">La commande {c.order_number} a été supprimée.</div> : <>
+                  <div className="flex gap-2 items-center flex-wrap"><OrderLink id={c.order.id} number={c.order.number} me={me} onChanged={orderChanged} /><span className={`status ${c.order.status}`}>{STATUS_LABELS[c.order.status]}</span><span className="meta">{fmtDate(c.order.created_at)}</span></div>
+                  {c.order.items.map((i, k) => (
+                    <div key={k} className="flex gap-3 items-center py-2 border-b border-[var(--ligne)]">
+                      <img src={imgUrl(i.image)} alt="" className="w-10 h-10 object-cover rounded-sm" />
+                      <div className="flex-1 min-w-0 text-sm"><ProductLink id={i.product_id}>{i.name}</ProductLink><div className="meta">{[i.option, `${i.qty} × ${tnd(i.price)}`, i.returned_qty > 0 && `${i.returned_qty} retourné(s)`].filter(Boolean).join(" · ")}</div></div>
+                      <span className="mono text-sm">{tnd(Math.round(i.price * i.qty * 1000) / 1000)}</span>
+                    </div>
+                  ))}
+                  <div className="line mt-2"><span>Total de la commande</span><b>{tnd(c.order.total)}</b></div>
+                  {c.order.credit && <div className="line"><span>Payé à crédit</span><span>−{tnd(c.order.credit.amount)}</span></div>}
+                  {c.order.credit && <div className="line"><span>Hors crédit</span><span>{tnd(c.order.cash_due)}</span></div>}
+                  <div className="mt-2"><MoneyState m={c.order.money} /></div>
+                </>}
+              </div>
+            </>}
 
             <h4 className="od-title">Client</h4>
             <div className="od-box">

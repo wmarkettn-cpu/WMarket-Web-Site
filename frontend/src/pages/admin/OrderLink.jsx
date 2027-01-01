@@ -30,8 +30,10 @@ export default function OrderLink({ id, number, me, onChanged }) {
   };
   return (
     <>
-      <button type="button" className="mono y underline" disabled={busy} onClick={open} title="Ouvrir la commande" data-testid={`order-link-${number}`}>{number}</button>
-      {order && createPortal(<OrderWindow first={order} me={me} onClose={() => setOrder(null)} onChanged={onChanged} />, document.body)}
+      <button type="button" className="mono y underline" disabled={busy} onClick={(e) => { e.stopPropagation(); open(); }} title="Ouvrir la commande" data-testid={`order-link-${number}`}>{number}</button>
+      {order && createPortal(
+        // over a dialog too (70 at most); a click inside is not one on the row the link is in
+        <div style={{ position: "relative", zIndex: 75 }} onClick={(e) => e.stopPropagation()}><OrderWindow first={order} me={me} onClose={() => setOrder(null)} onChanged={onChanged} /></div>, document.body)}
     </>
   );
 }

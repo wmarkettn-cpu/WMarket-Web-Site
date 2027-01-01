@@ -313,8 +313,11 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
               <button className="btn btn-ghost btn-sm mt-2" aria-expanded={attaching} onClick={() => setAttaching(!attaching)} data-testid="admin-order-attach-credit"><Link2 size={13} /> Rattacher un crédit existant</button>)}
             {attaching && !o.credit && <CreditPicker order={o} onAttached={(credit) => { setAttaching(false); onUpdated({ ...o, credit }); }} />}
             {can(me, "orders.discount") && <DiscountPanel key={`d-${o.id}`} order={o} onUpdated={onUpdated} />}
-            {can(me, "finance.view") && <CollectPanel key={o.id} order={o} notify={notifyClient} onUpdated={onUpdated} />}
           </div>
+
+          {can(me, "finance.view") && o.status !== "annulee" && <>
+            <h4 className="od-title">Encaissement</h4>
+            <CollectPanel key={o.id} order={o} notify={notifyClient} onUpdated={onUpdated} /></>}
 
           {/* Loyalty points */}
           <h4 className="od-title">Fidélité</h4>
