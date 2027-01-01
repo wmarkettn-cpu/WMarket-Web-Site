@@ -46,7 +46,7 @@ PERMISSION_LABELS = {
     "settings.manage": "Paramètres du site (thème, apparence)",
     "loyalty.settings": "Règles du programme de fidélité (paliers, seuil)",
     "carrier.config": "Configuration du transporteur (token, options)",
-    "orders.delete": "Supprimer définitivement une commande et ses dépendances",
+    "orders.delete": "Supprimer définitivement une commande et ses dépendances, ou une précommande",
     "credits.delete": "Supprimer définitivement un crédit et ses paiements",
 }
 PERMISSIONS = {
@@ -70,7 +70,7 @@ AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.s
                  "category.create", "category.update", "category.delete",
                  "credit.client_message", "credit.campaign", "credit.create", "credit.attach", "credit.detach", "credit.accept", "credit.refuse", "credit.plan", "credit.payment", "credit.payment_cancel", "credit.waive", "credit.cancel", "credit.delete",
                  "credit.file_delete", "credit.client", "credit.settings", "credit.import",
-                 "preorder.create", "preorder.status", "preorder.note", "preorder.offer", "preorder.items", "preorder.pricing",
+                 "preorder.create", "preorder.status", "preorder.note", "preorder.offer", "preorder.items", "preorder.pricing", "preorder.delete",
                  "whatsapp.command_denied", "whatsapp.delete")
 SEEN_EVERY = timedelta(minutes=10)
 SORTS = ("new", "old", "name", "orders", "spent", "active")

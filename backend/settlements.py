@@ -231,7 +231,7 @@ async def moneys_of(db, orders: List[dict]) -> Dict[str, dict]:
         p = parcel(done, o, cfg)
         if done.get("settlement_id"):
             doc = docs.get(done["settlement_id"], {})
-            return {**out, "state": "verse", "date": doc.get("date"), "reference": doc.get("reference", ""), "amount": p["amount"]}
+            return {**out, "state": "verse", "date": doc.get("date"), "reference": doc.get("reference", ""), "amount": p["amount"], "shipment_id": p["id"]}
         return {**out, "state": "a_recevoir", "date": p["date"], "amount": p["amount"], "fee": p["fee"], "shipment_id": p["id"]}
     return {o["id"]: one(o) for o in orders}
 
@@ -292,6 +292,16 @@ async def delete(db, settlement_id: str) -> Optional[dict]:
     if doc:
         await db.shipments.update_many({"settlement_id": settlement_id}, {"$unset": {"settlement_id": ""}})
     return doc
+
+
+async def take_out(db, shipment_id: str) -> bool:
+    """One parcel put in a settlement by mistake: it is due again, and the gap of the others does not move."""
+    s = await db.shipments.find_one({"id": shipment_id, "settlement_id": {"$nin": [None, ""]}}, {"_id": 0, "id": 1, "settlement_id": 1})
+    if not s:
+        return False
+    await remove_parcels(db, [s])
+    await db.shipments.update_one(s, {"$unset": {"settlement_id": ""}})
+    return True
 
 
 async def remove_parcels(db, shipments: List[dict]) -> float:

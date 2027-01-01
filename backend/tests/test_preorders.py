@@ -281,3 +281,33 @@ def test_screenshot_route(api, monkeypatch):
     assert len(seen) == 2
     codes = [send(png).status_code for _ in range(server.link_reader.PER_MINUTE)]
     assert codes[-1] == 429
+
+
+def test_super_admin_deletes_a_preorder(api):
+    boss = {"user_id": "s1", "email": "boss@x.tn", "role": "superadmin"}
+    def delete(w, seen, code=200, who=boss):
+        return ok(api.as_(who).delete(f"/api/admin/preorders/{w['id']}", params={"status": seen}), code)
+    p = api.product(stock=0)
+    w, d = quote(api), ask(api, p)
+    o = offer(api, w)
+    for who in (CLIENT, PREP, ADMIN):
+        delete(w, "offre", 403, who)
+    delete(w, "x", 422)
+    answer(api, w, o)
+    delete(w, "offre", 409)  # accepted while the page was open
+    assert delete(w, "acceptee") == {"deleted": w["number"]}
+    delete(w, "acceptee", 404)
+    w = quote(api)
+    offer(api, w)
+    mine = lambda: [n for n in ok(api.as_(CLIENT).get("/api/v1/notifications"))["items"] if n.get("order_number") == w["number"]]
+    assert mine()
+    delete(w, "offre")
+    assert not mine() and [x["id"] for x in ok(api.get("/api/preorders/me"))] == [d["id"]]
+    delete(d, "en_attente")
+    d = ask(api, p)  # the client can ask again
+    api.set("products", {"id": p["id"]}, {"stock": 3})
+    made = order(api, d, (p["id"], 1), confirm=True)
+    delete(d, "convertie")  # its order stays, and its stock too
+    assert [x["number"] for x in ok(api.as_(ADMIN).get("/api/admin/orders"))] == [made["number"]] and api.stock(p["id"]) == 2
+    log = [e for e in ok(api.as_(boss).get("/api/admin/audit", params={"action": "preorder.delete"}))["items"]]
+    assert len(log) == 4 and log[0]["details"]["order"] == made["number"] and log[0]["details"]["label"].startswith(d["number"])

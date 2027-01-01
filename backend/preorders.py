@@ -118,6 +118,16 @@ async def change(db, doc: dict, status: str, by: str, fields: Optional[dict] = N
     return out
 
 
+async def delete(db, preorder_id: str, status: str) -> dict:
+    """Removes the request for good. Refused (409) when it is no longer in the `status` that was on screen: the client may just have accepted
+    its offer. The order created from it, if any, stays as it is."""
+    doc = await db.preorders.find_one_and_delete({"id": preorder_id, "status": status}, projection={"_id": 0})
+    if not doc:
+        await get(db, preorder_id)  # 404 when it is already gone
+        raise HTTPException(status_code=409, detail="La précommande a changé entre-temps, recharge la page")
+    return doc
+
+
 # ---------- Carts of other sites ----------
 def site_of(url: str) -> str:
     try:

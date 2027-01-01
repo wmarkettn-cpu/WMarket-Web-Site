@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Check, ChevronDown, ChevronUp, ClipboardPaste, Download, Settings2, Trash2, Undo2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronUp, ClipboardPaste, Download, Settings2, Trash2 } from "lucide-react";
 import { useAuthedApi, apiError, fmtDate, tnd, todayTn, PAYMENT_LABELS } from "@/lib/api";
 import { CreditLeft, GridBar, HiddenTicks, add, byMonth, useGrid } from "@/pages/admin/Grid";
+import { UncollectDialog } from "@/pages/admin/CollectPanel";
 import OrderLink from "@/pages/admin/OrderLink";
 import ReadyProducts from "@/pages/admin/ReadyProducts";
 import SortTh from "@/pages/admin/SortTh";
@@ -108,6 +109,7 @@ export default function AdminSettlements({ me }) {
   const [h, setH] = useState({ date: todayTn(), fees: "", note: "" }); // lot of orders without carrier
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState(null);
+  const [undoing, setUndoing] = useState(null); // {id, number} of the order whose money is being deleted
   const [method, setMethod] = useState("especes"); // of the orders collected by hand
   const [ready, setReady] = useState(null); // products sold, to be cashed in
   const loadReady = useCallback(() => api("get", "/admin/closings").then(setReady).catch((e) => toast.error(apiError(e))), [api]);
@@ -168,10 +170,8 @@ export default function AdminSettlements({ me }) {
       await load();
     });
   };
-  const undoLot = (g) => window.confirm(`Annuler l'encaissement de ce lot (${lotSize(g.lot)} commande(s)) ? Ses frais sont retirés aussi.`)
-    && run(async () => { await api("delete", `/admin/finance/collections/${g.lot}`); toast.success("Encaissement du lot annulé"); await load(); });
-  const uncollect = (o) => window.confirm(`Annuler l'encaissement de ${o.order_number} ?`)
-    && run(async () => { await api("post", `/admin/finance/orders/${o.order_id}/collected`, { collected: false }); toast.success("Encaissement annulé"); await load(); });
+  const undoLot = (g) => window.confirm(`Supprimer l'encaissement de ce lot (${lotSize(g.lot)} commande(s)) ? Ses frais sont retirés aussi.`)
+    && run(async () => { await api("delete", `/admin/finance/collections/${g.lot}`); toast.success("Encaissement du lot supprimé"); await load(); });
   const collect = (o) => run(async () => { await api("post", `/admin/finance/orders/${o.order_id}/collected`, { collected: true, method }); toast.success(`${o.order_number} : encaissée`); await load(); });
   const open = (s) => (detail?.id === s.id ? setDetail(null) : run(async () => setDetail(await api("get", `${URL}/${s.id}`))));
   const remove = (s) => {
@@ -290,12 +290,12 @@ export default function AdminSettlements({ me }) {
               {byLot(collected).map((g) => [g.lot && (
                 <tr key={g.lot} data-testid={`collected-lot-${g.lot}`}><td colSpan={3}><span className="status livree">Lot de {lotSize(g.lot)}</span>{g.orders.length < lotSize(g.lot) && <span className="meta"> dont {g.orders.length} affichée(s)</span>}</td>
                   {[(o) => o.amount, (o) => o.fee, (o) => o.amount - o.fee].map((of, k) => <Sum key={k}><b>{tnd(add(g.orders, of))}</b></Sum>)}
-                  <td className="text-right"><button className="icon-btn sm" disabled={busy} onClick={() => undoLot(g)} title="Annuler l'encaissement du lot" data-testid="collected-lot-undo"><Undo2 size={14} /></button></td></tr>
+                  <td className="text-right"><button className="icon-btn sm" disabled={busy} onClick={() => undoLot(g)} title="Supprimer l'encaissement du lot" data-testid="collected-lot-undo"><Trash2 size={14} /></button></td></tr>
               ), ...g.orders.map((o) => (
                 <tr key={o.order_id}><td style={g.lot ? { paddingLeft: 32 } : undefined}><OrderLink id={o.order_id} number={o.order_number} me={me} onChanged={load} /><div className="meta">{o.client}</div><CreditLeft credit={o.credit} /></td>
                   <td className="whitespace-nowrap">{fmtDate(o.date)}<div className="meta">{o.by}</div></td>
                   <td>{PAYMENT_LABELS[o.method] || "—"}<div className="meta">{o.note}</div></td><Sum>{tnd(o.amount)}</Sum><Sum>{tnd(o.fee)}</Sum><Sum>{tnd(round(o.amount - o.fee))}</Sum>
-                  <td className="text-right">{!g.lot && <button className="icon-btn sm" disabled={busy} onClick={() => uncollect(o)} title="Annuler cet encaissement"><Undo2 size={14} /></button>}</td></tr>
+                  <td className="text-right">{!g.lot && <button className="icon-btn sm" disabled={busy} onClick={() => setUndoing({ id: o.order_id, number: o.order_number })} title="Supprimer cet encaissement" data-testid={`settlement-uncollect-${o.order_number}`}><Trash2 size={14} /></button>}</td></tr>
               ))])}
               {!collected.length && <Nothing cols={7} g={gc}>Rien.</Nothing>}
             </tbody>
@@ -304,6 +304,7 @@ export default function AdminSettlements({ me }) {
         </>
       )}
 
+      {undoing && <UncollectDialog order={undoing} me={me} onClose={() => setUndoing(null)} onDone={() => { setUndoing(null); load(); }} />}
       <h4 className="od-title">Versements reçus{data.settlements.length >= 1000 && <span className="meta"> (les 1000 derniers)</span>}</h4>
       <GridBar g={gs} placeholder="Référence, note…" testid="settlement-history" />
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>

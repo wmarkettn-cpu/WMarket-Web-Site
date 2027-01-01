@@ -349,3 +349,40 @@ def test_an_order_and_its_credit_are_received_at_once(api, shop):  # noqa: F811
     assert (s["amount"], s["fees"], s["gap"]) == (100, 8, 0)
     api.as_(PREP)
     receive(403, cash=True)
+
+
+def test_money_recorded_by_mistake_is_deleted(api, shop):  # noqa: F811
+    credits, o = "/api/admin/credits", shop["second"]
+    c = ok(api.post(credits, json={"order_id": o["id"]}), 201)
+    ok(api.post(f"{credits}/{c['id']}/accept", json={"rev": c["rev"], "amount": 60, "mode": "libre", "notify": False}))
+    url, day = f"/api/admin/finance/orders/{o['id']}/money", server.today_tn()
+
+    def delete(code=200, **kw):
+        return ok(api.request("DELETE", url, json=kw), code)
+    delete(400), delete(409, own=True), delete(409, payments=["x"])
+    ok(api.post(url, json={"date": day, "cash": True, "pickup": True, "credit": 20, "credit_seen": 60}))
+    ok(api.post(url, json={"date": day, "credit": 40, "credit_seen": 40}))
+    first, last = [p["id"] for p in ok(api.get(url))["payments"]]
+    delete(409, own=True, payments=[first, "x"])
+    assert ok(api.get(url))["state"] == "encaissee"  # nothing was written
+    n = delete(own=True, payments=[last], reason="Erreur")
+    m = ok(api.get(url))
+    assert (n["status"], n["cash_collected"], n["total"]) == ("livree", None, o["total"])  # the delivery fee is back
+    assert (m["state"], m["credit"]["rest"], [p["id"] for p in m["payments"]]) == ("aucun", 40, [first])
+    delete(409, own=True), delete(409, payments=[last])  # a double click
+    delete(payments=[first])
+    assert ok(api.get(url))["credit"]["rest"] == 60
+
+    two = [api.order((shop["bag"], 1)) for _ in range(2)]
+    for x in two:
+        api.parcel(x, 2)
+    ids = [p["id"] for p in ok(api.get("/api/admin/finance/settlements"))["parcels"] if p["order_id"] in {x["id"] for x in two}]
+    s = ok(api.post("/api/admin/finance/settlements", json={"date": day, "amount": 200, "fees": 16, "shipment_ids": ids}), 201)
+    url = f"/api/admin/finance/orders/{two[0]['id']}/money"
+    assert ok(api.get(url))["state"] == "verse"
+    delete(own=True)
+    assert ok(api.get(url))["state"] == "a_recevoir"
+    left = next(x for x in ok(api.get("/api/admin/finance/settlements"))["settlements"] if x["id"] == s["id"])
+    assert (left["count"], left["gap"]) == (1, s["gap"])  # the other parcel keeps its settlement
+    api.as_(PREP)
+    delete(403, own=True)

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Search, RefreshCw, X, Phone, MessageCircle, Send, ShoppingBag, Ban, RotateCcw, Check, Plus, ListChecks, Coins } from "lucide-react";
+import { Search, RefreshCw, X, Phone, MessageCircle, Send, ShoppingBag, Ban, RotateCcw, Check, Plus, ListChecks, Coins, Trash2 } from "lucide-react";
 import { useAuthedApi, apiError, can, tnd, fmtDate, fmtDateTime, todayTn, PREORDER_STATUS_LABELS, PREORDER_KIND_LABELS } from "@/lib/api";
 import { PreorderStatus, PreorderItems, CartSummary, OfferTotals } from "@/components/preorder/PreorderParts";
 import CartEditor from "@/components/preorder/CartEditor";
@@ -91,7 +91,7 @@ function ItemsForm({ preorder: p, onSaved, onClose }) {
   );
 }
 
-function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
+function Detail({ preorder: p, onClose, onUpdated, onOrder, onDelete }) {
   const api = useAuthedApi();
   const [note, setNote] = useState(p.admin_note || "");
   const [busy, setBusy] = useState(false);
@@ -133,6 +133,7 @@ function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
             {ready && <button className="btn btn-primary btn-sm" disabled={busy || short} title={short ? "Stock insuffisant pour créer la commande" : undefined} onClick={() => onOrder(p)} data-testid="admin-preorder-order"><ShoppingBag size={13} /> Créer la commande</button>}
             {ready && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => status("terminee")} title="Traitée sans créer de commande" data-testid="admin-preorder-done">Marquer terminée</button>}
             {!["annulee", "convertie", "terminee"].includes(p.status) && <button className="btn btn-ghost btn-sm danger" disabled={busy} onClick={() => status("annulee")} data-testid="admin-preorder-cancel"><Ban size={13} /> Annuler</button>}
+            {onDelete && <button className="btn btn-ghost btn-sm danger" disabled={busy} onClick={() => onDelete(p)} title="Supprimer définitivement (super admin)" data-testid="admin-preorder-delete"><Trash2 size={13} /> Supprimer</button>}
           </div>
           {toAnswer && (
             <div className="od-note mt-3">Ce client n'a pas de compte : envoie-lui l'offre, puis note ici sa réponse.
@@ -213,6 +214,15 @@ export default function AdminPreorders({ me, onTodo }) {
   }, [load]);
 
   const updated = (doc) => { setOpen(doc); load(true); };
+  const remove = async (p) => {
+    const sure = [`Supprimer définitivement la précommande ${p.number} de ${p.customer.full_name} ?`, "Elle disparaît aussi de l'espace du client, et ne peut pas être récupérée.",
+      p.status === "acceptee" && "Attention : le client a accepté l'offre, et aucune commande n'a été créée.", p.order && `La commande ${p.order.number} n'est pas supprimée.`].filter(Boolean).join("\n\n");
+    if (!window.confirm(sure)) return;
+    try { await api("delete", `/admin/preorders/${p.id}`, undefined, { params: { status: p.status } }); toast.success(`Précommande ${p.number} supprimée`); setOpen(null); }
+    catch (e) { toast.error(apiError(e, "Suppression impossible")); }
+    load(true);
+  };
+  const canDelete = can(me, "orders.delete");
   const total = data ? Object.values(data.counts).reduce((a, b) => a + b, 0) : 0;
 
   return (
@@ -239,7 +249,8 @@ export default function AdminPreorders({ me, onTodo }) {
       {data?.items.length === 0 && <div className="empty">Aucune précommande.</div>}
       <div className="grid gap-2">
         {data?.items.map((p) => (
-          <button key={p.id} className="panel text-left" style={{ padding: "14px 16px" }} onClick={() => setOpen(p)} data-testid={`admin-preorder-${p.number}`}>
+          <div key={p.id} className="relative grid">
+          <button className="panel text-left" style={{ padding: canDelete ? "14px 62px 14px 16px" : "14px 16px" }} onClick={() => setOpen(p)} data-testid={`admin-preorder-${p.number}`}>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="mono y" style={{ fontWeight: 700 }}>{p.number}</span>
               <PreorderStatus status={p.status} />
@@ -253,11 +264,13 @@ export default function AdminPreorders({ me, onTodo }) {
             <div className="text-sm mt-1"><b>{p.customer.full_name}</b> · <span className="mono">{p.customer.phone}</span> · <span className="meta">{p.customer.city}</span></div>
             <div className="text-sm mt-1">{p.items.slice(0, 5).map((i) => `${i.name}${i.option ? ` · ${i.option}` : ""} × ${i.qty}`).join(", ")}{p.items.length > 5 && ` et ${p.items.length - 5} autre(s)`}</div>
           </button>
+          {canDelete && <button type="button" className="icon-btn sm" style={{ position: "absolute", right: 14, top: 14 }} onClick={() => remove(p)} title="Supprimer définitivement" aria-label={`Supprimer la précommande ${p.number}`} data-testid={`admin-preorder-delete-${p.number}`}><Trash2 size={14} /></button>}
+          </div>
         ))}
       </div>
       {pricing && <PreorderPricing onClose={closePricing} />}
       {adding && <NewPreorder onClose={() => setAdding(false)} onCreated={(doc) => { setAdding(false); updated(doc); }} />}
-      {open && !ordering && <Detail key={open.id} preorder={open} onClose={() => setOpen(null)} onUpdated={updated} onOrder={setOrdering} />}
+      {open && !ordering && <Detail key={open.id} preorder={open} onClose={() => setOpen(null)} onUpdated={updated} onOrder={setOrdering} onDelete={canDelete ? remove : null} />}
       {ordering && <NewOrder me={me} preorder={ordering} onClose={() => setOrdering(null)} onCreated={() => { setOrdering(null); setOpen(null); load(true); }} />}
     </div>
   );

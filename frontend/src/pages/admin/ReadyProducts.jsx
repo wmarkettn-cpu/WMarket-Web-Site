@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
-import { Banknote, ChevronDown, ChevronRight, X } from "lucide-react";
+import { Banknote, ChevronDown, ChevronRight, Trash2, X } from "lucide-react";
 import ClosingForm from "@/pages/admin/ClosingForm";
-import { CollectForm, MoneyBadge, MoneyState, canCollect } from "@/pages/admin/CollectPanel";
+import { CollectForm, MoneyBadge, MoneyState, UncollectDialog, canCollect, canUncollect } from "@/pages/admin/CollectPanel";
 import { GridBar, HiddenTicks, add, useGrid } from "@/pages/admin/Grid";
 import OrderLink from "@/pages/admin/OrderLink";
 import ProductLink from "@/pages/admin/ProductLink";
@@ -24,6 +24,7 @@ export default function ReadyProducts({ products, orders, me, onChanged }) {
   const [opened, setOpened] = useState(new Set()); // the orders whose details are shown
   const [cashing, setCashing] = useState(false);
   const [paying, setPaying] = useState(null); // the order whose money is being recorded
+  const [undoing, setUndoing] = useState(null); // the order whose money is being deleted
   const rows = products.flatMap((p) => p.ready.rows.map((r) => ({ ...r, key: `${p.id}|${r.order_id}`, p, order: orders[r.order_id] })));
   const g = useGrid(rows, {
     search: (r) => [r.p.name, r.p.sku, r.p.brand, r.p.purchase_order, r.p.supplier, r.number, r.client, r.order?.customer?.phone, r.order?.money.credit?.number], value: () => null,
@@ -91,7 +92,7 @@ export default function ReadyProducts({ products, orders, me, onChanged }) {
                     {[add(sold, (r) => r.qty), tnd(add(sold, (r) => r.amount)), tnd(costOf(sold)), tnd(profitOf(sold))].map((v, i) => <td key={i} className={num} {...toggle}><b>{v}</b></td>)}
                     <td className={num} {...toggle}>{m?.credit ? tnd(m.credit.paid) : "—"}</td><td className={num} {...toggle}>{m?.credit ? tnd(m.credit.rest) : "—"}</td>
                     <td className={num} {...toggle}>{lack > 0 ? <b className="trend-bad">{tnd(lack)}</b> : "—"}</td>
-                    <td className="col-end">{canCollect(m, me) && <button type="button" className="icon-btn sm pay" onClick={() => setPaying(order)} title={collect} aria-label={`${collect} ${name}`} data-testid={`ready-collect-${list[0].number}`}><Banknote size={15} /></button>}</td>
+                    <td className="col-end whitespace-nowrap">{canCollect(m, me) && <button type="button" className="icon-btn sm pay" onClick={() => setPaying(order)} title={collect} aria-label={`${collect} ${name}`} data-testid={`ready-collect-${list[0].number}`}><Banknote size={15} /></button>}{canUncollect(m, me) && <button type="button" className="icon-btn sm ml-1" onClick={() => setUndoing(order)} title="Supprimer l'encaissement" aria-label={`Supprimer l'encaissement de ${name}`} data-testid={`ready-uncollect-${list[0].number}`}><Trash2 size={14} /></button>}</td>
                   </tr>
                   {open && order && <tr data-testid={`ready-details-${list[0].number}`}><td></td><td colSpan={10} style={{ paddingLeft: 26 }}>
                     <div className="meta mb-1"><span className={`status ${order.status}`}>{STATUS_LABELS[order.status]}</span> {[fmtDate(order.created_at), `total ${tnd(order.total)}`, order.customer?.phone].filter(Boolean).join(" · ")}</div>
@@ -120,6 +121,7 @@ export default function ReadyProducts({ products, orders, me, onChanged }) {
         </table>
       </div>
       {cashing && <ClosingForm ids={[...mine]} sales={taken.map((r) => ({ product_id: r.p.id, order_id: r.order_id }))} onClose={() => setCashing(false)} onSaved={() => { setCashing(false); setPicked(new Set()); onChanged(); }} />}
+      {undoing && <UncollectDialog order={undoing} me={me} onClose={() => setUndoing(null)} onDone={() => { setUndoing(null); onChanged(); }} />}
       {paying && <div className="modal"><div className="modal-box" data-testid="ready-collect">
         <div className="modal-head"><h3>Encaisser {paying.number}</h3><button type="button" onClick={() => setPaying(null)} title="Fermer"><X size={20} /></button></div>
         <div style={{ padding: 22 }}><div className="mb-3"><b>{paying.customer?.full_name}</b> <span className="meta">· total {tnd(paying.total)}</span><div className="mt-2"><MoneyState m={paying.money} /></div></div>

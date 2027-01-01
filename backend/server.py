@@ -3017,6 +3017,17 @@ async def set_preorder_status(preorder_id: str, body: PreorderStatusIn, admin: d
     return (await preorders.with_stock(db, [doc]))[0]
 
 
+@api_router.delete("/admin/preorders/{preorder_id}", dependencies=SENSITIVE)
+async def delete_preorder(preorder_id: str, status: Literal[preorders.STATUSES], admin: dict = Depends(require_permission("orders.delete"))):
+    """Deletes a pre-order for good, with the notification of its offer. `status`: the one seen by the person who deletes it."""
+    doc = await preorders.delete(db, preorder_id, status)
+    await notifications.close_offer(db, doc)
+    await log_preorder(admin, "preorder.delete", doc, label=" · ".join([doc["number"], doc["customer"]["full_name"], f"{len(doc['items'])} article(s)"]),
+                       status=doc["status"], customer=doc["customer"], items=[{k: i.get(k) for k in ("name", "option", "qty")} for i in doc["items"][:50]],
+                       **({"order": doc["order"]["number"]} if doc.get("order") else {}))
+    return {"deleted": doc["number"]}
+
+
 @api_router.patch("/admin/preorders/{preorder_id}/note")
 async def set_preorder_note(preorder_id: str, body: AdminNoteIn, admin: dict = Depends(orders_only)):
     doc = await db.preorders.find_one_and_update({"id": preorder_id}, {"$set": {"admin_note": body.note.strip()}},
@@ -3397,6 +3408,13 @@ class OrderMoneyIn(BaseModel):
     notify: bool = False
 
 
+class OrderMoneyUndoIn(BaseModel):
+    """What was recorded by mistake for an order: its own money, payments of its credit."""
+    own: bool = False
+    payments: List[str] = Field(default_factory=list, max_length=100)
+    reason: str = Field(default="", max_length=300)
+
+
 class ExpenseIn(BaseModel):
     date: str = Field(pattern=DATE_RX)
     category: Literal["publicite", "emballage", "loyer", "salaires", "transport", "autre"]
@@ -3593,7 +3611,42 @@ async def order_money(order_id: str, _: dict = Depends(finance_only)):
     o = await db.orders.find_one({"id": order_id}, {"_id": 0})
     if not o:
         raise HTTPException(status_code=404, detail="Commande introuvable")
-    return await settlements.money_of(db, o)
+    m = await settlements.money_of(db, o)
+    paid = (await credits.get(db, m["credit"]["id"]))["payments"] if m["credit"] else []
+    return {**m, "payments": [{k: p.get(k) for k in ("id", "amount", "date", "method")} for p in paid if not p.get("cancelled")]}
+
+
+@api_router.delete("/admin/finance/orders/{order_id}/money")
+async def delete_order_money(order_id: str, body: OrderMoneyUndoIn, admin: dict = Depends(finance_only)):
+    """Deletes what was recorded for an order: its collection by hand, or its parcel in a settlement, and the chosen payments of its credit
+    (crossed out in the credit). The order stays delivered, and can be collected again. Everything is checked before anything is written."""
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    m, chosen = await settlements.money_of(db, o), list(dict.fromkeys(body.payments))
+    changed = HTTPException(status_code=409, detail="L'argent de cette commande a changé entre-temps : recharge la page")
+    if not body.own and not chosen:
+        raise HTTPException(status_code=400, detail="Rien à supprimer")
+    if body.own and m["state"] not in ("encaissee", "verse"):
+        raise changed
+    if chosen:
+        if not users_admin.has(admin, "credits.manage"):
+            raise HTTPException(status_code=403, detail="Accès refusé")
+        there = {p["id"] for p in (await credits.get(db, m["credit"]["id"]))["payments"] if not p.get("cancelled")} if m["credit"] else set()
+        if not set(chosen) <= there:
+            raise changed
+    if body.own and m["state"] == "encaissee":
+        await order_collected(order_id, CollectedIn(collected=False), admin)
+    elif body.own:
+        if not await settlements.take_out(db, m["shipment_id"]):
+            raise changed
+        await users_admin.log(db, admin, "order.collected", order_client(o), {"order_id": order_id, "number": o["number"], "collected": False,
+                                                                              "amount": m["amount"], "settlement": m["reference"]})
+    reason = body.reason.strip()
+    for payment_id in chosen:
+        rev = (await credits.get(db, m["credit"]["id"]))["rev"]
+        await cancel_credit_payment(m["credit"]["id"], payment_id, CreditReasonIn(rev=rev, reason=reason if len(reason) >= 3 else "Encaissement supprimé", notify=False), admin)
+    return with_refs(await db.orders.find_one({"id": order_id}, {"_id": 0}))
 
 
 @api_router.post("/admin/finance/orders/{order_id}/money")
