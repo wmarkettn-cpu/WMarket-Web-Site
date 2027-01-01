@@ -3,7 +3,6 @@ import { toast } from "sonner";
 import { CheckCircle2, Download, Trash2, Undo2, X } from "lucide-react";
 import { ClosingLines } from "@/pages/admin/ClosingForm";
 import { GridBar, byMonth, useGrid } from "@/pages/admin/Grid";
-import ReadyProducts from "@/pages/admin/ReadyProducts";
 import SortTh from "@/pages/admin/SortTh";
 import { downloadCsv } from "@/pages/admin/orderUtils";
 import { useAuthedApi, apiError, fmtDate, fmtDateTime, tnd, todayTn, OUTSIDE_SALE } from "@/lib/api";
@@ -76,8 +75,8 @@ const Figures = ({ t, shares }) => (
   </>
 );
 
-/** Admin > Finances > Clôtures: the products sold and still to be cashed in, of every purchase order, then the closings made. */
-export default function AdminClosings({ me }) {
+/** Admin > Finances > Clôtures: the closings made. They are started from Encaissements (ReadyProducts.jsx). */
+export default function AdminClosings() {
   const api = useAuthedApi();
   const [data, setData] = useState(null);
   const [openId, setOpenId] = useState("");
@@ -116,7 +115,6 @@ export default function AdminClosings({ me }) {
 
   return (
     <div data-testid="admin-closings">
-      <ReadyProducts products={data.ready} me={me} onChanged={load} />
       <h4 className="od-title">Clôtures enregistrées</h4>
       <div className="grid sm:grid-cols-3 gap-4 mb-4" data-testid="closing-paid-tiles">
         {[["Bénéfice partagé", history, counted.length], ["Déjà payé", given, given.n], ["Reste à payer", due, due.n]].map(([k, t, n]) => (
@@ -144,7 +142,7 @@ export default function AdminClosings({ me }) {
               <tr key={c.id} data-testid={`closing-row-${c.id}`}><td><input type="checkbox" className="order-check" checked={ticked.has(c.id)} onChange={() => setTicked((s) => { const n = new Set(s); n.has(c.id) ? n.delete(c.id) : n.add(c.id); return n; })} aria-label={`Cocher ${c.number}`} data-testid={`closing-tick-${c.id}`} /></td><td><button className="mono y underline" onClick={() => setOpenId(c.id)}>{c.number}</button><div className="meta">{c.label}</div></td><td className="whitespace-nowrap">{fmtDate(c.date)}</td><td>{c.person}</td>
                 <Figures t={c.totals} shares={c.shares} /><td><Payment paid={c.paid} /></td></tr>
             ))}
-            {!listed.length && <tr><td colSpan={10} className="meta text-center" style={{ padding: 24 }}>{data.items.length ? "Aucune clôture avec ces filtres" : "Aucune clôture pour l'instant."}</td></tr>}
+            {!listed.length && <tr><td colSpan={10} className="meta text-center" style={{ padding: 24 }}>{data.items.length ? "Aucune clôture avec ces filtres" : "Aucune clôture pour l'instant. Coche les produits vendus dans « Encaissements » pour en faire une."}</td></tr>}
           </tbody>
           {counted.length > 0 && <tfoot data-testid="closing-history-total"><tr><td colSpan={4}>Total · {counted.length} clôture(s){marked.length > 0 && " cochée(s)"}</td><Figures t={history} shares={history.shares} /><td></td></tr></tfoot>}
         </table>

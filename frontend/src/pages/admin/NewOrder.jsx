@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { X, Search, Plus, Minus, Trash2, ShoppingBag } from "lucide-react";
-import { useAuthedApi, tnd, imgUrl, GOUVERNORATS, apiError } from "@/lib/api";
+import { useAuthedApi, tnd, imgUrl, GOUVERNORATS, apiError, can, PRODUCT_STATUS_LABELS } from "@/lib/api";
 import DeliveryChoice, { useDelivery } from "@/components/shop/DeliveryChoice";
 import LocalityPicker from "@/components/shop/LocalityPicker";
 import { notifFailures } from "@/pages/admin/orderUtils";
@@ -10,12 +10,16 @@ import ProductLink from "@/pages/admin/ProductLink";
 const Field = ({ label, children }) => <div className="field"><label>{label}</label>{children}</div>;
 const BLANK = { full_name: "", phone: "", city: "Tunis", delegation: "", locality: "", postal_code: "", address: "", locality_id: null, note: "" };
 
+const stockText = (p) => (p.stock > 0 ? `${p.stock} en stock` : p.outside > 0 ? `Vendu hors site (${p.outside})` : "Plus en stock");
+const offSale = (p) => p.status && p.status !== "active" && ` · ${PRODUCT_STATUS_LABELS[p.status]}`;
+
 /**
  * An order entered by the admin for a client who has no account (phone, WhatsApp, shop counter).
  * `preorder`: the request it answers, which fills the form; the order then goes to that client's account, if any.
  * Prices, stock and delivery fee are those of the site: the server recomputes them.
+ * An admin also finds the products no longer on sale, and can enter a sale already made (« sold »: the stock left does not move).
  */
-export default function NewOrder({ preorder, onClose, onCreated }) {
+export default function NewOrder({ me, preorder, onClose, onCreated }) {
   const api = useAuthedApi();
   const [customer, setCustomer] = useState({ ...BLANK, ...preorder?.customer });
   const [email, setEmail] = useState(preorder?.email || "");
@@ -25,7 +29,8 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
   const [consent, setConsent] = useState(false);
   const [q, setQ] = useState("");
   const [results, setResults] = useState([]);
-  const [lines, setLines] = useState([]); // { product, option, qty }
+  const [lines, setLines] = useState([]); // { product, option, qty, sold }
+  const every = can(me, "products.manage"); // products off sale or already sold: admins only
   const [busy, setBusy] = useState(false);
 
   // The product of the pre-order, at today's price
@@ -36,39 +41,41 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
       .catch(() => toast.error("Article précommandé introuvable"));
   }, [api, preorder]);
 
-  // Product search among the products on sale (same list and prices as the shop)
+  // Product search among the products on sale (same list and prices as the shop); all of them for an admin
   useEffect(() => {
     if (q.trim().length < 2) { setResults([]); return undefined; }
     let live = true;
     const t = setTimeout(() => {
-      api("get", "/products", null, { params: { q: q.trim(), limit: 12 } })
-        .then((list) => live && setResults(list.filter((p) => p.available)))
+      (every ? api("get", "/admin/orders/products", null, { params: { q: q.trim() } }) : api("get", "/products", null, { params: { q: q.trim(), limit: 12 } }).then((list) => list.filter((p) => p.available)))
+        .then((list) => live && setResults(list))
         .catch(() => live && setResults([]));
     }, 250);
     return () => { live = false; clearTimeout(t); };
-  }, [api, q]);
+  }, [api, q, every]);
 
   const set = (k) => (e) => setCustomer({ ...customer, [k]: e.target.value, ...(k === "city" ? { locality_id: null } : {}) });
   const pickLocality = (l) => setCustomer({ ...customer, locality_id: l ? l.locality_id : null, ...(l ? { delegation: l.delegation, locality: l.locality } : {}) });
 
   const add = (p) => {
     const option = p.options?.[0] || "";
-    const k = lines.findIndex((l) => l.product.id === p.id && l.option === option);
+    const sold = every && p.stock <= 0;
+    const k = lines.findIndex((l) => l.product.id === p.id && l.option === option && !!l.sold === sold);
     if (k >= 0) setLines(lines.map((l, j) => (j === k ? { ...l, qty: Math.min(50, l.qty + 1) } : l)));
-    else setLines([...lines, { product: p, option, qty: 1 }]);
+    else setLines([...lines, { product: p, option, qty: 1, sold }]);
     setQ("");
   };
   const update = (k, change) => setLines(lines.map((l, j) => (j === k ? { ...l, ...change } : l)));
   const remove = (k) => setLines(lines.filter((_, j) => j !== k));
 
   // Changed from its page: the line must show the price and stock the order will use
-  const refresh = (id) => api("get", `/products/${id}`)
+  const refresh = (id) => (every ? api("get", `/admin/orders/products?ids=${id}`).then(([p]) => p || Promise.reject(new Error("gone"))) : api("get", `/products/${id}`))
     .then((p) => setLines((all) => all.map((l) => (l.product.id === id ? { ...l, product: p } : l))))
     .catch(() => toast.warning("Ce produit n'est plus en vente : retire-le de la commande"));
   const subtotal = lines.reduce((s, l) => s + l.product.price * l.qty, 0);
   const choice = useDelivery(customer.city, subtotal);
   const { way, fee: delivery } = choice;
   const total = subtotal + delivery;
+  const sold = lines.some((l) => l.sold); // such an order is confirmed at once
 
   const submit = async (e) => {
     e.preventDefault();
@@ -77,8 +84,8 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
     setBusy(true);
     try {
       const order = await api("post", "/admin/orders", {
-        items: lines.map((l) => ({ product_id: l.product.id, qty: l.qty, option: l.option })),
-        customer, ...choice.body, email: email.trim(), confirm, notify: notifyClient, admin_note: adminNote, whatsapp_consent: consent, preorder_id: preorder?.id,
+        items: lines.map((l) => ({ product_id: l.product.id, qty: l.qty, option: l.option, sold: !!l.sold })),
+        customer, ...choice.body, email: email.trim(), confirm: confirm || sold, notify: notifyClient, admin_note: adminNote, whatsapp_consent: consent, preorder_id: preorder?.id,
       });
       notifFailures(order.notifications).forEach((m) => toast.error(m));
       toast.success(`Commande ${order.number} créée · ${tnd(order.total)}`);
@@ -110,16 +117,16 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
             {results.length > 0 && (
               <div className="grid gap-1 mt-2" data-testid="admin-new-order-results">
                 {results.map((p) => (
-                  <button type="button" key={p.id} className="address-pick flex items-center gap-3" onClick={() => add(p)} disabled={p.stock <= 0} data-testid={`admin-new-order-add-${p.id}`}>
+                  <button type="button" key={p.id} className="address-pick flex items-center gap-3" onClick={() => add(p)} disabled={p.stock <= 0 && !every} data-testid={`admin-new-order-add-${p.id}`}>
                     <img src={imgUrl(p.images?.[0])} alt="" className="w-10 h-10 object-cover rounded-sm" />
                     <span className="flex-1 min-w-0"><b>{p.name}</b> <span className="meta">· {p.brand} · {p.sku}</span>
-                      <div className="meta">{p.stock > 0 ? `${p.stock} en stock` : "Rupture de stock"}</div></span>
+                      <div className="meta">{stockText(p)}{offSale(p)}{p.stock <= 0 && every && " · sera ajouté comme déjà vendu"}</div></span>
                     <span className="mono">{tnd(p.price)}</span>
                   </button>
                 ))}
               </div>
             )}
-            {q.trim().length >= 2 && results.length === 0 && <div className="meta mt-2">Aucun produit en vente pour « {q} ».</div>}
+            {q.trim().length >= 2 && results.length === 0 && <div className="meta mt-2">Aucun produit {every ? "trouvé" : "en vente"} pour « {q} ».</div>}
 
             {lines.length === 0 ? (
               <div className="meta mt-3 flex items-center gap-2"><ShoppingBag size={14} /> Aucun article pour l'instant.</div>
@@ -128,7 +135,8 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
                 {lines.map((l, k) => (
                   <div key={`${l.product.id}-${k}`} className="flex gap-3 items-center py-2 border-b border-[var(--ligne)]" data-testid={`admin-new-order-line-${k}`}>
                     <img src={imgUrl(l.product.images?.[0])} alt="" className="w-10 h-10 object-cover rounded-sm" />
-                    <div className="flex-1 min-w-0 text-sm"><ProductLink id={l.product.id} onSaved={() => refresh(l.product.id)}>{l.product.name}</ProductLink><div className="meta">{tnd(l.product.price)} · {l.product.stock} en stock</div></div>
+                    <div className="flex-1 min-w-0 text-sm"><ProductLink id={l.product.id} onSaved={() => refresh(l.product.id)}>{l.product.name}</ProductLink><div className="meta">{tnd(l.product.price)} · {stockText(l.product)}{offSale(l.product)}</div>
+                      {every && <label className="check mt-1"><input type="checkbox" checked={!!l.sold} onChange={(e) => update(k, { sold: e.target.checked })} data-testid={`admin-new-order-sold-${k}`} /> Déjà vendu (ne pas retirer du stock)</label>}</div>
                     {(l.product.options?.length > 0 || l.option) && (
                       <select className="input" style={{ width: 90, padding: "6px 8px" }} value={l.option} onChange={(e) => update(k, { option: e.target.value })} aria-label="Option">
                         {/* a pre-order may ask for a size the product does not list */}
@@ -184,8 +192,8 @@ export default function NewOrder({ preorder, onClose, onCreated }) {
           </div>
 
           <label className="check">
-            <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} data-testid="admin-new-order-confirm" />
-            Créer directement en « Confirmée » <span className="meta">(le stock est réservé tout de suite)</span>
+            <input type="checkbox" checked={confirm || sold} disabled={sold} onChange={(e) => setConfirm(e.target.checked)} data-testid="admin-new-order-confirm" />
+            Créer directement en « Confirmée » <span className="meta">{sold ? "(obligatoire avec un article déjà vendu)" : "(le stock est réservé tout de suite)"}</span>
           </label>
           <label className="check">
             <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} data-testid="admin-new-order-consent" />

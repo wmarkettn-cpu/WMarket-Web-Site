@@ -90,6 +90,7 @@ def test_an_order_not_paid_in_full_is_not_cashed_in(api, shop):  # noqa: F811
     deliver(api, o, paid=False)
     r = ready()
     assert (r["qty"], r["amount"], r["unpaid"]) == (3, 300, 3)
+    assert r["all"] == {"qty": 7, "amount": 700, "cost": 420, "profit": 280}  # all that is sold and not cashed in, paid or not
     assert [(d["number"], d["credit"]["number"], d["credit"]["rest"], d["cash"]) for d in r["debts"]] == [(o["number"], c["number"], 200, total - 200)]
     p = ok(api.post(f"{URL}/preview", json=plan(shop["bag"], undelivered=True)))
     assert p["totals"]["qty"] == 4 and p["unpaid"] == {"qty": 3, "orders": 1, "credit": 200, "cash": total - 200, "total": total}
@@ -242,6 +243,7 @@ def test_what_is_taken_off_says_why_at_the_cost_cashed_in(api, shop):  # noqa: F
     api.set("orders", {"id": shop["first"]["id"], "items.product_id": shop["bag"]}, {"items.$.returned_qty": 1})
     r = ready_of(api, shop["bag"])
     assert (r["qty"], r["amount"], r["cost"], r["profit"]) == (-1, -100, -60, -40)
+    assert r["all"] == {"qty": 1, "amount": 100, "cost": 75, "profit": 25}  # never negative
     assert [(c["why"], c["closing"], c["number"]) for c in r["corrections"]] == [("article retourné ou retiré de la commande", n, shop["first"]["number"])]
     assert cash(api, shop["bag"])["totals"]["cost"] == -60 and not ready_of(api, shop["bag"])["corrections"]
 

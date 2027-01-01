@@ -153,3 +153,28 @@ def test_a_product_off_sale_or_already_sold_is_added(api, goods):  # noqa: F811
     api.as_(CLIENT)
     ok(api.get("/api/admin/orders/products?q=rob"), 403)
     ok(api.post("/api/orders", json={"items": [{"product_id": old, "qty": 1}]}), 422)
+
+
+def test_a_new_order_with_a_product_off_sale_or_already_sold(api, goods):  # noqa: F811
+    bag, belt = goods
+    old = api.product("Robe", price=80, stock=0, purchase_price=30, status="inactive", purchase_sold=1, purchase_sold_price=70)["id"]
+
+    def create(*items, code=201, **kw):
+        return ok(api.post("/api/admin/orders", json={"items": list(items), "confirm": True, "notify": False, "customer": {"full_name": "Hela", "phone": "22333444", "city": "Tunis", "address": "5 rue X"}, **kw}), code)
+
+    async def outside():
+        return (await server.db.products.find_one({"id": old}))["purchase_sold"]
+    sold, robe = {"product_id": old, "qty": 1, "sold": True}, {"product_id": old, "qty": 1}
+    create(robe, code=400)
+    create(sold, confirm=False, code=409)
+    create(sold, {"product_id": belt, "qty": 9}, code=400)
+    assert (api.stock(old), api.run(outside)) == (0, 1)
+    o = create(sold, {"product_id": bag, "qty": 1})
+    assert (o["status"], o["subtotal"], api.stock(old), api.stock(bag), api.run(outside)) == ("confirmee", 180, 0, 9, 0)
+    api.status(o, "annulee")
+    assert api.stock(old) == 1
+    assert create(robe)["total"] == 88 and api.stock(old) == 0  # off sale, in stock
+    api.as_(PREP)
+    create(sold, code=403)
+    create(robe, code=400)
+    create({"product_id": bag, "qty": 1})

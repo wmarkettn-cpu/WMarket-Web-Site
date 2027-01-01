@@ -648,9 +648,13 @@ class OrderIn(DeliveryChoiceIn):
     credit_split: Optional[int] = Field(default=None, ge=2, le=4)  # with credit_request: in this many payments
 
 
+class AdminOrderItemIn(OrderItemIn):
+    sold: bool = False  # it had already left the stock: the units left are not touched
+
+
 class AdminOrderIn(DeliveryChoiceIn):
     """An order the shop enters for a client who has no account (phone, WhatsApp, shop counter...)."""
-    items: List[OrderItemIn] = Field(min_length=1, max_length=50)
+    items: List[AdminOrderItemIn] = Field(min_length=1, max_length=50)
     customer: OrderCustomerIn
     email: str = Field(default="", max_length=200, pattern=r"^(|[^@\s]+@[^@\s]+\.[^@\s]+)$")  # optional
     confirm: bool = False  # created directly as « confirmée » (stock taken now)
@@ -1177,17 +1181,19 @@ async def order_line(product_id: str, qty: int, option: str, any_status: bool = 
             "loyalty_eligible": p.get("loyalty_eligible", True) is not False}
 
 
-async def priced_items(lines: List[OrderItemIn]):
-    """Order lines at server prices, after checking there is enough stock. Returns (items, subtotal)."""
+async def priced_items(lines: List[OrderItemIn], any_status: bool = False, gone: Optional[dict] = None):
+    """Order lines at server prices, after checking there is enough stock. Returns (items, subtotal).
+    `any_status`: products no longer on sale too; `gone`: {product id: units} that had already left the stock."""
     items, subtotal, totals = [], 0.0, {}
     for it in lines:
-        i = await order_line(it.product_id, it.qty, it.option)
+        i = await order_line(it.product_id, it.qty, it.option, any_status)
         totals[i["product_id"]] = (totals.get(i["product_id"], (0, i["name"]))[0] + it.qty, i["name"])
         items.append(i)
         subtotal += i["price"] * it.qty
     # Stock is only checked here; it is taken when the admin confirms the order.
     for pid, (qty, name) in totals.items():
-        if not await db.products.find_one({"id": pid, "stock": {"$gte": qty}}, {"_id": 1}):
+        need = qty - (gone or {}).get(pid, 0)
+        if need > 0 and not await db.products.find_one({"id": pid, "stock": {"$gte": need}}, {"_id": 1}):
             raise HTTPException(status_code=400, detail=f"Stock insuffisant pour {name}")
     return items, subtotal
 
@@ -2350,13 +2356,19 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(orders_on
     """An order entered by the shop for a client who has no account (phone, WhatsApp, shop counter).
 
     It belongs to no user: no client space, no loyalty points, no review request. Prices, availability,
-    stock and delivery fee follow the same rules as an order placed on the site.
+    stock and delivery fee follow the same rules as an order placed on the site. An admin can also sell a product no longer on sale,
+    or enter a sale already made (`sold`): the order is then confirmed at once, and the stock left does not move.
     Created from a pre-order (`preorder_id`), it belongs to the client of the request, if they have an account."""
     pre = await preorders.get(db, body.preorder_id) if body.preorder_id else None
     if pre:
         preorders.check_convertible(pre, {i.product_id for i in body.items})
     point = await pickup_points.choose(db, body.delivery, body.relay_id, body.customer.city)
-    items, subtotal = await priced_items(body.items)
+    gone, manager = order_edit.gone([i.model_dump() for i in body.items]), users_admin.has(admin, "products.manage")
+    if gone and not manager:
+        raise HTTPException(status_code=403, detail="Seul un admin peut ajouter un article déjà vendu")
+    if gone and not body.confirm:
+        raise HTTPException(status_code=409, detail="Une commande avec un article déjà vendu se crée directement en « Confirmée »")
+    items, subtotal = await priced_items(body.items, manager, gone)
     customer = await checked_customer(body.customer, point)
     by, created = _by(admin), now_iso()
     order = {
@@ -2370,8 +2382,10 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(orders_on
     if pre:  # claimed first: a double click cannot create two orders from the same request
         order["preorder"] = {"id": pre["id"], "number": pre["number"]}
         await preorders.change(db, pre, "convertie", by, {"order": {"id": order["id"], "number": order["number"]}})
+    outside = None
     try:
         if body.confirm:  # taken now, as a confirmation would (refused if the stock is short)
+            outside = await release_gone(gone, by, order)
             await _restock(order, -1, by)
             order.update(status="confirmee", stock_taken=True)
             order["costs"] = await current_costs(order)
@@ -2380,6 +2394,8 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(orders_on
     except Exception:
         if order["stock_taken"]:
             await _restock(order, +1, by, "Commande non enregistrée")
+        if outside is not None:
+            await release_gone(gone, by, order, outside)
         if pre:
             await preorders.release(db, pre)
         raise
@@ -3442,7 +3458,7 @@ async def list_closings(_: dict = Depends(finance_only)):
     lines = [x for x in await purchases.lines_of(db, {}) if x["ready"]["count"] or x["ready"]["waiting"] or x["ready"]["unpaid"]]
     refs = {o["id"]: o for o in await purchases.references(db, (x["purchase_order_id"] for x in lines))}
     names = {c["slug"]: c["name"] async for c in db.categories.find({}, {"_id": 0, "slug": 1, "name": 1})}
-    keep = ("id", "name", "sku", "brand", "category", "image", "ready", "blocked", "purchase_order_id")
+    keep = ("id", "name", "sku", "brand", "category", "image", "ready", "blocked", "purchase_order_id", "price", "unit_cost")
 
     def row(x: dict) -> dict:
         po = refs.get(x["purchase_order_id"]) or {}

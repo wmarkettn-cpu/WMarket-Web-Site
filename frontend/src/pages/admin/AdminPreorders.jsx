@@ -258,7 +258,7 @@ export default function AdminPreorders({ me, onTodo }) {
       {pricing && <PreorderPricing onClose={closePricing} />}
       {adding && <NewPreorder onClose={() => setAdding(false)} onCreated={(doc) => { setAdding(false); updated(doc); }} />}
       {open && !ordering && <Detail key={open.id} preorder={open} onClose={() => setOpen(null)} onUpdated={updated} onOrder={setOrdering} />}
-      {ordering && <NewOrder preorder={ordering} onClose={() => setOrdering(null)} onCreated={() => { setOrdering(null); setOpen(null); load(true); }} />}
+      {ordering && <NewOrder me={me} preorder={ordering} onClose={() => setOrdering(null)} onCreated={() => { setOrdering(null); setOpen(null); load(true); }} />}
     </div>
   );
 }

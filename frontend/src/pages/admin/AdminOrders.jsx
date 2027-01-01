@@ -257,7 +257,7 @@ export default function AdminOrders({ compact = false, me, onChat, onCredit }) {
         ))}
       </div>
 
-      {creating && <NewOrder onClose={() => setCreating(false)} onCreated={(o) => { setCreating(false); setOrders((list) => [o, ...(list || [])]); setOpenId(o.id);
+      {creating && <NewOrder me={me} onClose={() => setCreating(false)} onCreated={(o) => { setCreating(false); setOrders((list) => [o, ...(list || [])]); setOpenId(o.id);
         api("get", "/admin/orders/summary", null, { params: chosen }).then((sm) => { known.current = sm.counts.en_attente; setSummary(sm); }).catch(() => {}); }} />}
       {open && <OrderDetail order={open} me={me} onChat={onChat} onCredit={onCredit} notifyDefault={notifyClient} onClose={() => setOpenId(null)} onUpdated={onUpdated} changeStatus={changeStatus}
         canDelete={can(me, "orders.delete")} onDeleted={(id) => { setOpenId(null); setOrders((list) => (list || []).filter((x) => x.id !== id)); load(true); }} />}
