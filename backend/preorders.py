@@ -30,7 +30,8 @@ SITES = ("shein", "amazon", "autre")
 SITE_HOSTS = {"shein": r"(.+\.)?shein\.(com|co\.uk|tw|se|in|com\.[a-z]{2})",
               "amazon": r"(.+\.)?amazon\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})|amzn\.(to|eu|asia)|a\.co"}
 CURRENCIES = ("EUR", "USD", "SAR", "AED", "GBP", "TND")
-PRICING_ID, PRICING = "preorder_pricing", {"rates": {}, "service_percent": 0.0, "delivery_fee": 8.0}
+PRICING_ID, PRICING = "preorder_pricing", {
+    "rates": {"EUR": 5.0}, "exchange": {"EUR": 3.33}, "service_percent": 0.0, "delivery_fee": 8.0}
 STATUSES = ("en_attente", "en_cours", "offre", "acceptee", "refusee", "convertie", "terminee", "annulee")
 OPEN = ("en_attente", "en_cours")  # the shop still has to answer
 TODO = ("en_attente", "acceptee")  # the shop has something to do now
@@ -125,7 +126,8 @@ def site_of(url: str) -> str:
 
 
 async def pricing(db) -> dict:
-    """What the shop asks for: dinars for one unit of each currency, its service, its delivery."""
+    """`rates`: dinars the shop asks for one unit of each currency; `exchange`: what that unit is worth, for the team only.
+    Then its service and its delivery."""
     doc = await db.settings.find_one({"_id": PRICING_ID}) or {}
     return {**PRICING, **{k: doc[k] for k in PRICING if k in doc}, "currencies": list(CURRENCIES)}
 

@@ -4,7 +4,7 @@ import { Search, RefreshCw, X, Phone, MessageCircle, Send, ShoppingBag, Ban, Rot
 import { useAuthedApi, apiError, can, tnd, fmtDate, fmtDateTime, todayTn, PREORDER_STATUS_LABELS, PREORDER_KIND_LABELS } from "@/lib/api";
 import { PreorderStatus, PreorderItems, CartSummary, OfferTotals } from "@/components/preorder/PreorderParts";
 import CartEditor from "@/components/preorder/CartEditor";
-import { SITES, cartBody, cartOf, cartProblem, linkIn, siteMoney } from "@/lib/webCarts";
+import { SITES, cartBody, cartOf, cartProblem, inDinars, linkIn, siteMoney } from "@/lib/webCarts";
 import PreorderPricing from "@/pages/admin/PreorderPricing";
 import NewOrder from "@/pages/admin/NewOrder";
 import NewPreorder from "@/pages/admin/NewPreorder";
@@ -20,7 +20,7 @@ const StockNow = ({ p }) => {
   return p.stock_now > 0 ? <span className="tag-note admin" data-testid={`preorder-back-${p.number}`}>En stock : {p.stock_now}</span> : <span className="tag-note">Épuisé</span>;
 };
 
-function OfferForm({ preorder: p, onSent }) {
+function OfferForm({ preorder: p, rules, onSent }) {
   const api = useAuthedApi();
   const o = p.offer;
   const [prices, setPrices] = useState(p.items.map((_, k) => (o ? o.prices[k] : p.estimate?.prices[k]) ?? ""));
@@ -50,8 +50,8 @@ function OfferForm({ preorder: p, onSent }) {
       {!o && p.estimate?.prices.some((x) => x != null) && <p className="od-note mb-3" data-testid="preorder-offer-prefilled">Prix remplis avec tes tarifs ({Object.entries(p.estimate.rates).map(([c, r]) => `1 ${c} = ${r} DT`).join(", ")}{p.estimate.service_percent ? `, service ${p.estimate.service_percent} %` : ""}). Vérifie-les sur le site avant d'envoyer.</p>}
       {p.items.map((i, k) => (
         <div key={k} className="flex gap-3 items-center flex-wrap mb-3">
-          <span className="flex-1 min-w-[160px] text-sm">{i.name}{i.option && ` · ${i.option}`} × {i.qty}{i.site_price && <span className="meta"> · {siteMoney(i.site_price, i.site_currency)} sur le site</span>}</span>
-          <input className="input" style={{ width: 130 }} type="number" step="0.001" min="0.001" required={!missing[k]} disabled={missing[k]} placeholder="Prix unitaire" aria-label={`Prix unitaire de ${i.name}`}
+          <span className="flex-1 min-w-[160px] text-sm">{i.name}{i.option && ` · ${i.option}`} × {i.qty}{i.site_price && <span className="meta"> · {siteMoney(i.site_price, i.site_currency)} sur le site{inDinars(i.site_price, i.site_currency, rules) != null && ` = ${tnd(inDinars(i.site_price, i.site_currency, rules))} au change`}</span>}</span>
+          <input className="input" style={{ width: 130 }} type="number" step="0.001" min="0.001" required={!missing[k]} disabled={missing[k]} placeholder="Prix WMARKET" title="Prix proposé par WMARKET pour une pièce" aria-label={`Prix WMARKET d'une pièce de ${i.name}`}
             value={missing[k] ? "" : prices[k]} onChange={(e) => setPrices(at(prices, k, e.target.value))} data-testid={`preorder-offer-price-${k}`} />
           <label className="check"><input type="checkbox" checked={missing[k]} onChange={(e) => setMissing(at(missing, k, e.target.checked))} data-testid={`preorder-offer-missing-${k}`} /> Indisponible</label>
         </div>
@@ -96,6 +96,8 @@ function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
   const [note, setNote] = useState(p.admin_note || "");
   const [busy, setBusy] = useState(false);
   const [detailing, setDetailing] = useState(false);
+  const [rules, setRules] = useState(null);
+  useEffect(() => { if (p.kind === "web") api("get", "/admin/preorders/pricing").then(setRules).catch(() => {}); }, [api, p.kind]);
   const c = p.customer;
   const web = p.kind === "web";
   const ready = web ? p.status === "acceptee" : OPEN.includes(p.status);
@@ -157,7 +159,7 @@ function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
           <h4 className="od-title">{web ? "Articles demandés" : "Article précommandé"}</h4>
           <div className="od-box">
             {!web && <div className="mb-2"><ProductLink id={p.items[0].product_id} className="meta">Ouvrir la fiche produit</ProductLink></div>}
-            {web && <CartSummary preorder={p} offer={p.offer} shop />}
+            {web && <CartSummary preorder={p} offer={p.offer} shop rules={rules} />}
             <PreorderItems preorder={p} offer={p.offer} />
             {p.offer ? <OfferTotals offer={p.offer} /> : !web && <div className="meta mt-2">Réf. {p.items[0].ref} · prix au moment de la demande</div>}
           </div>
@@ -166,7 +168,7 @@ function Detail({ preorder: p, onClose, onUpdated, onOrder }) {
             : <button type="button" className="btn btn-ghost btn-sm mt-3" onClick={() => setDetailing(true)} data-testid="preorder-items-edit"><ListChecks size={13} /> Détailler ou corriger les articles</button>)}
 
           {web && !detailing && ["en_attente", "en_cours", "offre", "refusee"].includes(p.status) && (
-            <><h4 className="od-title">{p.offer ? "Modifier l'offre" : "Répondre par une offre"}</h4><OfferForm key={p.offer?.id || p.updated_at} preorder={p} onSent={onUpdated} /></>
+            <><h4 className="od-title">{p.offer ? "Modifier l'offre" : "Répondre par une offre"}</h4><OfferForm key={p.offer?.id || p.updated_at} preorder={p} rules={rules} onSent={onUpdated} /></>
           )}
 
           <h4 className="od-title">Note interne <span className="meta">(invisible pour le client)</span></h4>

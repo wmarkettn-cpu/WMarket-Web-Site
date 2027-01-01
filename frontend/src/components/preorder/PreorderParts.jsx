@@ -31,11 +31,11 @@ export function PreorderItems({ preorder: p, offer }) {
 }
 
 /** The shared cart behind a request, and what it was estimated at before the offer. */
-export const CartSummary = ({ preorder: p, offer, shop }) => (
+export const CartSummary = ({ preorder: p, offer, shop, rules }) => (
   <>
     {p.cart_url && shop && <div className="mb-3"><OpenCart url={p.cart_url} label={`Ouvrir le panier ${SITES[p.site] || ""}`} testid="preorder-cart-link" /></div>}
     {p.cart_url && !shop && <a className="btn btn-ghost btn-sm mb-3" href={p.cart_url} target="_blank" rel="noopener noreferrer nofollow" data-testid="preorder-cart-link"><ExternalLink size={13} /> Ouvrir le panier {SITES[p.site] || ""}</a>}
-    {!offer && p.estimate && <div className="mb-3"><Estimate e={p.estimate} shop={shop} /></div>}
+    {!offer && p.estimate && <div className="mb-3"><Estimate e={p.estimate} shop={shop} rules={rules} /></div>}
   </>
 );
 

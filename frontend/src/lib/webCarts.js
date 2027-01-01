@@ -17,14 +17,17 @@ export const isCartLink = (url) => siteOf(url) === "shein" && /onelink\.|cart\/s
 
 export const siteMoney = (n, currency) => `${Number(n).toLocaleString("fr-TN", { maximumFractionDigits: 2 })} ${currency}`;
 const round = (n, k) => Math.round((n + Number.EPSILON) * k) / k;
+/** What one piece is worth in dinars at the exchange rate (team only), and what the shop asks for it; null without a rate. */
+export const inDinars = (price, currency, rules) => { const r = currency === "TND" ? 1 : rules?.exchange?.[currency]; return r && Number(price) > 0 ? round(price * r, 1000) : null; };
+export const shopPrice = (price, currency, rules) => { const r = currency === "TND" ? 1 : rules?.rates?.[currency]; return r && Number(price) > 0 ? Math.max(0.1, round(price * r * (1 + rules.service_percent / 100), 10)) : null; };
 /** Same rules as `estimate` in backend/preorders.py: no total while a price or a rate is missing. */
 export const estimateOf = (items, currency, rules) => {
   const rate = currency === "TND" ? 1 : rules?.rates?.[currency];
   const priced = items.filter((i) => Number(i.price) > 0);
   if (!priced.length || !rules) return null;
   const missing = items.length - priced.length;
-  const subtotal = rate && !missing ? round(priced.reduce((s, i) => s + Math.max(0.1, round(i.price * rate * (1 + rules.service_percent / 100), 10)) * i.qty, 0), 1000) : null;
-  return { totals: { [currency]: round(priced.reduce((s, i) => s + i.price * i.qty, 0), 100) }, missing, rate: !!rate, subtotal, delivery_fee: rules.delivery_fee, total: subtotal === null ? null : round(subtotal + rules.delivery_fee, 1000) };
+  const subtotal = rate && !missing ? round(priced.reduce((s, i) => s + shopPrice(i.price, currency, rules) * i.qty, 0), 1000) : null;
+  return { totals: { [currency]: round(priced.reduce((s, i) => s + i.price * i.qty, 0), 100) }, missing, service_percent: rules.service_percent, rate: !!rate, subtotal, delivery_fee: rules.delivery_fee, total: subtotal === null ? null : round(subtotal + rules.delivery_fee, 1000) };
 };
 
 let next = 1;

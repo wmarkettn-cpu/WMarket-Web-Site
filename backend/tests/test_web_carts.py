@@ -85,11 +85,17 @@ def test_reading_a_cart(api, monkeypatch):
 
 
 def test_a_shared_cart_is_estimated_then_offered(api):
-    assert ok(api.as_(CLIENT).get("/api/preorders/pricing"))["rates"] == {}
-    assert send(api, DRESS, BAG, site="shein", cart_url=CART)["estimate"]["total"] is None  # no rate yet: no total made up
+    assert ok(api.as_(CLIENT).get("/api/preorders/pricing"))["rates"] == {"EUR": 5}  # the rule of the shop until it changes it
+    assert send(api, DRESS, BAG, site="shein", cart_url=CART)["estimate"]["total"] == 138
+    usd = {**DRESS, "site_currency": "USD"}
+    assert send(api, usd, site="shein", cart_url=CART)["estimate"]["total"] is None  # no rate: no total made up
     assert api.as_(PREP).put("/api/admin/preorders/pricing", json=RULES).status_code == 403
     assert api.as_(ADMIN).put("/api/admin/preorders/pricing", json={**RULES, "rates": {"EUR": 0}}).status_code == 400
-    ok(api.put("/api/admin/preorders/pricing", json=RULES))
+    assert api.put("/api/admin/preorders/pricing", json={**RULES, "exchange": {"EUR": -1}}).status_code == 400
+    ok(api.put("/api/admin/preorders/pricing", json={**RULES, "exchange": {"EUR": 3.4}}))
+    assert ok(api.as_(PREP).get("/api/admin/preorders/pricing"))["exchange"] == {"EUR": 3.4}
+    assert api.as_(CLIENT).get("/api/admin/preorders/pricing").status_code == 403
+    assert "exchange" not in ok(api.get("/api/preorders/pricing"))  # the client never sees the margin
     w = send(api, DRESS, BAG, site="shein", cart_url=CART, estimate={"total": 1})
     assert w["estimate"]["total"] == 122.4 and w["site"] == "shein" and w["cart_url"] == CART
     text = "".join(notify._preorder_lines(w))

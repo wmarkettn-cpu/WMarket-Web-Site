@@ -2571,6 +2571,7 @@ class WebItemsIn(WebCartIn):
 
 class PreorderPricingIn(BaseModel):
     rates: Dict[Literal[preorders.CURRENCIES], float]  # dinars asked for one unit
+    exchange: Dict[Literal[preorders.CURRENCIES], float] = Field(default_factory=dict)  # dinars one unit is worth
     service_percent: float = Field(default=0, ge=0, le=200)
     delivery_fee: float = Field(default=0, ge=0, le=10000)
 
@@ -2684,7 +2685,12 @@ async def read_shot_file(file: UploadFile) -> tuple:
 
 @api_router.get("/preorders/pricing")
 async def preorder_pricing(_: dict = Depends(current_member)):
-    """The rates behind the estimate shown while the client fills a cart."""
+    """The rates behind the estimate shown while the client fills a cart. The exchange rates would show the margin: left out."""
+    return {k: v for k, v in (await preorders.pricing(db)).items() if k != "exchange"}
+
+
+@api_router.get("/admin/preorders/pricing")
+async def admin_preorder_pricing(_: dict = Depends(orders_only)):
     return await preorders.pricing(db)
 
 
@@ -2757,10 +2763,10 @@ async def admin_preorders(status: Literal[("", *preorders.STATUSES)] = "", kind:
 @api_router.put("/admin/preorders/pricing")
 async def set_preorder_pricing(body: PreorderPricingIn, admin: dict = Depends(finance_only)):
     """Used by the next estimates: the ones already made keep the rates of their day."""
-    if any(not 0 < r <= 1000 for r in body.rates.values()):
+    if any(not 0 < r <= 1000 for r in (*body.rates.values(), *body.exchange.values())):
         raise HTTPException(status_code=400, detail="Un taux doit être supérieur à 0")
     await db.settings.update_one({"_id": preorders.PRICING_ID}, {"$set": body.model_dump()}, upsert=True)
-    await users_admin.log(db, admin, "preorder.pricing", details={"label": " · ".join([*(f"1 {c} = {r:g} DT" for c, r in body.rates.items()), f"service {body.service_percent:g} %"])})
+    await users_admin.log(db, admin, "preorder.pricing", details={"label": " · ".join([*(f"1 {c} = {r:g} DT" for c, r in body.rates.items()), *(f"change {c} {r:g}" for c, r in body.exchange.items()), f"service {body.service_percent:g} %"])})
     return await preorders.pricing(db)
 
 
