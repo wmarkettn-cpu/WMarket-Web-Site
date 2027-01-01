@@ -275,7 +275,7 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
           <h4 className="od-title flex justify-between items-center gap-2"><span>Articles <span className="meta">({units} unité{units > 1 ? "s" : ""})</span></span>
             {!editing && o.status !== "annulee" && <button type="button" className="btn btn-ghost btn-sm" disabled={!!o.cash_collected} title={o.cash_collected ? "Commande encaissée : annule d'abord l'encaissement" : undefined} onClick={() => setEditing(true)} data-testid="admin-order-edit-items"><Pencil size={12} /> Modifier / ajouter</button>}</h4>
           {editing && <EditItems key={`e-${o.id}-${o.total}`} order={o} onClose={() => setEditing(false)} onUpdated={onUpdated} />}
-          <div className="od-items" hidden={editing}>
+          <div className="od-items" style={editing ? { display: "none" } : undefined}>
             {o.items.map((i, k) => (
               <div className="od-item" key={k} data-testid={`admin-order-item-${itemRef(i)}`}>
                 <button className="od-img" onClick={() => setZoom(i)} title="Agrandir l'image"><img src={imgUrl(i.image)} alt={i.name} /></button>

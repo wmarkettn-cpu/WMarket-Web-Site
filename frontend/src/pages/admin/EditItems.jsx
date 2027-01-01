@@ -112,7 +112,7 @@ export default function EditItems({ order: o, onClose, onUpdated }) {
         </>}
       </div>
       <div className="field mt-3"><label htmlFor="order-edit-reason">Motif (interne, facultatif)</label><input id="order-edit-reason" className="input" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex. : article oublié à la saisie" /></div>
-      <label className="check mb-3"><input type="checkbox" checked={tell} onChange={(e) => setTell(e.target.checked)} data-testid="order-edit-notify" /> Renvoyer la commande à jour au client</label>
+      <div className="mb-3"><label className="check"><input type="checkbox" checked={tell} onChange={(e) => setTell(e.target.checked)} data-testid="order-edit-notify" /> Renvoyer la commande à jour au client</label></div>
       <button className="btn btn-primary btn-sm mr-2" disabled={busy || !ready || !plan.changes.length} data-testid="order-edit-save"><Check size={13} /> Enregistrer</button>
       <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onClose}>Fermer</button>
     </form>
