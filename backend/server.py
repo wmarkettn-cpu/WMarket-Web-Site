@@ -1164,13 +1164,13 @@ async def mfa_status(member: dict) -> dict:
     return {"mfa_required": True, "mfa_enabled": await staff_mfa_enabled(member)}
 
 
-async def order_line(product_id: str, qty: int, option: str) -> dict:
-    """The line of an order for a product on sale, at today's price."""
-    p = await db.products.find_one({"id": product_id, **NOT_ARCHIVED}, {"_id": 0})
+async def order_line(product_id: str, qty: int, option: str, any_status: bool = False) -> dict:
+    """The line of an order for a product on sale, at today's price. `any_status`: one no longer on sale too (the shop only)."""
+    p = await db.products.find_one({"id": product_id, **({} if any_status else NOT_ARCHIVED)}, {"_id": 0})
     if not p:
         raise HTTPException(status_code=400, detail="Produit introuvable")
     p = public_view(p)
-    if not p["available"]:
+    if not p["available"] and not any_status:
         raise HTTPException(status_code=400, detail=f"{p['name']} n'est plus disponible")
     return {"product_id": p["id"], "ref": p["sku"], "name": p["name"], "brand": p.get("brand", ""), "price": p["price"],
             "qty": qty, "option": option, "image": (p.get("images") or [""])[0],
@@ -2399,6 +2399,7 @@ class EditedLineIn(BaseModel):
     product_id: str = Field(default="", max_length=64)
     qty: int = Field(ge=1, le=50)
     option: str = Field(default="", max_length=80)
+    sold: bool = False  # an article added that had already left the stock: the units left are not touched
 
 
 class OrderItemsIn(BaseModel):
@@ -2416,7 +2417,7 @@ async def edited_order(o: dict, body: OrderItemsIn) -> dict:
     if abs(o["total"] - body.seen) > 0.0005 or sum(i["qty"] for i in o["items"]) != body.seen_units:
         raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
     lines = [x.model_dump() for x in body.items]
-    added = {(x["product_id"], x["qty"], x["option"]): await order_line(x["product_id"], x["qty"], x["option"]) for x in lines if x["index"] is None}
+    added = {(x["product_id"], x["qty"], x["option"]): await order_line(x["product_id"], x["qty"], x["option"], any_status=True) for x in lines if x["index"] is None}
     items = order_edit.new_items(o, lines, lambda *key: dict(added[key]))
     subtotal, point = sum(i["price"] * i["qty"] for i in items), o.get("pickup_point")
     promo = o.get("promo") and promos.snapshot(o["promo"], subtotal)
@@ -2435,12 +2436,58 @@ async def edited_order(o: dict, body: OrderItemsIn) -> dict:
                             "Le transporteur a déjà encaissé cette commande : crée une nouvelle commande pour les articles ajoutés, ou enregistre un retour")
     moves = order_edit.moves(stock.held_units(o), stock.held_units({"items": items}))
     names = {i["product_id"]: i["name"] for i in items}
+    gone = order_edit.gone(lines)
+    if gone and not _holds_stock(o):  # it would be asked for again when the order is confirmed
+        raise HTTPException(status_code=409, detail="Confirme d'abord la commande pour y ajouter un article déjà vendu")
     for pid, n in moves.items():  # said before anything moves; taken for good, all or nothing, when it is saved
         # an order not confirmed yet holds nothing: all its units must be there
-        need = -n if _holds_stock(o) else stock.held_units({"items": items}).get(pid, 0)
-        if n < 0 and not await db.products.find_one({"id": pid, "stock": {"$gte": need}}, {"_id": 1}):
+        need = -n - gone.get(pid, 0) if _holds_stock(o) else stock.held_units({"items": items}).get(pid, 0)
+        if n < 0 and need > 0 and not await db.products.find_one({"id": pid, "stock": {"$gte": need}}, {"_id": 1}):
             raise HTTPException(status_code=409, detail=f"Stock insuffisant pour {names[pid]}")
-    return {"items": items, "promo": promo, "totals": totals, "changes": order_edit.changes(o, lines, items), "moves": moves if _holds_stock(o) else {}}
+    return {"items": items, "promo": promo, "totals": totals, "changes": order_edit.changes(o, lines, items), "moves": moves if _holds_stock(o) else {}, "gone": gone}
+
+
+async def sold_twice(order_id: str, gone: dict) -> List[str]:
+    """Articles said to be already sold whose every unit is already in the sales of other orders."""
+    out, sales = [], await purchases.sales_by_product(db, gone)
+    async for p in db.products.find({"id": {"$in": list(gone)}}, {"_id": 0}):
+        found = [s for s in sales.get(p["id"], []) if s["sold"] > 0]
+        others = [s["number"] for s in found if s["order_id"] != order_id]
+        bought = p.get("purchase_qty")
+        free = (bought or 0) - max(0, p.get("stock") or 0) - sum(s["sold"] for s in found)  # those sold outside the site are free: they join the order
+        if others and (bought is None or free < gone[p["id"]]):
+            out.append(f"{p['name']} est déjà dans une autre vente ({', '.join(dict.fromkeys(others[:3]))}) : vérifie que ce n'est pas la même pièce")
+    return out
+
+
+async def release_gone(gone: dict, by: str, order: dict, done: Optional[dict] = None) -> dict:
+    """Units that had left the stock without an order, about to be taken by this one: written back in the stock, and taken off the sales
+    outside the site, so they are counted once. Returns what was taken off; given back as `done`, undoes it all."""
+    if done is not None:
+        await stock.move_all(db, {p: -n for p, n in gone.items()}, "correction", by, order=order, note="Modification non enregistrée")
+        for pid, n in done.items():
+            await db.products.update_one({"id": pid}, {"$inc": {"purchase_sold": n}})
+        return {}
+    outside = {}
+    for pid, n in gone.items():
+        p = await db.products.find_one({"id": pid}, {"_id": 0, "purchase_sold": 1}) or {}
+        k = min(n, p.get("purchase_sold") or 0)
+        if k and (await db.products.update_one({"id": pid, "purchase_sold": {"$gte": k}}, {"$inc": {"purchase_sold": -k}})).modified_count:
+            outside[pid] = k
+    await stock.move_all(db, gone, "correction", by, order=order, note="Déjà vendu, rattaché à la commande")
+    return outside
+
+
+@api_router.get("/admin/orders/products")
+async def products_for_order(q: str = Query("", max_length=80), ids: List[str] = Query(default=[], max_length=order_edit.MAX_LINES), admin: dict = Depends(orders_only)):
+    """Products to put in an order, on sale or not, with their real stock. `ids`: these ones, else a search."""
+    if not ids and len(q.strip()) < 2:
+        return []
+    rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+    docs = await db.products.find({"id": {"$in": ids}} if ids else {"$or": [{f: rx} for f in ("name", "name_ar", "brand", "sku")]}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    rows = [{**{k: v for k, v in public_view(p).items() if k in ("id", "sku", "name", "brand", "price", "options", "images")}, "stock": p.get("stock") or 0,
+             "status": "archived" if p.get("is_deleted") else p.get("status") or "active", "outside": p.get("purchase_sold") or 0} for p in docs]
+    return rows if ids else sorted(rows, key=lambda p: (p["status"] != "active", p["stock"] <= 0))[:20]
 
 
 @api_router.put("/admin/orders/{order_id}/items")
@@ -2454,12 +2501,15 @@ async def edit_order_items(order_id: str, body: OrderItemsIn, admin: dict = Depe
     if body.dry_run:
         return {**new["totals"], "changes": new["changes"], "cash_due": settlements.cash_due(after), "points": loyalty.order_points(after) if o.get("user_id") else 0,
                 "before": {k: o.get(k) or 0 for k in ("subtotal", "delivery_fee", "loyalty_discount", "promo_discount", "admin_discount", "total")},
-                "stock": sum(abs(n) for n in new["moves"].values())}
+                "stock": sum(abs(n) for n in new["moves"].values()), "warnings": await sold_twice(order_id, new["gone"])}
     if not new["changes"]:
         raise HTTPException(status_code=400, detail="Aucun changement à enregistrer")
     by, reason, rule, total = _by(admin), body.reason.strip(), o.get("admin_discount_rule"), new["totals"]["total"]
     taken, back = ({p: n for p, n in new["moves"].items() if (n < 0) == less} for less in (True, False))
+    gone = new["gone"]
+    outside = await release_gone(gone, by, o)
     if short := await stock.move_all(db, taken, "vente", by, order=o, note="Commande modifiée"):
+        await release_gone(gone, by, o, outside)
         raise HTTPException(status_code=409, detail=f"Stock insuffisant pour {next(i['name'] for i in new['items'] if i['product_id'] == short)}")
     fields = {"items": new["items"], "promo": new["promo"], **new["totals"]}
     if _holds_stock(o):  # the articles already there keep the purchase price of the day they were confirmed
@@ -2473,6 +2523,7 @@ async def edit_order_items(order_id: str, body: OrderItemsIn, admin: dict = Depe
         {"$set": fields, "$push": push}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if not out:
         await stock.move_all(db, {p: -n for p, n in taken.items()}, "annulation", by, order=o, note="Modification non enregistrée")
+        await release_gone(gone, by, o, outside)
         raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
     await stock.move_all(db, back, "annulation", by, order=o, note="Commande modifiée")
     await db.credits.update_many({"active_order_id": order_id}, {"$set": {"order_total": total}})

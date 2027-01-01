@@ -117,3 +117,39 @@ def test_credit_collection_parcel_and_returns(api, goods):  # noqa: F811
     edit(api, gone, (0, 2), code=409)
     api.as_(CLIENT)
     edit(api, sent, (0, 2), code=403)
+
+
+def test_a_product_off_sale_or_already_sold_is_added(api, goods):  # noqa: F811
+    bag, belt = goods
+    old = api.product("Robe", price=80, stock=0, purchase_price=30, status="inactive", purchase_sold=2, purchase_sold_price=70)["id"]
+    rest = api.product("Jupe", price=40, stock=2, purchase_price=15)["id"]
+    api.set("products", {"id": rest}, {"status": "archived"})
+    found = {p["id"]: p for p in ok(api.get("/api/admin/orders/products?q=rob")) + ok(api.get(f"/api/admin/orders/products?ids={rest}"))}
+    assert (found[old]["stock"], found[old]["status"], found[old]["outside"], found[rest]["status"]) == (0, "inactive", 2, "archived")
+    assert not any(k.startswith("purchase") for k in found[old])
+
+    async def product(pid=old):
+        return await server.db.products.find_one({"id": pid})
+    o = api.order((bag, 1))
+    edit(api, o, (0, 1), {"product_id": old, "qty": 1}, code=409)  # not said to be sold: no stock
+    edit(api, o, (0, 1), {"product_id": old, "qty": 1, "sold": True}, {"product_id": belt, "qty": 9}, code=409)
+    assert api.run(product)["purchase_sold"] == 2 and api.stock(old) == 0  # nothing moved
+    assert edit(api, o, (0, 1), {"product_id": old, "qty": 1, "sold": True}, dry_run=True)["warnings"] == []
+    o = edit(api, o, (0, 1), {"product_id": old, "qty": 1, "sold": True}, {"product_id": rest, "qty": 1})
+    assert o["total"] == 228 and (api.stock(old), api.stock(rest), api.stock(bag)) == (0, 1, 9)
+    assert "déjà vendu" in o["edits"][0]["changes"][0] and api.run(product)["purchase_sold"] == 1  # this sale is now the order's
+    moves = ok(api.get(f"/api/admin/stock/moves?product_id={old}"))["items"]
+    assert sorted((m["reason"], m["delta"]) for m in moves) == [("correction", 1), ("vente", -1)]
+
+    other = api.order((bag, 1))
+    assert "Robe" in edit(api, other, (0, 1), {"product_id": old, "qty": 2, "sold": True}, dry_run=True)["warnings"][0]
+    edit(api, o, (0, 1), (1, 1), (2, 1), {"product_id": rest, "qty": 1, "sold": True})  # one more, the stock left does not move
+    assert api.stock(rest) == 1
+    api.status(o, "annulee")
+    assert (api.stock(old), api.stock(rest)) == (1, 3)  # the goods are back
+
+    api.status(other, "en_attente")
+    assert "Confirme" in edit(api, get(api, other), (0, 1), {"product_id": old, "qty": 1, "sold": True}, code=409)["detail"]
+    api.as_(CLIENT)
+    ok(api.get("/api/admin/orders/products?q=rob"), 403)
+    ok(api.post("/api/orders", json={"items": [{"product_id": old, "qty": 1}]}), 422)

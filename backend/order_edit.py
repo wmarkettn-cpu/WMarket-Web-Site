@@ -2,6 +2,8 @@
 
 - A line already ordered keeps its price; an article added is sold at today's price. Everything else is worked out again by
   server.edit_order_items: delivery, promo code, the shop's discount, loyalty points, stock, what is left to collect.
+- The shop can add a product no longer on sale. An article already sold (`sold`) had left the stock without an order: its units are
+  written back in the stock then taken by the order, so the stock left does not move and a cancellation or a return works as usual.
 - Refused when the money no longer depends on the order: cancelled, collected, or with a parcel whose amount would be wrong.
 - `orders.edits`: every change (lines, totals, reason, who, when), internal. It is kept out of `history`, whose « livree » entries
   give the day of the sale.
@@ -58,7 +60,7 @@ def changes(o: dict, lines: List[dict], items: List[dict]) -> List[str]:
     out, kept = [], {}
     for x, i in zip(lines, items):
         if x.get("index") is None:
-            out.append(f"Ajouté : {i['qty']} × {label(i)}")
+            out.append(f"Ajouté : {i['qty']} × {label(i)}" + (" · déjà vendu, stock inchangé" if x.get("sold") else ""))
         else:
             kept[x["index"]] = i
     for k, was in enumerate(o["items"]):
@@ -70,6 +72,15 @@ def changes(o: dict, lines: List[dict], items: List[dict]) -> List[str]:
             out.append(f"{label(i)} : {was['qty']} → {i['qty']}")
         if i["option"] != (was.get("option") or ""):
             out.append(f"{was['name']} : {was.get('option') or 'sans option'} → {i['option'] or 'sans option'}")
+    return out
+
+
+def gone(lines: List[dict]) -> Dict[str, int]:
+    """{product id: units} of the articles added that had already left the stock."""
+    out: Dict[str, int] = {}
+    for x in lines:
+        if x.get("index") is None and x.get("sold"):
+            out[x["product_id"]] = out.get(x["product_id"], 0) + x["qty"]
     return out
 
 
