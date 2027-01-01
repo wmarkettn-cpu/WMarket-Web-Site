@@ -204,27 +204,40 @@ def split_barcodes(text: str) -> List[str]:
     return list(dict.fromkeys(re.findall(r"\d{12}", text or "")))
 
 
-async def money_of(db, o: dict) -> dict:
-    """Where the money of this order is in the finances. `state`: encaissee (by hand), verse (settlement of the carrier), a_recevoir (delivered by
+async def moneys_of(db, orders: List[dict]) -> Dict[str, dict]:
+    """{order id: where its money is in the finances}. `state`: encaissee (by hand), verse (settlement of the carrier), a_recevoir (delivered by
     the carrier, which has not paid yet), transport (the carrier will collect it), credit (nothing but the credit), annulee, or aucun: nothing is
     recorded, a collection can be entered. `credit`: what was paid and what is left, whatever the state."""
-    out = {"state": "aucun", "due": cash_due(o), "credit": (await credits_of(db, [o["id"]])).get(o["id"])}
-    if o["status"] == "annulee":
-        return {**out, "state": "annulee"}
-    if c := o.get("cash_collected"):
-        return {**out, "state": "encaissee", "date": c.get("date") or day(c.get("at")), "amount": c.get("amount", cash_due(o)), "method": c.get("method", "")}
-    if out["due"] <= 0:
-        return {**out, "state": "credit"}
-    sent = [s async for s in db.shipments.find({"order_id": o["id"], "status": {"$in": ["sending", "sent", "unknown"]}, "state_code": {"$nin": [*RETURNED, 6]}},
-                                               {**SHIPMENT_FIELDS, "status": 1}).sort("created_at", -1)]
-    done = next((s for s in sent if s["status"] == "sent" and s.get("state_code") == DELIVERED), None)
-    if not done:
-        return {**out, "state": "transport"} if sent else out
-    p = parcel(done, o, await load_settings(db))
-    if done.get("settlement_id"):
-        doc = await db.settlements.find_one({"id": done["settlement_id"]}, {"_id": 0, "date": 1, "reference": 1}) or {}
-        return {**out, "state": "verse", "date": doc.get("date"), "reference": doc.get("reference", ""), "amount": p["amount"]}
-    return {**out, "state": "a_recevoir", "date": p["date"], "amount": p["amount"], "fee": p["fee"], "shipment_id": p["id"]}
+    ids, cfg = [o["id"] for o in orders], await load_settings(db)
+    owing, sent = await credits_of(db, ids), {}
+    async for s in db.shipments.find({"order_id": {"$in": ids}, "status": {"$in": ["sending", "sent", "unknown"]}, "state_code": {"$nin": [*RETURNED, 6]}},
+                                     {**SHIPMENT_FIELDS, "status": 1}).sort("created_at", -1):
+        sent.setdefault(s["order_id"], []).append(s)
+    settled = list({s["settlement_id"] for found in sent.values() for s in found if s.get("settlement_id")})
+    docs = {d["id"]: d async for d in db.settlements.find({"id": {"$in": settled}}, {"_id": 0, "id": 1, "date": 1, "reference": 1})} if settled else {}
+
+    def one(o: dict) -> dict:
+        out = {"state": "aucun", "due": cash_due(o), "credit": owing.get(o["id"])}
+        if o["status"] == "annulee":
+            return {**out, "state": "annulee"}
+        if c := o.get("cash_collected"):
+            return {**out, "state": "encaissee", "date": c.get("date") or day(c.get("at")), "amount": c.get("amount", cash_due(o)), "method": c.get("method", "")}
+        if out["due"] <= 0:
+            return {**out, "state": "credit"}
+        found = sent.get(o["id"], [])
+        done = next((s for s in found if s["status"] == "sent" and s.get("state_code") == DELIVERED), None)
+        if not done:
+            return {**out, "state": "transport"} if found else out
+        p = parcel(done, o, cfg)
+        if done.get("settlement_id"):
+            doc = docs.get(done["settlement_id"], {})
+            return {**out, "state": "verse", "date": doc.get("date"), "reference": doc.get("reference", ""), "amount": p["amount"]}
+        return {**out, "state": "a_recevoir", "date": p["date"], "amount": p["amount"], "fee": p["fee"], "shipment_id": p["id"]}
+    return {o["id"]: one(o) for o in orders}
+
+
+async def money_of(db, o: dict) -> dict:
+    return (await moneys_of(db, [o]))[o["id"]]
 
 
 async def find_barcodes(db, barcodes: List[str]) -> dict:

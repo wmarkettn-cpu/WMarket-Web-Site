@@ -3348,10 +3348,16 @@ class ShareIn(BaseModel):
     percent: float = Field(gt=0, le=100)
 
 
+class SaleIn(BaseModel):
+    product_id: str = Field(max_length=64)
+    order_id: str = Field(max_length=64)
+
+
 class ClosingPlanIn(BaseModel):
     product_ids: List[str] = Field(min_length=1, max_length=5000)
     date: str = Field(pattern=DATE_RX)  # day of the operation: the sales delivered later are left for the next one
     undelivered: bool = False  # also the orders confirmed but not delivered yet
+    sales: Optional[List[SaleIn]] = Field(default=None, max_length=20000)  # only these sales of the products; none = all of them
     deduction: float = Field(default=0, ge=0, le=10000000)  # expenses taken off before the profit is shared
     shares: List[ShareIn] = Field(default=[], max_length=20)
 
@@ -3375,6 +3381,19 @@ class CollectedIn(BaseModel):
     deliver: bool = False  # the client took the goods at the shop: the order is marked delivered at the same time
     notify: bool = False  # with `deliver`: tells the client
     pickup: bool = False  # the client came to the shop: they do not pay the delivery
+
+
+class OrderMoneyIn(BaseModel):
+    """What was received for an order, in one go: its own money, by hand or from the carrier, and its credit."""
+    date: str = Field(pattern=DATE_RX)
+    method: Literal["especes", "carte", "virement", "cheque", "mobile", "autre"] = "especes"
+    note: str = Field(default="", max_length=300)
+    cash: bool = False  # the order itself, paid to the shop: what is due, without the credit
+    pickup: bool = False  # with `cash`: the client came to the shop, they do not pay the delivery
+    carrier: Optional[float] = Field(default=None, ge=0, le=1000000)  # what the carrier paid for the parcel; the rest is its fee
+    credit: float = Field(default=0, ge=0, le=1000000)
+    credit_seen: float = 0  # what was left of the credit on the screen
+    notify: bool = False
 
 
 class ExpenseIn(BaseModel):
@@ -3456,7 +3475,12 @@ async def closing_plan(body: ClosingPlanIn, shares: List[dict]) -> dict:
     if day > today_tn():
         raise HTTPException(status_code=400, detail="La date de l'opération est dans le futur")
     lines = await purchases.lines_of(db, {"id": {"$in": body.product_ids}})
-    plan = closings.prepare(lines, await closings.items_of(db, body.product_ids), day, body.undelivered, body.deduction, shares)
+    only = None
+    if body.sales is not None:
+        only = {}
+        for s in body.sales:
+            only.setdefault(s.product_id, set()).add(s.order_id)
+    plan = closings.prepare(lines, await closings.items_of(db, body.product_ids), day, body.undelivered, body.deduction, shares, only)
     refs = {o["id"]: o["reference"] for o in await purchases.references(db, (r["purchase_order_id"] for r in plan["lines"]))}
     return {**plan, "lines": [{**r, "purchase_order": refs.get(r["purchase_order_id"], "")} for r in plan["lines"]]}
 
@@ -3473,7 +3497,11 @@ async def list_closings(_: dict = Depends(finance_only)):
     def row(x: dict) -> dict:
         po = refs.get(x["purchase_order_id"]) or {}
         return {**{k: x[k] for k in keep}, "category_name": names.get(x["category"], x["category"]), "purchase_order": po.get("reference", ""), "supplier": po.get("supplier", "")}
-    return {"items": done, "ready": [row(x) for x in lines]}
+    ids = list({r["order_id"] for x in lines for r in x["ready"]["rows"]} - {closings.OUTSIDE})
+    orders = await db.orders.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "number": 1, "status": 1, "created_at": 1, "total": 1, "delivery_fee": 1, "pickup_point": 1,
+                                                         "credit": 1, "cash_collected": 1, "customer.full_name": 1, "customer.phone": 1}).to_list(None)
+    money = await settlements.moneys_of(db, orders)
+    return {"items": done, "ready": [row(x) for x in lines], "orders": {o["id"]: {**o, "money": money[o["id"]]} for o in orders}}
 
 
 @api_router.get("/admin/closings/defaults")
@@ -3565,6 +3593,45 @@ async def order_money(order_id: str, _: dict = Depends(finance_only)):
     if not o:
         raise HTTPException(status_code=404, detail="Commande introuvable")
     return await settlements.money_of(db, o)
+
+
+@api_router.post("/admin/finance/orders/{order_id}/money")
+async def receive_order_money(order_id: str, body: OrderMoneyIn, admin: dict = Depends(finance_only)):
+    """Records what was received for an order, and for its credit. Everything is checked before anything is written."""
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    m, credit = await settlements.money_of(db, o), None
+    if valid_day(body.date) > today_tn():
+        raise HTTPException(status_code=400, detail="La date d'encaissement est dans le futur")
+    if not body.cash and body.carrier is None and not body.credit:
+        raise HTTPException(status_code=400, detail="Rien à encaisser")
+    if (body.cash and m["state"] != "aucun") or (body.carrier is not None and m["state"] != "a_recevoir"):
+        raise HTTPException(status_code=409, detail="L'argent de cette commande a changé entre-temps : recharge la page")
+    if body.carrier is not None and body.carrier > m["amount"]:
+        raise HTTPException(status_code=400, detail=f"Le client a payé {credits.dt(m['amount'])} au transporteur, qui ne peut pas verser plus")
+    if body.credit:
+        if not users_admin.has(admin, "credits.manage"):
+            raise HTTPException(status_code=403, detail="Accès refusé")
+        if not m["credit"] or abs(m["credit"]["rest"] - body.credit_seen) > 0.0005:
+            raise HTTPException(status_code=409, detail="Le crédit de cette commande a changé entre-temps : recharge la page")
+        if body.credit > m["credit"]["rest"]:
+            raise HTTPException(status_code=400, detail=f"Le paiement dépasse le reste du crédit ({credits.dt(m['credit']['rest'])})")
+        credit = await credits.get(db, m["credit"]["id"])
+    if body.cash:
+        await order_collected(order_id, CollectedIn(collected=True, method=body.method, date=body.date, note=body.note, deliver=o["status"] != "livree",
+                                                    notify=body.notify, pickup=body.pickup), admin)
+    elif body.carrier is not None:
+        await create_settlement(SettlementIn(date=body.date, reference=body.note[:120], amount=body.carrier, fees=settlements.money(m["amount"] - body.carrier),
+                                             shipment_ids=[m["shipment_id"]]), admin)
+    if credit:
+        try:
+            await add_credit_payment(credit["id"], CreditPaymentIn(rev=credit["rev"], amount=body.credit, date=body.date, method=body.method, note=body.note, notify=body.notify), admin)
+        except (credits.CreditError, HTTPException) as exc:
+            if not body.cash and body.carrier is None:
+                raise
+            raise HTTPException(status_code=409, detail=f"La commande est encaissée, mais pas son crédit : {exc.detail}")
+    return with_refs(await db.orders.find_one({"id": order_id}, {"_id": 0}))
 
 
 @api_router.post("/admin/finance/orders/{order_id}/collected")

@@ -110,7 +110,7 @@ export default function AdminSettlements({ me }) {
   const [detail, setDetail] = useState(null);
   const [method, setMethod] = useState("especes"); // of the orders collected by hand
   const [ready, setReady] = useState(null); // products sold, to be cashed in
-  const loadReady = useCallback(() => api("get", "/admin/closings").then((r) => setReady(r.ready)).catch((e) => toast.error(apiError(e))), [api]);
+  const loadReady = useCallback(() => api("get", "/admin/closings").then(setReady).catch((e) => toast.error(apiError(e))), [api]);
   const load = useCallback(() => { loadReady(); return api("get", URL).then(setData).catch((e) => toast.error(apiError(e))); }, [api, loadReady]);
   useEffect(() => { load(); }, [load]);
   const gp = useGrid(data?.parcels || [], { search: words, value: net, filters: [TYPE, { k: "late", label: "Délai", of: (p) => (p.late ? "late" : "ok"), options: [["late", "En retard"], ["ok", "Dans les délais"]] }, CLIENT, byMonth((p) => p.date)] });
@@ -189,7 +189,7 @@ export default function AdminSettlements({ me }) {
       </div>
       {!settings.fee_delivered && <div className="od-note mb-4">Les frais du transporteur sont à 0 DT : l'attendu et les bénéfices sont trop hauts. Indique-les dans « Frais et début du suivi ».</div>}
       {totals.to_mark > 0 && <div className="od-note mb-4">{totals.to_mark} colis livré(s) selon le transporteur, mais dont la commande n'est pas « Livrée » sur le site : ils manquent dans les bénéfices.</div>}
-      {ready && <ReadyProducts products={ready} me={me} onChanged={load} />}
+      {ready && <ReadyProducts products={ready.ready} orders={ready.orders} me={me} onChanged={load} />}
       <h4 className="od-title">Colis à recevoir</h4>
       <div className="flex gap-2 flex-wrap mb-4">
         <button className="btn btn-ghost btn-sm" onClick={() => setPaste(paste === null ? "" : null)} data-testid="settlement-paste-open"><ClipboardPaste size={14} /> Coller des codes-barres</button>

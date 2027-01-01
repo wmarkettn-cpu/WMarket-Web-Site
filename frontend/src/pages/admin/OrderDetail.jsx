@@ -317,7 +317,7 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
 
           {can(me, "finance.view") && o.status !== "annulee" && <>
             <h4 className="od-title">Encaissement</h4>
-            <CollectPanel key={o.id} order={o} notify={notifyClient} onUpdated={onUpdated} /></>}
+            <CollectPanel key={o.id} order={o} me={me} notify={notifyClient} onUpdated={onUpdated} /></>}
 
           {/* Loyalty points */}
           <h4 className="od-title">Fidélité</h4>

@@ -301,3 +301,51 @@ def test_where_the_money_of_an_order_is(api):  # noqa: F811
     api.status(back, "annulee")
     assert money(back)["state"] == "annulee"
     assert api.as_(PREP).get(f"/api/admin/finance/orders/{o['id']}/money").status_code == 403
+
+
+def test_sales_are_listed_and_cashed_in_order_by_order(api, shop):  # noqa: F811
+    other = api.order((shop["bag"], 2))
+    deliver(api, other)
+    listed = ok(api.get(URL))
+    rows = {(x["name"], r["number"]): (r["state"], r["qty"], r["amount"], r["cost"]) for x in listed["ready"] for r in x["ready"]["rows"]}
+    first, second = shop["first"]["number"], shop["second"]["number"]
+    assert rows == {("Sac", first): ("ready", 3, 300, 180), ("Ceinture", first): ("ready", 2, 100, 40), ("Sac", second): ("waiting", 1, 100, 60), ("Sac", other["number"]): ("ready", 2, 200, 120)}
+    assert listed["orders"][shop["second"]["id"]]["money"]["state"] == "aucun" and listed["orders"][other["id"]]["money"]["state"] == "encaissee"
+    sales = [{"product_id": shop["bag"], "order_id": other["id"]}]
+    assert cash(api, shop["bag"], sales=sales)["totals"]["amount"] == 200  # not the other orders of the bag
+    assert ready_of(api, shop["bag"])["amount"] == 300
+    assert "Aucune vente" in cash(api, shop["bag"], sales=sales, code=409)["detail"]
+
+
+def test_an_order_and_its_credit_are_received_at_once(api, shop):  # noqa: F811
+    credits, o = "/api/admin/credits", shop["second"]
+    c = ok(api.post(credits, json={"order_id": o["id"]}), 201)
+    ok(api.post(f"{credits}/{c['id']}/accept", json={"rev": c["rev"], "amount": 60, "mode": "libre", "notify": False}))
+    url = f"/api/admin/finance/orders/{o['id']}/money"
+
+    def receive(code=200, **kw):
+        return ok(api.post(url, json={"date": server.today_tn(), **kw}), code)
+    receive(400)
+    receive(400, cash=True, credit=70, credit_seen=60)
+    receive(409, cash=True, credit=50, credit_seen=50)
+    receive(409, carrier=40)
+    receive(400, cash=True, date="2999-01-01")
+    assert ok(api.get(url))["state"] == "aucun"  # nothing was written
+    n = receive(cash=True, credit=20, credit_seen=60, method="cheque")
+    assert n["status"] == "livree" and n["cash_collected"]["amount"] == 48
+    m = ok(api.get(url))
+    assert (m["state"], m["credit"]["paid"], m["credit"]["rest"]) == ("encaissee", 20, 40)
+    receive(409, cash=True, credit=40, credit_seen=40)  # a double click pays neither again
+    receive(credit=40, credit_seen=40)
+    assert ready_of(api, shop["bag"])["qty"] == 4 and ok(api.get(f"{credits}/{c['id']}"))["status"] == "soldee"
+
+    sent = api.order((shop["bag"], 1))
+    api.parcel(sent, 2)
+    url = f"/api/admin/finance/orders/{sent['id']}/money"
+    receive(400, carrier=200)
+    receive(carrier=100)
+    assert ok(api.get(url))["state"] == "verse"
+    s = ok(api.get("/api/admin/finance/settlements"))["settlements"][0]
+    assert (s["amount"], s["fees"], s["gap"]) == (100, 8, 0)
+    api.as_(PREP)
+    receive(403, cash=True)

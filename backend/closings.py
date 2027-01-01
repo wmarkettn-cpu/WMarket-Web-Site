@@ -75,9 +75,11 @@ def why(sale: dict) -> str:
     return "article retourné ou retiré de la commande" if sale["qty"] < 0 else "prix ou remise modifié"
 
 
-def left(line: dict, items: List[dict], until: str = "", undelivered: bool = False) -> dict:
-    """{sales, unpaid, waiting, later, credits, open}: the sales to cash in; those the client has not paid in full; the units not delivered yet;
+def left(line: dict, items: List[dict], until: str = "", undelivered: bool = False, only: Optional[set] = None) -> dict:
+    """{sales, unpaid, waiting, later, credits, open, rows}: the sales to cash in; those the client has not paid in full; the units not delivered yet;
     the units sold after `until`; the credits of all these orders; what they all come to, without what is taken off. `items`: from moved().
+    `rows`: one per order, {order_id, number, client, status, qty, amount, cost, state}; state: ready, unpaid, waiting, later, or fix (taken off).
+    `only`: the orders to look at, all of them without it.
     `seq`: how many times this sale was cashed in, this one included. Two closings worked out from the same figures give the same
     one, and the unique index only lets the first through."""
     now: Dict[str, dict] = {}
@@ -95,9 +97,11 @@ def left(line: dict, items: List[dict], until: str = "", undelivered: bool = Fal
         x["seq"] = max(x["seq"], i["seq"])
         x["qty"] += i["qty"]
         x["amount"] += i["amount"]
-    sales, unpaid, credits, waiting, later = [], [], [], 0, 0
+    sales, unpaid, credits, rows, waiting, later = [], [], [], [], 0, 0
     open_ = {"qty": 0, "amount": 0.0}
     for oid in [*now, *(k for k in done if k not in now)]:
+        if only is not None and oid not in only:
+            continue
         n, d = now.get(oid), done.get(oid)
         n = n or {"order_id": oid, "number": d["number"], "client": d["client"], "status": "annulee", "day": "", "qty": 0, "amount": 0.0}
         qty, amount = n["qty"] - (d["qty"] if d else 0), money(n["amount"] - (d["amount"] if d else 0))
@@ -109,16 +113,22 @@ def left(line: dict, items: List[dict], until: str = "", undelivered: bool = Fal
             open_ = {"qty": open_["qty"] + qty, "amount": open_["amount"] + amount}
         if more and credit:
             credits.append({"order_id": oid, "order_number": n["number"], "client": n["client"], **credit})
+        row = {**{k: n[k] for k in ("order_id", "number", "client", "status")}, "qty": qty, "amount": amount, "cost": money((line["unit_cost"] or 0) * qty)}
+        rows.append(row)
         if more and debt:
+            row.update(state="unpaid", **debt)
             unpaid.append({**{k: n[k] for k in ("order_id", "number", "client")}, "qty": qty, "amount": amount, **debt})
         elif more and n["status"] not in DONE and not undelivered:
+            row["state"] = "waiting"
             waiting += qty
         elif more and until and n["day"] > until:
+            row["state"] = "later"
             later += qty
         else:
             cost = d["cost"] * qty / d["qty"] if d and qty < 0 < d["qty"] else (line["unit_cost"] or 0) * qty
             sales.append({**n, "qty": qty, "amount": amount, "cost": money(cost), "seq": (d["seq"] if d else 0) + 1, **({} if more else {"why": why({**n, "qty": qty}), "closing": d["closing"] if d else ""})})
-    return {"sales": sales, "credits": credits, "unpaid": unpaid, "waiting": waiting, "later": later, "open": open_}
+            row.update({k: sales[-1][k] for k in ("cost", "why", "closing") if k in sales[-1]}, state="ready" if more else "fix")
+    return {"sales": sales, "credits": credits, "unpaid": unpaid, "waiting": waiting, "later": later, "open": open_, "rows": rows}
 
 
 def missing(debts: List[dict]) -> dict:
@@ -146,7 +156,7 @@ def split(line: dict, items: List[dict]) -> dict:
         closed[s["order_id"]] = closed.get(s["order_id"], 0) - n
         sales.append({**s, "cashed": n})
     ready = {"count": len(due["sales"]), "qty": sum(s["qty"] for s in due["sales"]), "amount": money(sum(s["amount"] for s in due["sales"])), "waiting": due["waiting"],
-             "unpaid": sum(s["qty"] for s in due["unpaid"]), "debts": due["unpaid"],
+             "unpaid": sum(s["qty"] for s in due["unpaid"]), "debts": due["unpaid"], "rows": due["rows"],
              "credits": due["credits"], "corrections": [s for s in due["sales"] if "why" in s], "cost": money(sum(s["cost"] for s in due["sales"]))}
     ready["profit"] = money(ready["amount"] - ready["cost"])
     # Every unit sold and not cashed in yet, paid and delivered or not, at the product's purchase price
@@ -175,11 +185,12 @@ def book(lines: List[dict], which: str) -> List[dict]:
 
 
 # ---------- A closing ----------
-def prepare(lines: List[dict], items: Dict[str, List[dict]], until: str, undelivered: bool, deduction: float, shares: List[dict]) -> dict:
-    """The closing of these products, not saved: {lines, totals, shares, skipped, unpaid, waiting, later}."""
+def prepare(lines: List[dict], items: Dict[str, List[dict]], until: str, undelivered: bool, deduction: float, shares: List[dict],
+            only: Optional[Dict[str, set]] = None) -> dict:
+    """The closing of these products, not saved: {lines, totals, shares, skipped, unpaid, waiting, later}. `only`: {product id: orders} to keep to."""
     rows, skipped, debts, waiting, later = [], [], [], 0, 0
     for x in lines:
-        due = left(x, moved(x, items.get(x["id"], [])), until, undelivered)
+        due = left(x, moved(x, items.get(x["id"], [])), until, undelivered, None if only is None else only.get(x["id"], set()))
         waiting, later = waiting + due["waiting"], later + due["later"]
         debts += due["unpaid"]
         if not due["sales"]:

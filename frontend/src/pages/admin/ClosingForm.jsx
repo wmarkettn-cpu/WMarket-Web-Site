@@ -22,8 +22,8 @@ export const CashTag = ({ p }) => (
   </div>
 );
 
-/** Cashes in the sales of these products: day, person, expenses to take off, and how the profit is shared. */
-export default function ClosingForm({ ids, onClose, onSaved }) {
+/** Cashes in the sales of these products (`sales`: only these ones, [{ product_id, order_id }]): day, person, expenses to take off, and how the profit is shared. */
+export default function ClosingForm({ ids, sales, onClose, onSaved }) {
   const api = useAuthedApi();
   const [f, setF] = useState({ date: todayTn(), person: "", label: "", note: "", deduction: "", undelivered: false });
   const [shares, setShares] = useState([]);
@@ -32,7 +32,7 @@ export default function ClosingForm({ ids, onClose, onSaved }) {
   const [tries, setTries] = useState(0);
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
-  const key = ids.join(",");
+  const key = JSON.stringify({ product_ids: ids, ...(sales ? { sales } : {}) });
 
   useEffect(() => {
     api("get", `${URL}/defaults`).then((d) => { setPeople(d.people); setShares(d.shares); setF((x) => ({ ...x, person: x.person || d.me })); }).catch((e) => toast.error(apiError(e)));
@@ -41,7 +41,7 @@ export default function ClosingForm({ ids, onClose, onSaved }) {
     if (!f.date) return undefined;
     let on = true;
     setPlan(null);
-    api("post", `${URL}/preview`, { product_ids: key.split(","), date: f.date, undelivered: f.undelivered }).then((r) => on && setPlan(r)).catch((e) => on && toast.error(apiError(e)));
+    api("post", `${URL}/preview`, { ...JSON.parse(key), date: f.date, undelivered: f.undelivered }).then((r) => on && setPlan(r)).catch((e) => on && toast.error(apiError(e)));
     return () => { on = false; };
   }, [api, key, f.date, f.undelivered, tries]);
 
@@ -55,7 +55,7 @@ export default function ClosingForm({ ids, onClose, onSaved }) {
     e.preventDefault();
     setBusy(true);
     try {
-      const doc = await api("post", URL, { ...f, product_ids: key.split(","), deduction: Number(f.deduction) || 0, expected: t.amount, shares: shares.map((s) => ({ name: s.name, percent: Number(s.percent) })) });
+      const doc = await api("post", URL, { ...f, ...JSON.parse(key), deduction: Number(f.deduction) || 0, expected: t.amount, shares: shares.map((s) => ({ name: s.name, percent: Number(s.percent) })) });
       toast.success(`${doc.number} : ${doc.totals.qty} pièce(s) encaissée(s)`);
       onSaved(doc);
     } catch (err) { toast.error(apiError(err)); setBusy(false); setTries((n) => n + 1); }
