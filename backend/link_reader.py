@@ -34,6 +34,7 @@ except ModuleNotFoundError:
 logger = logging.getLogger(__name__)
 
 PER_MINUTE, PER_DAY = 5, 30  # links read, per client: the AI's free quota is shared with the back-office
+CART_PER_MINUTE = 15  # a cart takes several screenshots, and a long one is sent in several pieces
 FETCH_SECONDS, AI_SECONDS = 12, 35
 MAX_BYTES, MAX_REDIRECTS, MAX_TEXT = 2_000_000, 4, 5000
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; LinkPreview/1.0)", "Accept": "text/html,application/xhtml+xml",
@@ -315,7 +316,7 @@ def ask(provider: str, text: str, shot: Optional[tuple] = None, cart: bool = Fal
     """Same services and keys as the photos (product_vision). `shot`: (bytes, type) of a screenshot. Returns a Reading, or a Cart.
     Runs in a thread."""
     system, schema = (CART_SYSTEM, CART_SCHEMA) if cart else (SHOT_SYSTEM if shot else SYSTEM, SCHEMA)
-    tokens = 8000 if cart else 4000
+    tokens = (4000 if provider == "groq" else 8000) if cart else 4000  # Groq's free plan: 8000 a minute, picture and answer together
     b64 = base64.standard_b64encode(shot[0]).decode("ascii") if shot else ""
     fmt = {"type": "json_schema", "name": "panier" if cart else "article", "strict": True, "schema": schema}
     if provider == "claude":

@@ -2834,10 +2834,10 @@ async def create_web_preorder(body: WebPreorderIn, member: dict = Depends(curren
     return preorders.client_view(doc)
 
 
-async def limit_readings(member: dict) -> None:
+async def limit_readings(member: dict, per_minute: int = link_reader.PER_MINUTE) -> None:
     """Links and screenshots count together: they share the AI's quota. The team reads the carts of many clients."""
     more = 5 if users_admin.has(member, "orders.manage") else 1
-    await rate_limit.enforce(db, f"link:{member['user_id']}", link_reader.PER_MINUTE * more)
+    await rate_limit.enforce(db, f"link:{member['user_id']}", per_minute * more)
     await rate_limit.enforce(db, f"link-day:{member['user_id']}", link_reader.PER_DAY * more, 86400)
 
 
@@ -2860,12 +2860,22 @@ async def admin_preorder_pricing(_: dict = Depends(orders_only)):
     return await preorders.pricing(db)
 
 
+@api_router.get("/preorders/cart-address")
+async def my_cart_address(url: str = Query(max_length=2000, pattern=r"^[Hh][Tt][Tt][Pp][Ss]?://[^\s/]+\S*$"), member: dict = Depends(current_member)):
+    """The page of the client's own shared cart, to open it on a computer and copy it from there."""
+    await rate_limit.enforce(db, f"cart-address:{member['user_id']}", preorders.PER_MINUTE)
+    try:
+        return {"url": await link_reader.cart_address(url)}
+    except link_reader.LinkError:
+        raise HTTPException(status_code=422, detail="Panier introuvable derrière ce lien : partage-le à nouveau depuis SHEIN")
+
+
 @api_router.post("/preorders/web/read-cart")
 async def read_web_cart(file: Optional[UploadFile] = File(None), text: str = Form("", max_length=link_reader.MAX_CART_TEXT), member: dict = Depends(current_member)):
     """The articles of a cart, from a screenshot or from the text copied on its page. Saves nothing."""
     if not file and len(text.strip()) < 10:
         raise HTTPException(status_code=400, detail="Ajoute une capture du panier, ou colle le texte de sa page")
-    await limit_readings(member)
+    await limit_readings(member, link_reader.CART_PER_MINUTE)
     try:
         return await link_reader.read_cart(await ai_provider(), await read_shot_file(file) if file else None, text)
     except link_reader.AiDown as exc:  # the reason is for the team: a client can do nothing about it

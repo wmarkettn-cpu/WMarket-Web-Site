@@ -1,4 +1,4 @@
-// « Copier le panier »: a bookmark the team clicks on the page of a shared cart, opened in its own browser.
+// « Copier le panier »: a bookmark the team, or the client on a computer, clicks on the page of a shared cart, opened in its own browser.
 // The site answers that browser as any visitor; the bookmark only copies the text already on the screen.
 const MARK = "WMARKET-PANIER";
 
@@ -8,7 +8,7 @@ const SOURCE = String.raw`(function(){
 var titles=/^\s*(you may also like|you might also like|recommended for you|recommend(ed|ations)?|customers also (viewed|bought).*|vous aimerez (peut-[eê]tre )?aussi|vous pourriez (aussi|également) aimer|recommand[ée](s|ations)?( pour vous)?|tambi[ée]n te (puede|podr[ií]a) (gustar|interesar)|das k[öo]nnte (dir|ihnen) auch gefallen|potrebbe(ro)? (piacerti|interessarti) anche|قد يعجبك (أيضا|أيضًا|ايضا|ايضاً)|ربما يعجبك (أيضا|أيضًا))\s*$/im;
 var read=function(){var t=document.body.innerText||"",m=titles.exec(t);return {cut:!!m,text:(m?t.slice(0,m.index):t).trim()}};
 var shein=/(^|\.)shein\./.test(location.hostname);
-if(shein&&!/\/cart\/share/.test(location.pathname)){alert("Cette page n'est pas le panier partagé du client. Ouvre-le avec le bouton « Ouvrir le panier » de WMARKET, puis recommence.");return}
+if(shein&&!/\/cart\/share/.test(location.pathname)){alert("Cette page n'est pas le panier partagé. Ouvre-le avec le bouton « Ouvrir le panier » de WMARKET, puis recommence.");return}
 var one=function(e,q){var x=e.querySelector(q);return x?(x.textContent||"").replace(/\s+/g," ").trim():""};
 var goods=function(){var sold=0,items=[];document.querySelectorAll(".bsc-cart-item-share__wrap").forEach(function(e){
 var name=one(e,"[class*=goods-title__content]");if(!name)return;
@@ -20,7 +20,7 @@ var manual=function(text){var a=document.createElement("textarea");a.value=text;
 var done=function(ok){alert(ok?"Panier copié. Retourne sur WMARKET et clique sur « Coller le panier copié ».":"La copie a été refusée par le navigateur. Clique une fois sur la page, puis recommence.")};
 var finish=function(){window.scrollTo(0,top);var r=read(),g=shein?goods():{items:[]};
 if(g.items.length&&/^[A-Z]{3}$/.test(g.currency)){copy("${MARK}\n"+location.href.slice(0,2000)+"\nJSON "+JSON.stringify(g));return}
-if(!/\d[.,]\d|[€$£]\s?\d|\d\s?[€$£]/.test(r.text)){alert("WMARKET ne voit aucun article avec un prix dans ce panier. Si la page dit que les articles ne sont pas disponibles, choisis le pays du client sur le site (« Switch site »), puis recommence.");return}
+if(!/\d[.,]\d|[€$£]\s?\d|\d\s?[€$£]/.test(r.text)){alert("WMARKET ne voit aucun article avec un prix dans ce panier. Si la page dit que les articles ne sont pas disponibles, choisis le pays du panier sur le site (« Switch site »), puis recommence.");return}
 copy("${MARK}\n"+location.href.slice(0,2000)+"\n"+r.text.slice(0,27000))};
 var copy=function(text){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){done(true)},function(){done(manual(text))})}else{done(manual(text))}};
 var step=function(){if(turn++>=10||read().cut||window.scrollY+window.innerHeight>=document.documentElement.scrollHeight-5&&turn>2){finish();return}window.scrollBy(0,window.innerHeight);setTimeout(step,250)};

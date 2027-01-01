@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { Bookmark, ClipboardPaste, ImagePlus, Link2, Plus, Sparkles, Trash2 } from "lucide-react";
 import { useAuthedApi, apiError, tnd } from "@/lib/api";
 import OpenCart from "@/components/preorder/OpenCart";
-import { shrinkPhoto } from "@/lib/photo";
+import { cutLongShot, shrinkPhoto } from "@/lib/photo";
 import { readQr } from "@/lib/readQr";
 import { MAX_CART, SITES, SITE_ICONS, cartItem, estimateOf, inDinars, shopPrice, isCartLink, linkIn, isLink, siteMoney, siteOf } from "@/lib/webCarts";
 import { COPY_CART, copiedCart, otherCart } from "@/lib/cartBookmark";
@@ -11,7 +11,7 @@ import { COPY_CART, copiedCart, otherCart } from "@/lib/cartBookmark";
 const MAX_SHOTS = 5;
 const dt = (n) => (n == null ? "—" : tnd(n));
 const HELP = {
-  shein: ["Dans l'application SHEIN, ouvre ton panier et touche « Partager ».", "Copie le lien et colle-le ici (le message entier convient aussi).", "Pour voir le total tout de suite, ajoute des captures de ton panier où les noms et les prix sont écrits. Avec l'image de partage (QR code), nous retrouvons ton panier mais pas les prix."],
+  shein: ["Dans l'application SHEIN, ouvre ton panier et touche « Partager ».", "Copie le lien et colle-le ici (le message entier convient aussi).", "Ajoute des captures de ton panier, avec les noms et les prix écrits : le tableau des articles et des prix se remplit. Une seule longue capture convient aussi."],
   amazon: ["Ouvre ton panier Amazon et fais une ou plusieurs captures.", "Ajoute-les ici : l'IA lit les articles et les prix.", "Amazon ne permet pas de partager un panier : si tu peux, ajoute aussi le lien de chaque article."],
 };
 
@@ -23,8 +23,10 @@ export const SitePicker = ({ site, onChange, prefix = "web-preorder" }) => (
   </div>
 );
 
-/** The team opens the cart in its own browser and copies it in one click. React refuses such links: the address is set by hand. */
-function CopySteps({ url, busy, onPaste }) {
+const onComputer = () => window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+
+/** The team, or the client, opens the cart in its own browser and copies it in one click. React refuses such links: the address is set by hand. */
+function CopySteps({ url, busy, onPaste, shop }) {
   const link = useRef(null);
   useEffect(() => { link.current.setAttribute("href", COPY_CART); }, []);
   const open = isLink(linkIn(url)) ? linkIn(url) : "";
@@ -33,11 +35,11 @@ function CopySteps({ url, busy, onPaste }) {
       <b>Copier tout le panier en un clic (sur ordinateur)</b>
       <ol className="cart-steps mt-2 mb-3">
         <li>La première fois seulement : fais glisser ce bouton dans la barre de favoris (Ctrl+Maj+B pour l'afficher) : <a ref={link} className="btn btn-ghost btn-sm" draggable onClick={(e) => { e.preventDefault(); toast.info("Fais glisser ce bouton dans ta barre de favoris, puis clique dessus sur la page du panier"); }} data-testid="cart-bookmark"><Bookmark size={13} /> Copier le panier</a></li>
-        <li>Ouvre le panier du client avec le bouton ci-dessous, puis clique sur le favori « Copier le panier ».</li>
-        <li>Reviens ici et colle : les articles et le total se remplissent. SHEIN ne montre pas les quantités d'un panier partagé : demande-les au client.</li>
+        <li>Ouvre {shop ? "le panier du client" : "ton panier"} avec le bouton ci-dessous, puis clique sur le favori « Copier le panier ».</li>
+        <li>Reviens ici et colle : les articles et le total se remplissent. SHEIN ne montre pas les quantités d'un panier partagé : {shop ? "demande-les au client" : "corrige-les dans le tableau"}.</li>
       </ol>
       <div className="flex gap-2 flex-wrap">
-        {open && <OpenCart url={open} testid="cart-open" />}
+        {open && <OpenCart url={open} client={!shop} testid="cart-open" />}
         <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={onPaste} data-testid="cart-paste"><ClipboardPaste size={14} /> Coller le panier copié</button>
       </div>
     </div>
@@ -79,7 +81,15 @@ export default function CartEditor({ site, cart, onChange, shop }) {
     const id = (i) => [i.name.toLowerCase().trim(), i.option.toLowerCase().trim(), Number(i.price) || 0].join("|");
     const known = new Set(c.items.map(id));
     const fresh = found.items.filter((i) => !known.has(id(i))).map((i) => cartItem({ ...i, price: i.price ?? "" }));
-    return { ...c, currency: found.currency || c.currency, items: [...c.items, ...fresh].slice(0, MAX_CART) };
+    // Cut at the edge of a screenshot, an article may be read without its price: the other reading completes it
+    const same = (a, b) => [a, b].every((i) => i.name.trim()) && a.name.toLowerCase().trim() === b.name.toLowerCase().trim() && a.option.toLowerCase().trim() === b.option.toLowerCase().trim();
+    const items = [...c.items];
+    for (const i of fresh) {
+      const at = items.findIndex((x) => same(x, i) && (!Number(x.price) || !Number(i.price)));
+      if (at < 0) items.push(i);
+      else if (Number(i.price)) items[at] = { ...items[at], price: i.price };
+    }
+    return { ...c, currency: found.currency || c.currency, items: items.slice(0, MAX_CART) };
   });
   const send = (fd) => api("post", "/preorders/web/read-cart", fd);
   const readShots = async (files) => {
@@ -92,12 +102,20 @@ export default function CartEditor({ site, cart, onChange, shop }) {
       try {
         const link = site === "shein" ? await readQr(file) : "";
         if (isCartLink(link)) { onChange((c) => (c.url.trim() ? c : { ...c, url: link })); setQr(true); continue; }
-        const fd = new FormData();
-        fd.append("file", await shrinkPhoto(file));
-        const r = await send(fd);
-        if (currency && r.currency && r.currency !== currency) { toast.error(`Capture ${k + 1} : prix en ${r.currency} alors que le panier est en ${currency}`); continue; }
-        currency = currency || r.currency;
-        add(r); setSeen(r.total ? { total: r.total, currency: r.currency } : null); read += r.items.length;
+        const { pieces, cut } = await cutLongShot(file);
+        let got = 0, empty = null;
+        for (const [n, piece] of pieces.entries()) {
+          if (pieces.length > 1) setReading(`Lecture de la capture ${k + 1} : partie ${n + 1} sur ${pieces.length}…`);
+          const fd = new FormData();
+          fd.append("file", await shrinkPhoto(piece));
+          let r;
+          try { r = await send(fd); } catch (err) { if (err.response?.status !== 422) throw err; empty = err; continue; } // a part without any article
+          if (currency && r.currency && r.currency !== currency) { toast.error(`Capture ${k + 1} : prix en ${r.currency} alors que le panier est en ${currency}`); break; }
+          currency = currency || r.currency;
+          add(r); if (r.total) setSeen({ total: r.total, currency: r.currency }); got += r.items.length; read += r.items.length;
+        }
+        if (!got && empty) throw empty;
+        if (cut) toast.warning(`Capture ${k + 1} trop longue : le bas n'a pas été lu, ajoute une autre capture de la fin du panier`);
       } catch (err) { toast.error(`Capture ${k + 1} : ${apiError(err, "lecture impossible")}`); if (err.response?.status === 429) break; }
     }
     setReading("");
@@ -112,7 +130,7 @@ export default function CartEditor({ site, cart, onChange, shop }) {
       if (currency !== cart.currency && cart.items.some((i) => i.price)) { toast.error(`Prix en ${currency} alors que le panier est en ${cart.currency} : retire d'abord les articles déjà saisis`); return; }
       add(copied.found); setSeen(null); setText(null);
       if (!cart.url.trim()) put({ url: copied.url });
-      toast.success(`${items.length} article(s) copié(s). Vérifie les quantités avec le client : SHEIN ne les montre pas.`);
+      toast.success(`${items.length} article(s) copié(s). Vérifie les quantités${shop ? " avec le client" : ""} : SHEIN ne les montre pas.`);
       if (sold) toast.warning(`${sold} article(s) épuisé(s) sur SHEIN : non copié(s)`);
       return;
     }
@@ -142,14 +160,16 @@ export default function CartEditor({ site, cart, onChange, shop }) {
       {!shop && HELP[site] && <ol className="cart-steps mb-4">{HELP[site].map((x) => <li key={x}>{x}</li>)}</ol>}
       <div className="field"><label htmlFor="cart-url">{site === "shein" ? "Lien du panier SHEIN partagé" : "Lien du panier ou de la liste (facultatif)"}</label>
         <div className="search" style={{ maxWidth: "none" }}><Link2 size={15} /><input id="cart-url" placeholder={site === "shein" ? "https://onelink.shein.com/…" : "https://…"} value={cart.url} onChange={(e) => put({ url: e.target.value.length > 2000 ? cart.url : e.target.value })} onBlur={() => put({ url: linkIn(cart.url) })} data-testid="cart-url" /></div></div>
-      {shop && <CopySteps url={cart.url} busy={!!reading} onPaste={pasteCopied} />}
+      {!shop && site === "shein" && isCartLink(linkIn(cart.url)) && !cart.items.length && !reading && (
+        <div className="od-note mb-4" role="status" data-testid="cart-link-only"><b>Lien bien reçu. Il manque encore les articles.</b> SHEIN ne nous laisse pas lire un panier à partir de son lien. Pour voir le tableau et les prix avant de décider, {onComputer() ? "copie ton panier en un clic ci-dessous, ou ajoute des captures." : "ajoute des captures de ton panier avec le bouton jaune."}</div>)}
+      {(shop || (site === "shein" && onComputer())) && <CopySteps url={cart.url} busy={!!reading} onPaste={pasteCopied} shop={shop} />}
       <div className="flex gap-2 flex-wrap mb-2">
         <label className="btn btn-primary btn-sm cursor-pointer" aria-disabled={!!reading} style={reading ? { opacity: 0.5, pointerEvents: "none" } : undefined}><ImagePlus size={14} /> Captures du panier (IA)
           <input type="file" className="sr-only" accept="image/*" multiple disabled={!!reading} onChange={(e) => { const f = [...e.target.files]; e.target.value = ""; readShots(f); }} data-testid="cart-shots" /></label>
         <button type="button" className="btn btn-ghost btn-sm" disabled={!!reading} onClick={() => setText(text === null ? "" : null)} data-testid="cart-text-open"><ClipboardPaste size={14} /> Coller le texte du panier</button>
       </div>
       {reading ? <p className="y text-sm mb-3" role="status">{reading}</p> : <p className="meta mb-3">Jusqu'à {MAX_SHOTS} captures à la fois. Elles servent seulement à remplir la liste : elles ne sont pas gardées.</p>}
-      {qr && !cart.items.length && <div className="od-note mb-4" role="status" data-testid="cart-qr"><b>Panier SHEIN reconnu grâce au QR code.</b> {shop ? "Cette image ne contient ni nom ni prix. Pour avoir les articles et le total : « Ouvrir le panier », puis le favori « Copier le panier », puis « Coller le panier copié »." : "Cette image ne contient pas les prix, mais le lien suffit : envoie ta demande et nous te répondons avec le prix de chaque article. Pour voir un total tout de suite, ajoute une capture de ton panier avec les prix."}</div>}
+      {qr && !cart.items.length && <div className="od-note mb-4" role="status" data-testid="cart-qr"><b>Panier SHEIN reconnu grâce au QR code.</b> {shop ? "Cette image ne contient ni nom ni prix. Pour avoir les articles et le total : « Ouvrir le panier », puis le favori « Copier le panier », puis « Coller le panier copié »." : "Cette image ne contient pas les prix, ni les noms. Pour voir le tableau et le total, ajoute une capture de ton panier avec les prix."}</div>}
       {text !== null && (
         <div className="field"><label htmlFor="cart-text">Sur ordinateur : ouvre le panier, sélectionne toute la page (Ctrl+A), copie (Ctrl+C), puis colle ici</label>
           <textarea id="cart-text" className="input" rows={4} value={text} onChange={(e) => setText(e.target.value)} data-testid="cart-text" />

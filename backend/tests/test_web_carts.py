@@ -70,6 +70,33 @@ def test_each_service_reads_a_cart(monkeypatch, provider):
     assert '"qty"' in json.dumps(sent[0]) and "le panier" in json.dumps(sent[0])
 
 
+def test_a_cart_fits_the_free_plan_of_groq(monkeypatch):
+    sent = []
+    monkeypatch.setattr(link_reader.ai, "call_bearer", lambda p, u, b: sent.append(b) or {"choices": [{"message": {"content": json.dumps(found().model_dump())}}]})
+    link_reader.ask("groq", "le panier", (PNG, "image/png"), True)
+    assert sent[0]["max_completion_tokens"] + 2048 < 7000  # 8000 tokens a minute, the instructions and the picture included
+
+
+def test_a_client_opens_their_cart(api, monkeypatch):
+    async def address(url):
+        if "bad" in url:
+            raise link_reader.LinkError("no cart")
+        return "https://m.shein.com/fr/cart/share/landing?x=1"
+    monkeypatch.setattr(link_reader, "cart_address", address)
+    url = "/api/preorders/cart-address"
+    assert ok(api.as_(CLIENT).get(url, params={"url": CART}))["url"].startswith("https://m.shein.com/fr/")
+    assert api.get(url, params={"url": CART + "bad"}).status_code == 422 and api.get(url, params={"url": "javascript:x"}).status_code == 422
+    assert api.get("/api/admin/preorders/cart-address", params={"url": CART}).status_code == 403
+
+
+def test_several_screenshots_in_a_minute(api, monkeypatch):
+    monkeypatch.setattr(link_reader.ai, "has_key", lambda p: True)
+    monkeypatch.setattr(link_reader, "ask", lambda *a: found())
+    api.as_(CLIENT)
+    codes = [api.post("/api/preorders/web/read-cart", data={"text": "Robe noire 10 €"}).status_code for _ in range(link_reader.CART_PER_MINUTE)]
+    assert set(codes) == {200}
+
+
 def test_reading_a_cart(api, monkeypatch):
     asked = []
     monkeypatch.setattr(link_reader.ai, "has_key", lambda p: True)

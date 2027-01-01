@@ -724,7 +724,14 @@ svg.ok { color: #6be39b; } svg.ko { color: #ff7b7b; }
 .pricing-rates { display: grid; grid-template-columns: 70px 1fr 1fr; gap: 8px 12px; align-items: center; }
 .cart-line .input { padding: 8px 10px; font-size: 14px; min-width: 0; }
 .cart-line .cart-link { grid-column: 1 / -2; }
+.review-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.review-table th { text-align: left; font-size: 12px; font-weight: 500; color: var(--texte-2); }
+.review-table th, .review-table td { padding: 10px 8px; border-bottom: 1px solid var(--ligne); vertical-align: top; }
+.review-table td:first-child { overflow-wrap: anywhere; }
+.review-table .n { text-align: right; white-space: nowrap; }
 @media (max-width: 640px) {
+  .review-table th, .review-table td { padding: 10px 4px; }
+  .review-table .wide { display: none; }
   .cart-line, .cart-line.shop { grid-template-columns: minmax(0, 1fr) 64px 84px 30px; }
   .cart-line .cart-name { grid-column: 1 / -1; }
   .cart-line.cart-head { display: none; }
