@@ -210,3 +210,57 @@ def test_paid_closings(api, shop):  # noqa: F811
     assert pay(a["id"]) == {"changed": 1} and pay(a["id"]) == {"changed": 0} and not paid()[a["id"]]
     ok(api.delete(f"{URL}/{a['id']}"))
     assert api.as_(PREP).post(f"{URL}/paid", json={"ids": [b["id"]], "date": today}).status_code == 403
+
+
+def ready_of(api, pid):
+    return next((x["ready"] for x in ok(api.get(URL))["ready"] if x["id"] == pid), None)
+
+
+def test_a_sale_outside_the_site_put_in_an_order_is_not_taken_off(api):  # noqa: F811
+    bag = api.product("Robe", price=80, stock=0, purchase_price=30, purchase_sold=2, purchase_sold_price=70)["id"]
+    other = api.product(stock=5, purchase_price=10)["id"]
+    assert cash(api, bag)["totals"]["profit"] == 80
+    o = api.order((other, 1))
+    o = ok(api.put(f"/api/admin/orders/{o['id']}/items", json={"items": [{"index": 0, "qty": 1}, {"product_id": bag, "qty": 1, "sold": True}], "seen": o["total"], "seen_units": 1}))
+    assert ready_of(api, bag) is None  # one of the two is now this order's: nothing is cancelled, nothing is sold again
+    deliver(api, o, paid=False)
+    assert ready_of(api, bag) is None  # the 10 DT more wait for the client's money
+    collect(api, o)
+    r = ready_of(api, bag)
+    assert (r["qty"], r["amount"], r["cost"], r["profit"], r["corrections"]) == (0, 10, 0, 10, [])
+    assert cash(api, bag)["totals"]["amount"] == 10 and ready_of(api, bag) is None
+    api.status(o, "livree")
+    ok(api.post(f"/api/admin/finance/orders/{o['id']}/collected", json={"collected": False}))
+    api.status(o, "annulee")
+    r = ready_of(api, bag)  # now it is really cancelled
+    assert (r["qty"], r["amount"], r["cost"]) == (-1, -80, -30) and len(r["corrections"]) >= 1
+
+
+def test_what_is_taken_off_says_why_at_the_cost_cashed_in(api, shop):  # noqa: F811
+    n = cash(api, shop["bag"])["number"]
+    api.set("products", {"id": shop["bag"]}, {"purchase_price": 75})
+    api.set("orders", {"id": shop["first"]["id"], "items.product_id": shop["bag"]}, {"items.$.returned_qty": 1})
+    r = ready_of(api, shop["bag"])
+    assert (r["qty"], r["amount"], r["cost"], r["profit"]) == (-1, -100, -60, -40)
+    assert [(c["why"], c["closing"], c["number"]) for c in r["corrections"]] == [("article retourné ou retiré de la commande", n, shop["first"]["number"])]
+    assert cash(api, shop["bag"])["totals"]["cost"] == -60 and not ready_of(api, shop["bag"])["corrections"]
+
+
+def test_articles_added_after_a_closing_wait_for_the_money_and_credits_are_shown(api, shop):  # noqa: F811
+    url, o = "/api/admin/credits", shop["second"]
+    c = ok(api.post(url, json={"order_id": o["id"]}), 201)
+    c = ok(api.post(f"{url}/{c['id']}/accept", json={"rev": c["rev"], "amount": 100, "mode": "libre", "notify": False}))
+    ok(api.post(f"{url}/{c['id']}/payments", json={"rev": c["rev"], "amount": 40, "date": server.today_tn(), "method": "especes", "notify": False}), 201)
+    deliver(api, o)
+    r = ready_of(api, shop["bag"])
+    assert [(x["order_number"], x["number"], x["amount"], x["paid"], x["rest"]) for x in r["credits"]] == [(o["number"], c["number"], 100, 40, 60)]
+    c = ok(api.get(f"{url}/{c['id']}"))
+    ok(api.post(f"{url}/{c['id']}/payments", json={"rev": c["rev"], "amount": 60, "date": server.today_tn(), "method": "especes", "notify": False}), 201)
+    r = ready_of(api, shop["bag"])
+    assert (r["unpaid"], r["credits"][0]["paid"], r["credits"][0]["rest"]) == (0, 100, 0)  # paid in full: still shown until cashed in
+    cash(api, shop["bag"])
+    ok(api.post(f"/api/admin/finance/orders/{o['id']}/collected", json={"collected": False}))
+    o = ok(api.get(f"/api/admin/orders/{o['id']}"))
+    ok(api.put(f"/api/admin/orders/{o['id']}/items", json={"items": [{"index": 0, "qty": 2}], "seen": o["total"], "seen_units": 1}))
+    r = ready_of(api, shop["bag"])
+    assert (r["qty"], r["unpaid"]) == (0, 1)

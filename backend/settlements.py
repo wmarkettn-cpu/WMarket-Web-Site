@@ -117,10 +117,16 @@ async def by_hand(db, cfg: dict, order_ids: Optional[List[str]] = None) -> List[
                   key=lambda x: x["date"])
 
 
+async def credits_of(db, order_ids: List[str]) -> Dict[str, dict]:
+    """{order id: {id, number, amount, paid, waived, rest}}: the credits of these orders, paid in full or not."""
+    return {c["active_order_id"]: {"id": c["id"], "number": c["number"], **{k: money(c.get(k)) for k in ("amount", "paid", "waived")}, "rest": money(c["balance"])}
+            async for c in db.credits.find({"active_order_id": {"$in": order_ids}, "status": {"$in": ["active", "soldee"]}},
+                                           {"_id": 0, "id": 1, "number": 1, "amount": 1, "paid": 1, "waived": 1, "balance": 1, "active_order_id": 1})}
+
+
 async def credits_left(db, order_ids: List[str]) -> Dict[str, dict]:
-    """{order id: {id, number, rest}}: the credits of these orders that the client has not finished paying."""
-    return {c["active_order_id"]: {"id": c["id"], "number": c["number"], "rest": money(c["balance"])} async for c in db.credits.find(
-        {"active_order_id": {"$in": order_ids}, "status": "active", "balance": {"$gt": 0}}, {"_id": 0, "id": 1, "number": 1, "balance": 1, "active_order_id": 1})}
+    """The credits of these orders that the client has not finished paying."""
+    return {i: c for i, c in (await credits_of(db, order_ids)).items() if c["rest"] > 0}
 
 
 async def owed(db, order_ids: List[str]) -> Dict[str, dict]:
