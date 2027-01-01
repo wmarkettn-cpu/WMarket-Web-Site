@@ -37,7 +37,7 @@ try:
     from backend import first_delivery as fd
     from backend import categories as shop_categories
     from backend import closings, settlements, finance, expenses, catalogue_stats, reorder, risk, promos, preorders, pickup_points
-    from backend import credits, credit_export, credit_import, account_summary, link_reader
+    from backend import credits, credit_export, credit_import, account_summary, link_reader, order_edit
     from backend import discounts
     from backend import import_products as product_imports
     from backend import stock, users_admin, rate_limit, purchases, purchase_export, purchase_report, whatsapp, wa_commands, wa_inbox, product_vision
@@ -63,6 +63,7 @@ except ModuleNotFoundError:
     import credits
     import credit_export
     import credit_import
+    import order_edit
     import account_summary
     import link_reader
     import discounts
@@ -1163,21 +1164,27 @@ async def mfa_status(member: dict) -> dict:
     return {"mfa_required": True, "mfa_enabled": await staff_mfa_enabled(member)}
 
 
+async def order_line(product_id: str, qty: int, option: str) -> dict:
+    """The line of an order for a product on sale, at today's price."""
+    p = await db.products.find_one({"id": product_id, **NOT_ARCHIVED}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=400, detail="Produit introuvable")
+    p = public_view(p)
+    if not p["available"]:
+        raise HTTPException(status_code=400, detail=f"{p['name']} n'est plus disponible")
+    return {"product_id": p["id"], "ref": p["sku"], "name": p["name"], "brand": p.get("brand", ""), "price": p["price"],
+            "qty": qty, "option": option, "image": (p.get("images") or [""])[0],
+            "loyalty_eligible": p.get("loyalty_eligible", True) is not False}
+
+
 async def priced_items(lines: List[OrderItemIn]):
     """Order lines at server prices, after checking there is enough stock. Returns (items, subtotal)."""
     items, subtotal, totals = [], 0.0, {}
     for it in lines:
-        p = await db.products.find_one({"id": it.product_id, **NOT_ARCHIVED}, {"_id": 0})
-        if not p:
-            raise HTTPException(status_code=400, detail="Produit introuvable")
-        p = public_view(p)
-        if not p["available"]:
-            raise HTTPException(status_code=400, detail=f"{p['name']} n'est plus disponible")
-        totals[p["id"]] = (totals.get(p["id"], (0, p["name"]))[0] + it.qty, p["name"])
-        items.append({"product_id": p["id"], "ref": p["sku"], "name": p["name"], "brand": p.get("brand", ""), "price": p["price"],
-                      "qty": it.qty, "option": it.option, "image": (p.get("images") or [""])[0],
-                      "loyalty_eligible": p.get("loyalty_eligible", True) is not False})
-        subtotal += p["price"] * it.qty
+        i = await order_line(it.product_id, it.qty, it.option)
+        totals[i["product_id"]] = (totals.get(i["product_id"], (0, i["name"]))[0] + it.qty, i["name"])
+        items.append(i)
+        subtotal += i["price"] * it.qty
     # Stock is only checked here; it is taken when the admin confirms the order.
     for pid, (qty, name) in totals.items():
         if not await db.products.find_one({"id": pid, "stock": {"$gte": qty}}, {"_id": 1}):
@@ -1187,7 +1194,7 @@ async def priced_items(lines: List[OrderItemIn]):
 
 PROMO_CHECKS_PER_MINUTE = 10  # per client: a code cannot be guessed by trying them all
 CLIENT_HIDDEN = {"_id": 0, "costs": 0, "phone_key": 0, "cash_collected": 0, "admin_note": 0, "notifications": 0, "stock_taken": 0, "shipment": 0,
-                 "created_by": 0, "source": 0, "discount_log": 0, "discount_documents": 0, "whatsapp_consent": 0}  # these name the staff member who entered the order
+                 "created_by": 0, "source": 0, "discount_log": 0, "discount_documents": 0, "edits": 0, "whatsapp_consent": 0}  # these name the staff member who entered the order
 
 
 async def checked_customer(c: CustomerIn, point: Optional[dict] = None) -> dict:
@@ -2386,6 +2393,98 @@ async def admin_create_order(body: AdminOrderIn, admin: dict = Depends(orders_on
     return with_refs((await risk.attach(db, [order]))[0])
 
 
+# ---------- Articles of an order changed by the shop (order_edit.py) ----------
+class EditedLineIn(BaseModel):
+    index: Optional[int] = Field(default=None, ge=0)  # the line of the order; none = an article added
+    product_id: str = Field(default="", max_length=64)
+    qty: int = Field(ge=1, le=50)
+    option: str = Field(default="", max_length=80)
+
+
+class OrderItemsIn(BaseModel):
+    items: List[EditedLineIn] = Field(min_length=1, max_length=order_edit.MAX_LINES)
+    seen: float  # the total the person had on the screen, and the number of articles
+    seen_units: int
+    reason: str = Field(default="", max_length=300)
+    notify: bool = False
+    dry_run: bool = False  # only works out the new amounts
+
+
+async def edited_order(o: dict, body: OrderItemsIn) -> dict:
+    """The order with its new articles and every amount that depends on them, not saved: {items, promo, totals, changes, moves}."""
+    order_edit.check_open(o)
+    if abs(o["total"] - body.seen) > 0.0005 or sum(i["qty"] for i in o["items"]) != body.seen_units:
+        raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
+    lines = [x.model_dump() for x in body.items]
+    added = {(x["product_id"], x["qty"], x["option"]): await order_line(x["product_id"], x["qty"], x["option"]) for x in lines if x["index"] is None}
+    items = order_edit.new_items(o, lines, lambda *key: dict(added[key]))
+    subtotal, point = sum(i["price"] * i["qty"] for i in items), o.get("pickup_point")
+    promo = o.get("promo") and promos.snapshot(o["promo"], subtotal)
+    totals = order_totals(subtotal, o.get("loyalty"), promo, o.get("admin_discount_rule"), point)
+    if abs(delivery_for(o["subtotal"], point) - o["delivery_fee"]) > 0.0005:  # a fee that was not the usual one stays as it is
+        totals["total"] = round(totals["total"] - totals["delivery_fee"] + o["delivery_fee"], 3)
+        totals["delivery_fee"] = o["delivery_fee"]
+    credit = o.get("credit")
+    if credit and totals["total"] < credit["amount"]:
+        raise HTTPException(status_code=409, detail=f"Le nouveau total ({credits.dt(totals['total'])}) serait inférieur au crédit {credit['number']} ({credits.dt(credit['amount'])}) : "
+                                                    "annule ou détache d'abord ce crédit")
+    try:
+        await credits.check_parcels(db, {**o, **totals})
+    except credits.CreditError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail if o["status"] != "livree" else
+                            "Le transporteur a déjà encaissé cette commande : crée une nouvelle commande pour les articles ajoutés, ou enregistre un retour")
+    moves = order_edit.moves(stock.held_units(o), stock.held_units({"items": items}))
+    names = {i["product_id"]: i["name"] for i in items}
+    for pid, n in moves.items():  # said before anything moves; taken for good, all or nothing, when it is saved
+        # an order not confirmed yet holds nothing: all its units must be there
+        need = -n if _holds_stock(o) else stock.held_units({"items": items}).get(pid, 0)
+        if n < 0 and not await db.products.find_one({"id": pid, "stock": {"$gte": need}}, {"_id": 1}):
+            raise HTTPException(status_code=409, detail=f"Stock insuffisant pour {names[pid]}")
+    return {"items": items, "promo": promo, "totals": totals, "changes": order_edit.changes(o, lines, items), "moves": moves if _holds_stock(o) else {}}
+
+
+@api_router.put("/admin/orders/{order_id}/items")
+async def edit_order_items(order_id: str, body: OrderItemsIn, admin: dict = Depends(orders_only)):
+    """Adds, changes or takes off articles. The stock, the discounts, the points, the credit and what is left to collect follow."""
+    o = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    new = await edited_order(o, body)
+    after = {**o, "items": new["items"], "promo": new["promo"], **new["totals"]}
+    if body.dry_run:
+        return {**new["totals"], "changes": new["changes"], "cash_due": settlements.cash_due(after), "points": loyalty.order_points(after) if o.get("user_id") else 0,
+                "before": {k: o.get(k) or 0 for k in ("subtotal", "delivery_fee", "loyalty_discount", "promo_discount", "admin_discount", "total")},
+                "stock": sum(abs(n) for n in new["moves"].values())}
+    if not new["changes"]:
+        raise HTTPException(status_code=400, detail="Aucun changement à enregistrer")
+    by, reason, rule, total = _by(admin), body.reason.strip(), o.get("admin_discount_rule"), new["totals"]["total"]
+    taken, back = ({p: n for p, n in new["moves"].items() if (n < 0) == less} for less in (True, False))
+    if short := await stock.move_all(db, taken, "vente", by, order=o, note="Commande modifiée"):
+        raise HTTPException(status_code=409, detail=f"Stock insuffisant pour {next(i['name'] for i in new['items'] if i['product_id'] == short)}")
+    fields = {"items": new["items"], "promo": new["promo"], **new["totals"]}
+    if _holds_stock(o):  # the articles already there keep the purchase price of the day they were confirmed
+        fields["costs"] = {**await current_costs(after), **(o.get("costs") or {})}
+    push = {"edits": order_edit.entry(o, new["changes"], total, reason, by)}
+    if rule and new["totals"]["admin_discount"] != (o.get("admin_discount") or 0):
+        push["discount_log"] = discounts.entry("recalculee", rule, new["totals"]["admin_discount"], o["total"], total, by, "Articles de la commande modifiés")
+    # The order as it was read: a payment, a credit, a parcel or another change may be saved at the same moment
+    out = await db.orders.find_one_and_update(
+        {"id": order_id, "status": o["status"], "items": o["items"], "total": o["total"], "cash_collected": None, "credit.amount": (o.get("credit") or {}).get("amount")},
+        {"$set": fields, "$push": push}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not out:
+        await stock.move_all(db, {p: -n for p, n in taken.items()}, "annulation", by, order=o, note="Modification non enregistrée")
+        raise HTTPException(status_code=409, detail="La commande a été modifiée entre-temps, recharge la page")
+    await stock.move_all(db, back, "annulation", by, order=o, note="Commande modifiée")
+    await db.credits.update_many({"active_order_id": order_id}, {"$set": {"order_total": total}})
+    await sync_loyalty(out, by=by, cause="Articles de la commande modifiés")
+    await users_admin.log(db, admin, "order.items", order_client(out), {
+        "order_id": order_id, "number": o.get("number"), "changes": new["changes"][:20], "total_before": o["total"], "total_after": total, "reason": reason})
+    if body.notify and notify.client_channels(out):
+        sent = await run_notifications(notify.notify_client, out, out["status"])
+        out = await db.orders.find_one_and_update({"id": order_id}, {"$push": {"notifications": {"$each": sent}}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    return with_refs(out)
+
+
 # ---------- Collected at the shop or at a relay point (pickup_points.py) ----------
 class PickupShopIn(BaseModel):
     enabled: bool
@@ -3289,10 +3388,15 @@ async def closing_plan(body: ClosingPlanIn, shares: List[dict]) -> dict:
 async def list_closings(_: dict = Depends(finance_only)):
     """The closings, newest first, and the products with something to cash in, of every purchase order."""
     done = await db.closings.find({}, {"_id": 0, "lines": 0}).sort("created_at", -1).to_list(None)
-    lines = [x for x in await purchases.lines_of(db, {}) if x["ready"]["count"] or x["ready"]["waiting"]]
-    refs = {o["id"]: o["reference"] for o in await purchases.references(db, (x["purchase_order_id"] for x in lines))}
-    keep = ("id", "name", "sku", "image", "ready", "blocked", "purchase_order_id")
-    return {"items": done, "ready": [{**{k: x[k] for k in keep}, "purchase_order": refs.get(x["purchase_order_id"], "")} for x in lines]}
+    lines = [x for x in await purchases.lines_of(db, {}) if x["ready"]["count"] or x["ready"]["waiting"] or x["ready"]["unpaid"]]
+    refs = {o["id"]: o for o in await purchases.references(db, (x["purchase_order_id"] for x in lines))}
+    names = {c["slug"]: c["name"] async for c in db.categories.find({}, {"_id": 0, "slug": 1, "name": 1})}
+    keep = ("id", "name", "sku", "brand", "category", "image", "ready", "blocked", "purchase_order_id")
+
+    def row(x: dict) -> dict:
+        po = refs.get(x["purchase_order_id"]) or {}
+        return {**{k: x[k] for k in keep}, "category_name": names.get(x["category"], x["category"]), "purchase_order": po.get("reference", ""), "supplier": po.get("supplier", "")}
+    return {"items": done, "ready": [row(x) for x in lines]}
 
 
 @api_router.get("/admin/closings/defaults")
@@ -5464,6 +5568,7 @@ async def carrier_error(_, exc: fd.CarrierError):
 
 
 @app.exception_handler(closings.ClosingError)
+@app.exception_handler(order_edit.EditError)
 @app.exception_handler(settlements.SettlementError)
 @app.exception_handler(promos.PromoError)
 @app.exception_handler(discounts.DiscountError)

@@ -2,7 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, Check, ChevronDown, ChevronUp, ClipboardPaste, Download, Settings2, Trash2, Undo2 } from "lucide-react";
 import { useAuthedApi, apiError, fmtDate, tnd, todayTn, PAYMENT_LABELS } from "@/lib/api";
+import { CreditLeft, GridBar, HiddenTicks, add, byMonth, useGrid } from "@/pages/admin/Grid";
 import OrderLink from "@/pages/admin/OrderLink";
+import ReadyProducts from "@/pages/admin/ReadyProducts";
+import SortTh from "@/pages/admin/SortTh";
 import { downloadCsv } from "@/pages/admin/orderUtils";
 
 const URL = "/admin/finance/settlements";
@@ -35,32 +38,45 @@ function Rates({ settings, onSaved }) {
 }
 
 const KIND = { livre: "Livré", retour: "Retour" };
+const GAPS = { exact: "Compte bon", short: "Manquant", over: "De trop" };
+const CLIENT = { k: "client", label: "Clients", of: (r) => r.client };
+const TYPE = { k: "kind", label: "Types", of: (p) => p.kind, name: (k) => KIND[k] };
+const words = (r) => [r.order_number, r.client, r.barcode];
+const net = (r, k) => (k === "net" ? r.amount - r.fee : r[k]);
+const thOf = (g) => ({ sort: g.sort, onSort: g.setSort });
+const Nothing = ({ cols, g, children }) => <tr><td colSpan={cols} className="meta text-center" style={{ padding: 24 }}>{g.filtered ? "Rien avec ces filtres." : children}</td></tr>;
+const Gap = ({ n }) => (n ? <span className={`status ${n < 0 ? "risk-high" : "risk-warn"}`}>{n > 0 ? "+" : "−"}{tnd(Math.abs(n))}</span> : "0 DT");
+const Sum = ({ children }) => <td className="mono text-right whitespace-nowrap">{children}</td>;
 
 /** The parcels of a payment received. */
 function SettlementParcels({ s, me, onChanged }) {
-  const sum = (key) => round(s.parcels.reduce((n, p) => n + p[key], 0));
+  const g = useGrid(s.parcels, { search: words, filters: [TYPE, CLIENT], value: net });
+  const th = thOf(g);
+  const sum = (key) => add(g.shown, (p) => p[key]);
   const exportCsv = () => downloadCsv(`versement-${s.date}${s.reference ? `-${s.reference.replace(/[^\w-]+/g, "-")}` : ""}.csv`, [
     ["Versement du", s.date, s.reference], ["Reçu", s.amount], ["Attendu", s.expected], ["Écart", s.gap], ["Note", s.note], [],
     ["Commande", "Client", "Code-barres", "Date", "Type", "Montant", "Frais", "Net"],
-    ...s.parcels.map((p) => [p.order_number, p.client, p.barcode, p.date, KIND[p.kind], p.amount, p.fee, round(p.amount - p.fee)]),
+    ...g.shown.map((p) => [p.order_number, p.client, p.barcode, p.date, KIND[p.kind], p.amount, p.fee, round(p.amount - p.fee)]),
     ["Total", "", "", "", "", sum("amount"), sum("fee"), round(sum("amount") - sum("fee"))],
   ]);
   return (
     <div data-testid="settlement-detail">
       <div className="flex justify-between items-center gap-3 flex-wrap mb-2">
-        <span className="meta">{s.parcels.filter((p) => p.kind !== "retour").length} livré(s) · {s.parcels.filter((p) => p.kind === "retour").length} retour(s){s.created_by && ` · enregistré par ${s.created_by}`}</span>
+        <span className="meta">{g.shown.filter((p) => p.kind !== "retour").length} livré(s) · {g.shown.filter((p) => p.kind === "retour").length} retour(s){s.created_by && ` · enregistré par ${s.created_by}`}</span>
         <button type="button" className="btn btn-ghost btn-sm" onClick={exportCsv} data-testid="settlement-export"><Download size={13} /> CSV</button>
       </div>
+      <GridBar g={g} placeholder="Commande, client, code-barres…" testid="settlement-detail" />
       <div style={{ maxHeight: 420, overflow: "auto" }}>
-        <table className="table">
-          <thead><tr><th>Commande</th><th>Client</th><th>Code-barres</th><th>Date</th><th>Type</th><th className="text-right">Montant</th><th className="text-right">Frais</th><th className="text-right">Net</th></tr></thead>
+        <table className="table table-total">
+          <thead><tr><SortTh k="order_number" {...th}>Commande</SortTh><SortTh k="client" {...th}>Client</SortTh><th>Code-barres</th><SortTh k="date" number {...th}>Date</SortTh><SortTh k="kind" {...th}>Type</SortTh><SortTh k="amount" right {...th}>Montant</SortTh><SortTh k="fee" right {...th}>Frais</SortTh><SortTh k="net" right {...th}>Net</SortTh></tr></thead>
           <tbody>
-            {s.parcels.map((p) => (
+            {g.shown.map((p) => (
               <tr key={p.id}><td><OrderLink id={p.order_id} number={p.order_number} me={me} onChanged={onChanged} /></td><td>{p.client}</td><td className="mono">{p.barcode}</td><td className="whitespace-nowrap">{fmtDate(p.date)}</td>
                 <td><span className={`status ${p.kind === "retour" ? "annulee" : "livree"}`}>{KIND[p.kind]}</span></td><td className="mono text-right whitespace-nowrap">{tnd(p.amount)}</td><td className="mono text-right whitespace-nowrap">{tnd(p.fee)}</td><td className="mono text-right whitespace-nowrap">{tnd(round(p.amount - p.fee))}</td></tr>
             ))}
-            <tr><td colSpan={5}><b>Total</b></td><td className="mono text-right whitespace-nowrap"><b>{tnd(sum("amount"))}</b></td><td className="mono text-right whitespace-nowrap"><b>{tnd(sum("fee"))}</b></td><td className="mono text-right whitespace-nowrap"><b>{tnd(round(sum("amount") - sum("fee")))}</b></td></tr>
+            {!g.shown.length && <Nothing cols={8} g={g}>Aucun colis.</Nothing>}
           </tbody>
+          <tfoot><tr><td colSpan={5}>Total · {g.shown.length} colis</td><Sum>{tnd(sum("amount"))}</Sum><Sum>{tnd(sum("fee"))}</Sum><Sum>{tnd(round(sum("amount") - sum("fee")))}</Sum></tr></tfoot>
         </table>
       </div>
     </div>
@@ -93,11 +109,27 @@ export default function AdminSettlements({ me }) {
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState(null);
   const [method, setMethod] = useState("especes"); // of the orders collected by hand
-  const load = useCallback(() => api("get", URL).then(setData).catch((e) => toast.error(apiError(e))), [api]);
+  const [ready, setReady] = useState(null); // products sold, to be cashed in
+  const loadReady = useCallback(() => api("get", "/admin/closings").then((r) => setReady(r.ready)).catch((e) => toast.error(apiError(e))), [api]);
+  const load = useCallback(() => { loadReady(); return api("get", URL).then(setData).catch((e) => toast.error(apiError(e))); }, [api, loadReady]);
   useEffect(() => { load(); }, [load]);
+  const gp = useGrid(data?.parcels || [], { search: words, value: net, filters: [TYPE, { k: "late", label: "Délai", of: (p) => (p.late ? "late" : "ok"), options: [["late", "En retard"], ["ok", "Dans les délais"]] }, CLIENT, byMonth((p) => p.date)] });
+  const gh = useGrid(data?.by_hand || [], { search: words, filters: [CLIENT, byMonth((o) => o.date)] });
+  const gc = useGrid(data?.collected || [], {
+    search: (o) => [...words(o), o.note, o.by], value: net,
+    filters: [{ k: "method", label: "Moyens de paiement", of: (o) => o.method, name: (m) => PAYMENT_LABELS[m] || "Non précisé" }, { k: "lot", label: "Lots", of: (o) => (o.lot ? "lot" : "one"), options: [["lot", "Dans un lot"], ["one", "Seules"]] },
+      { k: "by", label: "Encaissé par", of: (o) => o.by }, CLIENT, byMonth((o) => o.date)],
+  });
+  const gs = useGrid(data?.settlements || [], {
+    search: (s) => [s.reference, s.note, s.created_by],
+    filters: [{ k: "gap", label: "Écart", of: (s) => (!s.gap ? "exact" : s.gap < 0 ? "short" : "over"), options: Object.entries(GAPS) }, { k: "by", label: "Enregistré par", of: (s) => s.created_by }, byMonth((s) => s.date)],
+  });
   if (!data) return <div className="empty">Chargement…</div>;
 
-  const { settings, parcels, totals, by_hand: hand, collected, settlements } = data;
+  const { settings, totals } = data;
+  const [parcels, hand, collected, settlements] = [gp, gh, gc, gs].map((g) => g.shown); // what the filters keep: every figure is about them
+  const delivered = parcels.filter((p) => p.kind === "livre"), late = delivered.filter((p) => p.late);
+  const lotSize = (lot) => data.collected.filter((o) => o.lot === lot).length;
   const chosen = parcels.filter((p) => picked.has(p.id));
   const autoFees = round(chosen.reduce((s, p) => s + p.fee, 0));
   const expected = round(chosen.reduce((s, p) => s + p.amount, 0) - (f.fees === "" ? autoFees : Number(f.fees)));
@@ -114,6 +146,7 @@ export default function AdminSettlements({ me }) {
     setData((d) => ({ ...d, parcels: [...d.parcels, ...r.parcels.filter((p) => !d.parcels.some((x) => x.id === p.id))] }));
     setPicked((s) => new Set([...s, ...r.parcels.map((p) => p.id)]));
     setProblems(r.problems);
+    gp.clear(); // the ones just ticked must be seen
     toast.success(`${r.parcels.length} colis coché(s)`);
     setPaste(null);
   });
@@ -135,7 +168,7 @@ export default function AdminSettlements({ me }) {
       await load();
     });
   };
-  const undoLot = (g) => window.confirm(`Annuler l'encaissement de ce lot (${g.orders.length} commande(s)) ? Ses frais sont retirés aussi.`)
+  const undoLot = (g) => window.confirm(`Annuler l'encaissement de ce lot (${lotSize(g.lot)} commande(s)) ? Ses frais sont retirés aussi.`)
     && run(async () => { await api("delete", `/admin/finance/collections/${g.lot}`); toast.success("Encaissement du lot annulé"); await load(); });
   const uncollect = (o) => window.confirm(`Annuler l'encaissement de ${o.order_number} ?`)
     && run(async () => { await api("post", `/admin/finance/orders/${o.order_id}/collected`, { collected: false }); toast.success("Encaissement annulé"); await load(); });
@@ -149,13 +182,15 @@ export default function AdminSettlements({ me }) {
   return (
     <div data-testid="admin-settlements">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
-        {[["À recevoir du transporteur", tnd(totals.due), "frais déduits"], ["Colis livrés non versés", totals.parcels, `${totals.returns} retour(s) à facturer`],
-          [`En retard (+ ${settings.alert_days} jours)`, tnd(totals.late), `${totals.late_count} colis`], ["À encaisser en main propre", tnd(totals.by_hand), `${hand.length} commande(s)`]].map(([k, v, sub]) => (
+        {[["À recevoir du transporteur", tnd(round(add(parcels, (p) => p.amount - p.fee))), "frais déduits"], ["Colis livrés non versés", delivered.length, `${parcels.length - delivered.length} retour(s) à facturer`],
+          [`En retard (+ ${settings.alert_days} jours)`, tnd(add(late, (p) => p.amount)), `${late.length} colis`], ["À encaisser en main propre", tnd(add(hand, (o) => o.amount)), `${hand.length} commande(s)`]].map(([k, v, sub]) => (
           <div className="stat" key={k}><div className="k">{k}</div><div className="v po-v">{v}</div><div className="meta mt-1">{sub}</div></div>
         ))}
       </div>
       {!settings.fee_delivered && <div className="od-note mb-4">Les frais du transporteur sont à 0 DT : l'attendu et les bénéfices sont trop hauts. Indique-les dans « Frais et début du suivi ».</div>}
       {totals.to_mark > 0 && <div className="od-note mb-4">{totals.to_mark} colis livré(s) selon le transporteur, mais dont la commande n'est pas « Livrée » sur le site : ils manquent dans les bénéfices.</div>}
+      {ready && <ReadyProducts products={ready} me={me} onChanged={load} />}
+      <h4 className="od-title">Colis à recevoir</h4>
       <div className="flex gap-2 flex-wrap mb-4">
         <button className="btn btn-ghost btn-sm" onClick={() => setPaste(paste === null ? "" : null)} data-testid="settlement-paste-open"><ClipboardPaste size={14} /> Coller des codes-barres</button>
         <button className="btn btn-ghost btn-sm" onClick={() => setRates(!rates)} data-testid="settlement-settings-open"><Settings2 size={14} /> Frais et début du suivi</button>
@@ -169,24 +204,26 @@ export default function AdminSettlements({ me }) {
       )}
       {problems.length > 0 && <div className="od-note mb-4" data-testid="settlement-problems">{problems.length} code(s) non coché(s) :<ul>{problems.map((p) => <li key={p.barcode}><span className="mono">{p.barcode}</span> : {p.problem}</li>)}</ul></div>}
 
-      <h4 className="od-title">Colis à recevoir</h4>
+      <GridBar g={gp} placeholder="Commande, client, code-barres…" testid="settlement-parcels" />
+      <HiddenTicks n={data.parcels.filter((p) => picked.has(p.id)).length - chosen.length} />
       <div className="panel overflow-x-auto mb-4" style={{ padding: 0, maxHeight: 460, overflowY: "auto" }}>
-        <table className="table">
+        <table className="table table-total" data-testid="settlement-parcels">
           <thead><tr><th><input type="checkbox" className="order-check" checked={parcels.length > 0 && chosen.length === parcels.length} aria-label="Tout cocher"
             onChange={() => setPicked(chosen.length === parcels.length ? new Set() : new Set(parcels.map((p) => p.id)))} data-testid="settlement-all" /></th>
-            <th>Commande</th><th>Code-barres</th><th>Date</th><th className="text-right">Montant</th><th className="text-right">Frais</th></tr></thead>
+            <SortTh k="order_number" {...thOf(gp)}>Commande</SortTh><SortTh k="barcode" {...thOf(gp)}>Code-barres</SortTh><SortTh k="date" number {...thOf(gp)}>Date</SortTh><SortTh k="amount" right {...thOf(gp)}>Montant</SortTh><SortTh k="fee" right {...thOf(gp)}>Frais</SortTh><SortTh k="net" right {...thOf(gp)}>Net</SortTh></tr></thead>
           <tbody>
             {parcels.map((p) => (
               <tr key={p.id}>
                 <td><input type="checkbox" className="order-check" checked={picked.has(p.id)} onChange={() => toggle(p.id)} aria-label={`Cocher ${p.order_number}`} /></td>
-                <td><OrderLink id={p.order_id} number={p.order_number} me={me} onChanged={load} /><div className="meta">{p.client}</div></td>
+                <td><OrderLink id={p.order_id} number={p.order_number} me={me} onChanged={load} /><div className="meta">{p.client}</div><CreditLeft credit={p.credit} /></td>
                 <td className="mono">{p.barcode}</td>
                 <td className="whitespace-nowrap">{fmtDate(p.date)}{p.kind === "retour" && <div><span className="status annulee">Retour</span></div>}{p.late && <div><span className="status risk-warn"><AlertTriangle size={11} className="inline" /> En retard</span></div>}</td>
-                <td className="mono text-right">{tnd(p.amount)}</td><td className="mono text-right">{tnd(p.fee)}</td>
+                <Sum>{tnd(p.amount)}</Sum><Sum>{tnd(p.fee)}</Sum><Sum>{tnd(round(p.amount - p.fee))}</Sum>
               </tr>
             ))}
-            {!parcels.length && <tr><td colSpan={6} className="meta text-center" style={{ padding: 24 }}>Rien à recevoir.</td></tr>}
+            {!parcels.length && <Nothing cols={7} g={gp}>Rien à recevoir.</Nothing>}
           </tbody>
+          {parcels.length > 0 && <tfoot data-testid="settlement-parcels-total"><tr><td colSpan={4}>Total · {parcels.length} colis</td><Sum>{tnd(add(parcels, (p) => p.amount))}</Sum><Sum>{tnd(add(parcels, (p) => p.fee))}</Sum><Sum>{tnd(add(parcels, (p) => p.amount - p.fee))}</Sum></tr></tfoot>}
         </table>
       </div>
       {chosen.length > 0 && (
@@ -206,22 +243,26 @@ export default function AdminSettlements({ me }) {
         </form>
       )}
 
-      {hand.length > 0 && (
+      {data.by_hand.length > 0 && (
         <>
           <h4 className="od-title">Livrées sans transporteur <span className="meta">(argent reçu en main propre)</span></h4>
           <label className="meta flex items-center gap-2 mb-2">Moyen de paiement
             <select className="input orders-select" value={method} onChange={(e) => setMethod(e.target.value)} data-testid="settlement-collect-method">{Object.entries(PAYMENT_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+          <GridBar g={gh} placeholder="Commande ou client…" testid="settlement-hand" />
+          <HiddenTicks n={data.by_hand.filter((o) => handPicked.has(o.order_id)).length - handChosen.length} />
           <div className="panel overflow-x-auto mb-4" style={{ padding: 0, maxHeight: 360, overflowY: "auto" }}>
-            <table className="table">
-              <thead><tr><th><input type="checkbox" className="order-check" checked={handChosen.length === hand.length} aria-label="Tout cocher"
+            <table className="table table-total" data-testid="settlement-hand">
+              <thead><tr><th><input type="checkbox" className="order-check" checked={hand.length > 0 && handChosen.length === hand.length} aria-label="Tout cocher"
                 onChange={() => setHandPicked(handChosen.length === hand.length ? new Set() : new Set(hand.map((o) => o.order_id)))} data-testid="collect-lot-all" /></th>
-                <th>Commande</th><th>Livrée le</th><th className="text-right">Montant</th><th></th></tr></thead>
+                <SortTh k="order_number" {...thOf(gh)}>Commande</SortTh><SortTh k="date" number {...thOf(gh)}>Livrée le</SortTh><SortTh k="amount" right {...thOf(gh)}>Montant</SortTh><th></th></tr></thead>
               <tbody>
               {hand.map((o) => (
-                <tr key={o.order_id}><td><input type="checkbox" className="order-check" checked={handPicked.has(o.order_id)} onChange={() => setHandPicked(flip(o.order_id))} aria-label={`Cocher ${o.order_number}`} data-testid={`collect-lot-${o.order_number}`} /></td><td><OrderLink id={o.order_id} number={o.order_number} me={me} onChanged={load} /><div className="meta">{o.client}</div></td><td className="meta">{fmtDate(o.date)}</td><td className="mono text-right">{tnd(o.amount)}</td>
+                <tr key={o.order_id}><td><input type="checkbox" className="order-check" checked={handPicked.has(o.order_id)} onChange={() => setHandPicked(flip(o.order_id))} aria-label={`Cocher ${o.order_number}`} data-testid={`collect-lot-${o.order_number}`} /></td><td><OrderLink id={o.order_id} number={o.order_number} me={me} onChanged={load} /><div className="meta">{o.client}</div><CreditLeft credit={o.credit} /></td><td className="meta">{fmtDate(o.date)}</td><td className="mono text-right">{tnd(o.amount)}</td>
                   <td className="text-right"><button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => collect(o)} data-testid={`settlement-collect-${o.order_number}`}><Check size={13} /> Encaissée</button></td></tr>
               ))}
-            </tbody></table>
+              {!hand.length && <Nothing cols={5} g={gh}>Rien à encaisser.</Nothing>}
+            </tbody>
+            {hand.length > 0 && <tfoot data-testid="settlement-hand-total"><tr><td colSpan={3}>Total · {hand.length} commande(s)</td><Sum>{tnd(add(hand, (o) => o.amount))}</Sum><td></td></tr></tfoot>}</table>
           </div>
           {handChosen.length > 0 && (
             <form className="od-box mb-6" onSubmit={collectLot} data-testid="collect-lot-form">
@@ -239,44 +280,50 @@ export default function AdminSettlements({ me }) {
         </>
       )}
 
-      {collected.length > 0 && (
+      {data.collected.length > 0 && (
         <>
-          <h4 className="od-title">Encaissées sans transporteur <span className="meta">(les 100 dernières)</span></h4>
+          <h4 className="od-title">Encaissées sans transporteur{data.collected.length >= 1000 && <span className="meta"> (les 1000 dernières)</span>}</h4>
+          <GridBar g={gc} placeholder="Commande, client, note…" testid="settlement-collected" />
           <div className="panel overflow-x-auto mb-4" style={{ padding: 0, maxHeight: 360, overflowY: "auto" }} data-testid="settlement-collected">
-            <table className="table"><tbody>
+            <table className="table table-total">
+              <thead><tr><SortTh k="order_number" {...thOf(gc)}>Commande</SortTh><SortTh k="date" number {...thOf(gc)}>Date</SortTh><SortTh k="method" {...thOf(gc)}>Moyen</SortTh><SortTh k="amount" right {...thOf(gc)}>Montant</SortTh><SortTh k="fee" right {...thOf(gc)}>Frais</SortTh><SortTh k="net" right {...thOf(gc)}>Net</SortTh><th></th></tr></thead><tbody>
               {byLot(collected).map((g) => [g.lot && (
-                <tr key={g.lot} data-testid={`collected-lot-${g.lot}`}><td colSpan={3}><span className="status livree">Lot de {g.orders.length}</span> <span className="meta">frais {tnd(round(g.orders.reduce((s, o) => s + o.fee, 0)))}</span></td>
-                  <td className="mono text-right"><b>{tnd(round(g.orders.reduce((s, o) => s + o.amount - o.fee, 0)))}</b><div className="meta">après frais</div></td>
+                <tr key={g.lot} data-testid={`collected-lot-${g.lot}`}><td colSpan={3}><span className="status livree">Lot de {lotSize(g.lot)}</span>{g.orders.length < lotSize(g.lot) && <span className="meta"> dont {g.orders.length} affichée(s)</span>}</td>
+                  {[(o) => o.amount, (o) => o.fee, (o) => o.amount - o.fee].map((of, k) => <Sum key={k}><b>{tnd(add(g.orders, of))}</b></Sum>)}
                   <td className="text-right"><button className="icon-btn sm" disabled={busy} onClick={() => undoLot(g)} title="Annuler l'encaissement du lot" data-testid="collected-lot-undo"><Undo2 size={14} /></button></td></tr>
               ), ...g.orders.map((o) => (
-                <tr key={o.order_id}><td style={g.lot ? { paddingLeft: 32 } : undefined}><OrderLink id={o.order_id} number={o.order_number} me={me} onChanged={load} /><div className="meta">{o.client}</div></td>
+                <tr key={o.order_id}><td style={g.lot ? { paddingLeft: 32 } : undefined}><OrderLink id={o.order_id} number={o.order_number} me={me} onChanged={load} /><div className="meta">{o.client}</div><CreditLeft credit={o.credit} /></td>
                   <td className="whitespace-nowrap">{fmtDate(o.date)}<div className="meta">{o.by}</div></td>
-                  <td>{PAYMENT_LABELS[o.method] || "—"}<div className="meta">{o.note}</div></td><td className="mono text-right">{tnd(o.amount)}</td>
+                  <td>{PAYMENT_LABELS[o.method] || "—"}<div className="meta">{o.note}</div></td><Sum>{tnd(o.amount)}</Sum><Sum>{tnd(o.fee)}</Sum><Sum>{tnd(round(o.amount - o.fee))}</Sum>
                   <td className="text-right">{!g.lot && <button className="icon-btn sm" disabled={busy} onClick={() => uncollect(o)} title="Annuler cet encaissement"><Undo2 size={14} /></button>}</td></tr>
               ))])}
-            </tbody></table>
+              {!collected.length && <Nothing cols={7} g={gc}>Rien.</Nothing>}
+            </tbody>
+            {collected.length > 0 && <tfoot data-testid="settlement-collected-total"><tr><td colSpan={3}>Total · {collected.length} commande(s)</td><Sum>{tnd(add(collected, (o) => o.amount))}</Sum><Sum>{tnd(add(collected, (o) => o.fee))}</Sum><Sum>{tnd(add(collected, (o) => o.amount - o.fee))}</Sum><td></td></tr></tfoot>}</table>
           </div>
         </>
       )}
 
-      <h4 className="od-title">Versements reçus</h4>
+      <h4 className="od-title">Versements reçus{data.settlements.length >= 1000 && <span className="meta"> (les 1000 derniers)</span>}</h4>
+      <GridBar g={gs} placeholder="Référence, note…" testid="settlement-history" />
       <div className="panel overflow-x-auto" style={{ padding: 0 }}>
-        <table className="table">
-          <thead><tr><th>Date</th><th>Référence</th><th className="text-right">Colis</th><th className="text-right">Frais</th><th className="text-right">Attendu</th><th className="text-right">Reçu</th><th className="text-right">Écart</th><th></th></tr></thead>
+        <table className="table" data-testid="settlement-history">
+          <thead><tr><SortTh k="date" number {...thOf(gs)}>Date</SortTh><SortTh k="reference" {...thOf(gs)}>Référence</SortTh>{[["count", "Colis"], ["fees", "Frais"], ["expected", "Attendu"], ["amount", "Reçu"], ["gap", "Écart"]].map(([k, l]) => <SortTh key={k} k={k} right {...thOf(gs)}>{l}</SortTh>)}<th></th></tr></thead>
           <tbody>
             {settlements.map((s) => [
               <tr key={s.id}>
                 <td className="whitespace-nowrap">{fmtDate(s.date)}</td><td>{s.reference || "—"}<div className="meta">{s.note}</div></td>
                 <td className="mono text-right">{s.count}</td>
                 <td className="mono text-right">{tnd(s.fees)}</td><td className="mono text-right">{tnd(s.expected)}</td><td className="mono text-right">{tnd(s.amount)}</td>
-                <td className="mono text-right">{s.gap ? <span className={`status ${s.gap < 0 ? "risk-high" : "risk-warn"}`}>{s.gap > 0 ? "+" : "−"}{tnd(Math.abs(s.gap))}</span> : "0 DT"}</td>
+                <td className="mono text-right"><Gap n={s.gap} /></td>
                 <td className="text-right whitespace-nowrap"><button className="btn btn-ghost btn-sm" aria-expanded={detail?.id === s.id} onClick={() => open(s)} title="Voir les colis de ce versement" data-testid={`settlement-open-${s.id}`}>{detail?.id === s.id ? <ChevronUp size={13} /> : <ChevronDown size={13} />} Détails</button>{" "}
                   <button className="icon-btn sm" disabled={busy} onClick={() => remove(s)} title="Supprimer ce versement"><Trash2 size={14} /></button></td>
               </tr>,
               detail?.id === s.id && <tr key={`${s.id}-detail`}><td colSpan={8}><SettlementParcels s={detail} me={me} onChanged={load} /></td></tr>,
             ])}
-            {!settlements.length && <tr><td colSpan={8} className="meta text-center" style={{ padding: 24 }}>Aucun versement enregistré.</td></tr>}
+            {!settlements.length && <Nothing cols={8} g={gs}>Aucun versement enregistré.</Nothing>}
           </tbody>
+          {settlements.length > 0 && <tfoot data-testid="settlement-history-total"><tr><td colSpan={2}>Total · {settlements.length} versement(s)</td><Sum>{add(settlements, (s) => s.count)}</Sum>{["fees", "expected", "amount"].map((k) => <Sum key={k}>{tnd(add(settlements, (s) => s[k]))}</Sum>)}<Sum><Gap n={add(settlements, (s) => s.gap)} /></Sum><td></td></tr></tfoot>}
         </table>
       </div>
     </div>

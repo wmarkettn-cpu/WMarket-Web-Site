@@ -17,6 +17,7 @@ from typing import Dict, List, Optional
 DELIVERED = 2
 RETURNED = (5, 30, 31)
 SETTINGS_ID = "settlements"
+LISTED = 1000  # the latest collections and settlements: the page filters them and adds them up
 DEFAULTS = {"fee_delivered": 0.0, "fee_returned": 0.0, "alert_days": 7, "start_date": None}
 TN_TZ = timezone(timedelta(hours=1))
 SHIPMENT_FIELDS = {"_id": 0, "id": 1, "order_id": 1, "order_number": 1, "barcode": 1, "state_code": 1, "state_at": 1,
@@ -104,9 +105,9 @@ async def open_parcels(db, cfg: dict) -> List[dict]:
     return [p for p in await _with_orders(db, found, cfg) if not cfg["start_date"] or p["date"] >= cfg["start_date"]]
 
 
-async def by_hand(db, cfg: dict) -> List[dict]:
-    """Delivered orders the carrier did not transport, whose cash was not marked as received."""
-    orders = await db.orders.find({"status": "livree", "cash_collected": None},
+async def by_hand(db, cfg: dict, order_ids: Optional[List[str]] = None) -> List[dict]:
+    """Delivered orders the carrier did not transport, whose cash was not marked as received. `order_ids`: among these only."""
+    orders = await db.orders.find({"status": "livree", "cash_collected": None, **({} if order_ids is None else {"id": {"$in": order_ids}})},
                                   {"_id": 0, "id": 1, "number": 1, "total": 1, "credit": 1, "customer.full_name": 1, "history": 1, "created_at": 1}).to_list(None)
     orders = [o for o in orders if cash_due(o) > 0]  # the others are followed as credits
     orders = [o for o in orders if not cfg["start_date"] or day(delivered_at(o)) >= cfg["start_date"]]
@@ -116,10 +117,23 @@ async def by_hand(db, cfg: dict) -> List[dict]:
                   key=lambda x: x["date"])
 
 
+async def credits_left(db, order_ids: List[str]) -> Dict[str, dict]:
+    """{order id: {id, number, rest}}: the credits of these orders that the client has not finished paying."""
+    return {c["active_order_id"]: {"id": c["id"], "number": c["number"], "rest": money(c["balance"])} async for c in db.credits.find(
+        {"active_order_id": {"$in": order_ids}, "status": "active", "balance": {"$gt": 0}}, {"_id": 0, "id": 1, "number": 1, "balance": 1, "active_order_id": 1})}
+
+
+async def owed(db, order_ids: List[str]) -> Dict[str, dict]:
+    """{order id: {credit, cash}}: what the client of these orders has not paid yet: the rest of the credit, and the cash of an order
+    delivered without carrier. What the carrier delivered was paid to the carrier."""
+    left, cash = await credits_left(db, order_ids), {o["order_id"]: o["amount"] for o in await by_hand(db, await load_settings(db), order_ids)}
+    return {i: {"credit": left.get(i), "cash": cash.get(i, 0)} for i in {*left, *cash}}
+
+
 async def collected_by_hand(db) -> List[dict]:
     """The last collections by hand. The first ones, one click only, kept neither amount nor date nor method."""
     fields = {"_id": 0, "id": 1, "number": 1, "total": 1, "credit": 1, "customer.full_name": 1, "cash_collected": 1}
-    orders = await db.orders.find({"cash_collected": {"$ne": None}}, fields).sort("cash_collected.at", -1).to_list(100)
+    orders = await db.orders.find({"cash_collected": {"$ne": None}}, fields).sort("cash_collected.at", -1).to_list(LISTED)
     lots = list({o["cash_collected"]["lot"] for o in orders if o["cash_collected"].get("lot")})
     if lots:  # a lot is shown whole
         orders += await db.orders.find({"cash_collected.lot": {"$in": lots}, "id": {"$nin": [o["id"] for o in orders]}}, fields).to_list(None)
@@ -167,8 +181,12 @@ async def overview(db, today: str) -> dict:
     for p in parcels:
         p["late"] = p["kind"] == "livre" and p["date"] < limit
     due = [p for p in parcels if p["kind"] == "livre"]
-    history = await db.settlements.find({}, {"_id": 0, "parcels": 0}).sort([("date", -1), ("created_at", -1)]).to_list(200)
-    return {"settings": cfg, "parcels": parcels, "by_hand": hand, "collected": await collected_by_hand(db), "settlements": history, "totals": {
+    history = await db.settlements.find({}, {"_id": 0, "parcels": 0}).sort([("date", -1), ("created_at", -1)]).to_list(LISTED)
+    collected = await collected_by_hand(db)
+    rests = await credits_left(db, [x["order_id"] for x in (*parcels, *hand, *collected)])
+    for x in (*parcels, *hand, *collected):
+        x["credit"] = rests.get(x["order_id"])
+    return {"settings": cfg, "parcels": parcels, "by_hand": hand, "collected": collected, "settlements": history, "totals": {
         "due": money(sum(p["amount"] - p["fee"] for p in parcels)), "parcels": len(due), "returns": len(parcels) - len(due),
         "late": money(sum(p["amount"] for p in due if p["late"])), "late_count": sum(1 for p in due if p["late"]),
         "by_hand": money(sum(o["amount"] for o in hand)),

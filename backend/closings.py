@@ -5,6 +5,7 @@
 - What is left is always « today's sales − what was cashed in ». An article returned after a closing, or an order cancelled,
   therefore comes back as a negative line in the next one.
 - Only delivered orders and sales outside the site are taken, up to the date of the closing; confirmed orders only on request.
+- The sales of an order its client has not paid in full (`owed`: rest of a credit, cash not received yet) wait, whatever the options.
 - A product without a purchase price, or sold outside the site at an unknown price, cannot be cashed in: its profit is unknown.
 - A closing is marked as paid when the profit was handed over: the day, and the account that did it. Paid, it can no longer be undone.
 - The profit of a period (finance.py) does not depend on the closings: it stays the history of the shop.
@@ -42,14 +43,15 @@ async def items_of(db, product_ids: List[str]) -> Dict[str, List[dict]]:
 
 
 def left(line: dict, items: List[dict], until: str = "", undelivered: bool = False) -> dict:
-    """{sales, waiting, later}: the sales to cash in; the units not delivered yet; the units sold after `until`.
+    """{sales, unpaid, waiting, later}: the sales to cash in; those the client has not paid in full; the units not delivered yet; the units
+    sold after `until`.
     `seq`: how many times this sale was cashed in, this one included. Two closings worked out from the same figures give the same
     one, and the unique index only lets the first through."""
     now: Dict[str, dict] = {}
     for s in line["sales"]:
         if s["status"] == "en_attente":
             continue
-        x = now.setdefault(s["order_id"], {**{k: s[k] for k in ("order_id", "number", "client", "status")}, "day": s["day"], "qty": 0, "amount": 0.0})
+        x = now.setdefault(s["order_id"], {**{k: s[k] for k in ("order_id", "number", "client", "status")}, "day": s["day"], "owed": s.get("owed"), "qty": 0, "amount": 0.0})
         x["qty"] += s["sold"]
         x["amount"] += s["amount"]
     done: Dict[str, dict] = {}
@@ -58,20 +60,30 @@ def left(line: dict, items: List[dict], until: str = "", undelivered: bool = Fal
         x["seq"] = max(x["seq"], i["seq"])
         x["qty"] += i["qty"]
         x["amount"] += i["amount"]
-    sales, waiting, later = [], 0, 0
+    sales, unpaid, waiting, later = [], [], 0, 0
     for oid in [*now, *(k for k in done if k not in now)]:
         n, d = now.get(oid), done.get(oid)
         n = n or {"order_id": oid, "number": d["number"], "client": d["client"], "status": "annulee", "day": "", "qty": 0, "amount": 0.0}
         qty, amount = n["qty"] - (d["qty"] if d else 0), money(n["amount"] - (d["amount"] if d else 0))
         if not qty and not amount:
             continue
-        if not d and n["status"] not in DONE and not undelivered:
+        debt = n.pop("owed", None)
+        if not d and debt and qty > 0:
+            unpaid.append({**{k: n[k] for k in ("order_id", "number", "client")}, "qty": qty, "amount": amount, **debt})
+        elif not d and n["status"] not in DONE and not undelivered:
             waiting += qty
         elif not d and until and n["day"] > until:
             later += qty
         else:
             sales.append({**n, "qty": qty, "amount": amount, "seq": (d["seq"] if d else 0) + 1})
-    return {"sales": sales, "waiting": waiting, "later": later}
+    return {"sales": sales, "unpaid": unpaid, "waiting": waiting, "later": later}
+
+
+def missing(debts: List[dict]) -> dict:
+    """What the clients still have to pay on these sales; an order is counted once, however many products it has."""
+    orders = {d["order_id"]: d for d in debts}.values()
+    credit, cash = money(sum((d["credit"] or {}).get("rest", 0) for d in orders)), money(sum(d["cash"] for d in orders))
+    return {"qty": sum(d["qty"] for d in debts), "orders": len(orders), "credit": credit, "cash": cash, "total": money(credit + cash)}
 
 
 def split(line: dict, items: List[dict]) -> dict:
@@ -81,7 +93,7 @@ def split(line: dict, items: List[dict]) -> dict:
     due = left(line, items)
     road = {s["order_id"] for s in line["sales"] if s["status"] not in DONE}  # sold, not delivered
     units, sold, revenue = max(0, line["purchase_qty"] - qty), line["sold_qty"] - qty, line["revenue"] - amount
-    finished = bool(items) and not units and not due["sales"] and not due["waiting"]
+    finished = bool(items) and not units and not due["sales"] and not due["waiting"] and not due["unpaid"]
     closed: Dict[str, int] = {}
     for i in items:
         closed[i["order_id"]] = closed.get(i["order_id"], 0) + i["qty"]
@@ -90,7 +102,8 @@ def split(line: dict, items: List[dict]) -> dict:
         n = max(0, min(s["sold"], closed.get(s["order_id"], 0)))
         closed[s["order_id"]] = closed.get(s["order_id"], 0) - n
         sales.append({**s, "cashed": n})
-    ready = {"count": len(due["sales"]), "qty": sum(s["qty"] for s in due["sales"]), "amount": money(sum(s["amount"] for s in due["sales"])), "waiting": due["waiting"]}
+    ready = {"count": len(due["sales"]), "qty": sum(s["qty"] for s in due["sales"]), "amount": money(sum(s["amount"] for s in due["sales"])), "waiting": due["waiting"],
+             "unpaid": sum(s["qty"] for s in due["unpaid"]), "debts": due["unpaid"]}
     ready["profit"] = money(ready["amount"] - unit * ready["qty"])
     last = items[-1] if items else None
     return {
@@ -117,11 +130,12 @@ def book(lines: List[dict], which: str) -> List[dict]:
 
 # ---------- A closing ----------
 def prepare(lines: List[dict], items: Dict[str, List[dict]], until: str, undelivered: bool, deduction: float, shares: List[dict]) -> dict:
-    """The closing of these products, not saved: {lines, totals, shares, skipped, waiting, later}."""
-    rows, skipped, waiting, later = [], [], 0, 0
+    """The closing of these products, not saved: {lines, totals, shares, skipped, unpaid, waiting, later}."""
+    rows, skipped, debts, waiting, later = [], [], [], 0, 0
     for x in lines:
         due = left(x, items.get(x["id"], []), until, undelivered)
         waiting, later = waiting + due["waiting"], later + due["later"]
+        debts += due["unpaid"]
         if not due["sales"]:
             continue
         if x["blocked"]:
@@ -134,7 +148,7 @@ def prepare(lines: List[dict], items: Dict[str, List[dict]], until: str, undeliv
     t = {k: money(sum(r[k] for r in rows)) for k in ("amount", "cost", "profit")}
     net = money(t["profit"] - deduction)
     parts = share(net, [s["percent"] for s in shares]) if shares else []
-    return {"lines": rows, "skipped": skipped, "waiting": waiting, "later": later,
+    return {"lines": rows, "skipped": skipped, "unpaid": missing(debts), "waiting": waiting, "later": later,
             "totals": {"products": len(rows), "qty": sum(r["qty"] for r in rows), **t, "deduction": money(deduction), "net": net},
             "shares": [{"name": s["name"], "percent": s["percent"], "amount": a} for s, a in zip(shares, parts)]}
 
@@ -166,7 +180,7 @@ async def create(db, plan: dict, info: dict, by: str) -> dict:
         names = ", ".join(f"{s['name']} ({s['reason']})" for s in plan["skipped"][:5])
         raise ClosingError(409, f"À compléter avant d'encaisser : {names}")
     if not plan["lines"]:
-        raise ClosingError(409, "Aucune vente à encaisser pour ces produits à cette date")
+        raise ClosingError(409, "Aucune vente à encaisser pour ces produits à cette date" + (" : leurs clients n'ont pas tout payé" if plan["unpaid"]["qty"] else ""))
     at = datetime.now(timezone.utc).isoformat()
     doc = {"id": str(uuid.uuid4()), "number": await next_number(db, info["date"][:4]), **info, "lines": plan["lines"], "totals": plan["totals"],
            "shares": plan["shares"], "by": by, "created_at": at}

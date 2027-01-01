@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { X, Phone, MessageCircle, Package, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2, CreditCard, Link2 } from "lucide-react";
+import { X, Phone, MessageCircle, Package, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2, CreditCard, Link2, Pencil } from "lucide-react";
 import { useAuthedApi, tnd, cashDue, pts, imgUrl, STATUS_LABELS, CREDIT_STATUS_LABELS, addressLine, apiError, can } from "@/lib/api";
 import { FLOW, NEXT_STEP, nextLabel, itemRef, waLink, fmtDate, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
 import { CreditPicker } from "@/pages/admin/AttachCredit";
+import EditItems from "@/pages/admin/EditItems";
 import RiskBadge from "@/pages/admin/RiskBadge";
 import DiscountPanel from "@/pages/admin/DiscountPanel";
 import CollectPanel from "@/pages/admin/CollectPanel";
@@ -182,6 +183,7 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
     finally { setBusy(false); }
   };
 
+  const [editing, setEditing] = useState(false); // the articles
   const [attaching, setAttaching] = useState(false); // choosing a credit made without order
   const startCredit = async () => {
     setBusy(true);
@@ -270,8 +272,10 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
           </div>
 
           {/* Items */}
-          <h4 className="od-title">Articles <span className="meta">({units} unité{units > 1 ? "s" : ""})</span></h4>
-          <div className="od-items">
+          <h4 className="od-title flex justify-between items-center gap-2"><span>Articles <span className="meta">({units} unité{units > 1 ? "s" : ""})</span></span>
+            {!editing && o.status !== "annulee" && <button type="button" className="btn btn-ghost btn-sm" disabled={!!o.cash_collected} title={o.cash_collected ? "Commande encaissée : annule d'abord l'encaissement" : undefined} onClick={() => setEditing(true)} data-testid="admin-order-edit-items"><Pencil size={12} /> Modifier / ajouter</button>}</h4>
+          {editing && <EditItems key={`e-${o.id}-${o.total}`} order={o} onClose={() => setEditing(false)} onUpdated={onUpdated} />}
+          <div className="od-items" hidden={editing}>
             {o.items.map((i, k) => (
               <div className="od-item" key={k} data-testid={`admin-order-item-${itemRef(i)}`}>
                 <button className="od-img" onClick={() => setZoom(i)} title="Agrandir l'image"><img src={imgUrl(i.image)} alt={i.name} /></button>
@@ -354,6 +358,13 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
               <li key={k}><span className={`status ${h.status}`}>{STATUS_LABELS[h.status]}</span> <span className="meta">{fmtDate(h.at)} · {h.by === "client" ? "commande passée par le client" : h.action === "creee_admin" ? `commande saisie par ${h.by} (${o.preorder ? `précommande ${o.preorder.number}` : "client sans compte"})` : h.by}</span></li>
             ))}
           </ol>
+
+          {o.edits?.length > 0 && <details className="mt-2" data-testid="admin-order-edits">
+            <summary className="meta cursor-pointer">Modifications des articles ({o.edits.length})</summary>
+            <ol className="timeline mt-2">
+              {[...o.edits].reverse().map((e, k) => <li key={k}><b>{tnd(e.total_before)} → {tnd(e.total_after)}</b> <span className="meta">{fmtDate(e.at)} · {e.by}{e.reason && ` · ${e.reason}`}</span>{e.changes.map((x) => <div className="text-sm" key={x}>{x}</div>)}</li>)}
+            </ol>
+          </details>}
 
           {/* Notifications */}
           <h4 className="od-title flex justify-between items-center">

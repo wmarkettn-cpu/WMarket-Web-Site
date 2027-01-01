@@ -64,7 +64,7 @@ AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.s
                  "loyalty.adjust", "loyalty.account_create",
                  "product.create", "product.update", "product.status", "product.delete", "product.import", "product.announce", "product.analyze", "file.upload",
                  "purchase.create", "purchase.update", "purchase.products", "purchase.delete",
-                 "order.create", "order.status", "order.note", "order.delivery", "order.returns", "auth.mfa_denied",
+                 "order.create", "order.items", "order.status", "order.note", "order.delivery", "order.returns", "auth.mfa_denied",
                  "stock.receive", "stock.adjust", "stock.inventory", "settlement.settings", "settlement.create", "settlement.delete",
                  "closing.create", "closing.delete", "closing.paid", "closing.unpaid", "order.collected", "order.discount", "expense.create", "expense.update", "expense.decision", "expense.settings", "expense.delete", "promo.create", "promo.update", "promo.delete",
                  "category.create", "category.update", "category.delete",

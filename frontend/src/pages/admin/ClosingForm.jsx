@@ -15,6 +15,7 @@ export const canCash = (p) => !p.blocked && (p.ready.count > 0 || p.ready.waitin
 export const CashTag = ({ p }) => (
   <div className="flex flex-col items-start gap-1 mt-1" data-testid={`cash-tag-${p.id}`}>
     {p.ready.count > 0 && !p.blocked && <span className="status sale-partiel" title="Livré et pas encore encaissé">À encaisser · {p.ready.qty}</span>}
+    {p.ready.unpaid > 0 && <span className="meta trend-bad" title={p.ready.debts.map((d) => `${d.number} : manque ${tnd((d.credit?.rest || 0) + d.cash)}`).join(", ")}>{p.ready.unpaid} pas encore payé(s) par le client</span>}
     {p.ready.waiting > 0 && <span className="meta">{p.ready.waiting} pas encore livré(s)</span>}
     {p.closing && <span className="status sale-vendu" title={`Clôture ${p.closing.number_closing}`}>Encaissé · {p.cashed?.sold_qty ?? 0}</span>}
     {p.closing && <span className="meta">{fmtDate(p.closing.date)} · {p.closing.person}</span>}
@@ -77,6 +78,7 @@ export default function ClosingForm({ ids, onClose, onSaved }) {
 
           {!plan ? <div className="empty">Calcul…</div> : <>
             {plan.waiting > 0 && <div className="od-note mb-3">{plan.waiting} pièce(s) vendue(s) mais pas encore livrée(s) : elles restent à encaisser.</div>}
+            {plan.unpaid.qty > 0 && <div className="od-note mb-3" data-testid="closing-unpaid">{plan.unpaid.qty} pièce(s) de {plan.unpaid.orders} commande(s) que les clients n'ont pas fini de payer : pas encaissables. Il manque {tnd(plan.unpaid.total)}{plan.unpaid.credit > 0 && `, dont ${tnd(plan.unpaid.credit)} de crédit`}.</div>}
             {plan.later > 0 && <div className="od-note mb-3">{plan.later} pièce(s) livrée(s) après le {fmtDate(f.date)} : elles restent pour la prochaine fois.</div>}
             {plan.skipped.length > 0 && <div className="od-note mb-3" data-testid="closing-skipped">À compléter avant d'encaisser : {plan.skipped.map((s) => `${s.name} (${s.reason})`).join(", ")}</div>}
             <div className="panel mb-4" data-testid="closing-summary">

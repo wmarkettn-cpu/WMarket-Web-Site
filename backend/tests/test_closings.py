@@ -26,9 +26,15 @@ def cash(api, *ids, code=201, expected=None, **kw):
     return ok(api.post(URL, json={"person": "Hela", "expected": expected, **plan(*ids, **kw)}), code)
 
 
-def deliver(api, o):
+def collect(api, o):
+    return ok(api.post(f"/api/admin/finance/orders/{o['id']}/collected", json={"collected": True, "method": "especes"}))
+
+
+def deliver(api, o, paid=True):
     for s in ("en_preparation", "expediee", "livree"):
         api.status(o, s)
+    if paid:
+        collect(api, o)
 
 
 @pytest.fixture
@@ -51,6 +57,9 @@ def books(api, shop):
 
 def test_what_is_cashed_in_leaves_the_next_calculation(api, shop):  # noqa: F811
     assert books(api, shop) == ((12, 6, 500, 220), (0, 0, 0, 0))
+    todo = {x["name"]: x for x in ok(api.get(URL))["ready"]}  # what the filters of the page need
+    assert todo["Ceinture"]["supplier"] == "Ali" and todo["Ceinture"]["purchase_order"].startswith("BC-") and todo["Ceinture"]["category_name"]
+    assert (todo["Sac"]["ready"]["qty"], todo["Sac"]["ready"]["waiting"], todo["Sac"]["ready"]["amount"], todo["Sac"]["ready"]["profit"]) == (3, 1, 300, 120)
     r = cash(api, shop["bag"], shop["belt"], deduction=30, label="Cloture 2026", shares=[{"name": "Ali", "percent": 60}, {"name": "Sami", "percent": 40}])
     assert r["totals"] == {"products": 2, "qty": 5, "amount": 400, "cost": 220, "profit": 180, "deduction": 30, "net": 150}
     assert [s["amount"] for s in r["shares"]] == [90, 60] and r["person"] == "Hela" and r["by"] == "admin@x.tn" and r["number"].endswith("-01")
@@ -64,6 +73,44 @@ def test_what_is_cashed_in_leaves_the_next_calculation(api, shop):  # noqa: F811
     assert ok(api.get(f"{URL}/defaults"))["shares"] == [{"name": "Ali", "percent": 60}, {"name": "Sami", "percent": 40}]
     listed = ok(api.get(URL))
     assert len(listed["items"]) == 2 and listed["ready"] == []
+
+
+def test_an_order_not_paid_in_full_is_not_cashed_in(api, shop):  # noqa: F811
+    credits = "/api/admin/credits"
+
+    def ready(pid=shop["bag"]):
+        return next((x["ready"] for x in ok(api.get(URL))["ready"] if x["id"] == pid), None)
+    # Delivered by hand, 308 DT with the delivery: 200 on credit, 108 at the door
+    o = api.order((shop["bag"], 3))
+    total = o["total"]
+    c = ok(api.post(credits, json={"order_id": o["id"]}), 201)
+    c = ok(api.post(f"{credits}/{c['id']}/accept", json={"rev": c["rev"], "amount": 200, "mode": "libre", "notify": False}))
+    r = ready()
+    assert (r["qty"], r["waiting"], r["unpaid"]) == (3, 1, 3)  # before the delivery too: the option « undelivered » would not take it
+    deliver(api, o, paid=False)
+    r = ready()
+    assert (r["qty"], r["amount"], r["unpaid"]) == (3, 300, 3)
+    assert [(d["number"], d["credit"]["number"], d["credit"]["rest"], d["cash"]) for d in r["debts"]] == [(o["number"], c["number"], 200, total - 200)]
+    p = ok(api.post(f"{URL}/preview", json=plan(shop["bag"], undelivered=True)))
+    assert p["totals"]["qty"] == 4 and p["unpaid"] == {"qty": 3, "orders": 1, "credit": 200, "cash": total - 200, "total": total}
+    hand = next(x for x in ok(api.get("/api/admin/finance/settlements"))["by_hand"] if x["order_id"] == o["id"])
+    assert hand["amount"] == total - 200 and hand["credit"]["rest"] == 200
+    cash(api, shop["bag"], undelivered=True)
+    assert "pas tout payé" in cash(api, shop["bag"], code=409)["detail"] and ready()["unpaid"] == 3
+    # The cash, then the credit in two times: the sale is free with the last payment only
+    collect(api, o)
+    assert ready()["debts"][0]["cash"] == 0 and ready()["count"] == 0
+    for amount, left in ((150, 50), (50, None)):
+        c = ok(api.post(f"{credits}/{c['id']}/payments", json={"rev": c["rev"], "amount": amount, "date": server.today_tn(), "method": "especes", "notify": False}), 201)
+        assert ready()["debts"][0]["credit"]["rest"] == left if left else ready()["qty"] == 3 and ready()["unpaid"] == 0
+    assert cash(api, shop["bag"])["totals"]["amount"] == 300
+
+
+def test_what_the_carrier_delivered_is_paid(api, shop):  # noqa: F811
+    o = api.order((shop["bag"], 1))
+    api.parcel(o, 2)
+    deliver(api, o, paid=False)
+    assert next(x["ready"] for x in ok(api.get(URL))["ready"] if x["id"] == shop["bag"])["qty"] == 4
 
 
 def test_nothing_left_changed_sales_and_wrong_shares_are_refused(api, shop):  # noqa: F811

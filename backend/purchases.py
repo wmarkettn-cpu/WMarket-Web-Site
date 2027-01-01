@@ -22,11 +22,11 @@ from pymongo.errors import DuplicateKeyError
 
 try:
     from backend import closings, stock as stock_rules
-    from backend.settlements import day, delivered_at
+    from backend.settlements import day, delivered_at, owed
 except ModuleNotFoundError:
     import closings
     import stock as stock_rules
-    from settlements import day, delivered_at
+    from settlements import day, delivered_at, owed
 
 STATUSES = ["brouillon", "commande", "recu", "cloture"]
 SOLD_STATUSES = ("confirmee", "en_preparation", "expediee", "livree")
@@ -158,6 +158,9 @@ def in_order(order_id: str) -> dict:
 async def lines_of(db, flt: dict) -> List[dict]:
     products = await db.products.find(flt, PRODUCT_FIELDS).sort([("created_at", -1), ("id", 1)]).to_list(None)
     sales = await sales_by_product(db, [p["id"] for p in products])
+    debts = await owed(db, list({s["order_id"] for lines in sales.values() for s in lines}))
+    for s in (s for lines in sales.values() for s in lines):
+        s["owed"] = debts.get(s["order_id"])  # closings.py: not cashed in before the client has paid everything
     cashed = await closings.items_of(db, [p["id"] for p in products])
     return [{**closings.split(product_line(p, sales.get(p["id"], [])), cashed.get(p["id"], [])), "purchase_order_id": p.get("purchase_order_id")} for p in products]
 

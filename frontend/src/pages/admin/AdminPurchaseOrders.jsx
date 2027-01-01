@@ -380,7 +380,7 @@ function Detail({ id, suppliers, cats, onBack, book, setBook }) {
             {shown.map((p) => (
               <tr key={p.id} data-testid={`purchase-line-${p.id}`}>
                 <td><input type="checkbox" className="order-check" checked={picked.has(p.id)} onChange={(e) => toggle([p.id], e.target.checked)} aria-label={`Cocher ${p.name}`}
-                  title={canCash(p) ? "À encaisser" : p.blocked && p.sold_qty ? `Impossible d'encaisser : ${p.blocked}` : "Rien à encaisser"} data-testid={`purchase-pick-${p.id}`} /></td>
+                  title={canCash(p) ? "À encaisser" : p.blocked && p.sold_qty ? `Impossible d'encaisser : ${p.blocked}` : p.ready.unpaid ? "Impossible d'encaisser : le client n'a pas tout payé" : "Rien à encaisser"} data-testid={`purchase-pick-${p.id}`} /></td>
                 <td>{p.image && <ProductLink id={p.id} onSaved={load}><img src={imgUrl(p.image)} alt="" className="w-14 h-14 object-cover rounded-sm bg-white" /></ProductLink>}</td>
                 <td><div className="brand">{p.brand}</div><ProductLink id={p.id} onSaved={load}>{p.name}</ProductLink><div className="meta">{p.sku}</div></td>
                 {real && <><CostCells line={po.products.find((x) => x.id === p.id)} onSave={saveLine} /><td className="mono whitespace-nowrap">{p.purchase_price == null ? "—" : tnd(p.purchase_total)}</td></>}
