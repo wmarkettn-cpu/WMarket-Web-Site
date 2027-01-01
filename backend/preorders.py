@@ -30,6 +30,7 @@ KINDS = ("stock", "web")
 SITES = ("shein", "amazon", "autre")
 SITE_HOSTS = {"shein": r"(.+\.)?shein\.(com|co\.uk|tw|se|in|com\.[a-z]{2})",
               "amazon": r"(.+\.)?amazon\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})|amzn\.(to|eu|asia)|a\.co"}
+PHOTO_RX = r"^$|^https://([a-z0-9-]+\.)*(ltwebstatic|shein)\.com/[^\s\"'<>\\]+$"  # photos copied from a cart (same in webCarts.js)
 CURRENCIES = ("EUR", "USD", "SAR", "AED", "GBP", "TND")
 PRICING_ID, PRICING = "preorder_pricing", {
     "rates": {"EUR": 5.0}, "exchange": {"EUR": 3.33}, "service_percent": 0.0, "delivery_fee": 8.0}

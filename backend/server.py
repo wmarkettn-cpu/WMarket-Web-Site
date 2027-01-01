@@ -2717,6 +2717,7 @@ class WebItemIn(BaseModel):
     qty: int = Field(default=1, ge=1, le=50)
     site_price: Optional[float] = Field(default=None, gt=0, le=1_000_000)  # of one piece, as seen on the site
     site_currency: str = Field(default="", pattern=r"^([A-Z]{3})?$")
+    image: str = Field(default="", max_length=500, pattern=preorders.PHOTO_RX)  # shown to the team: only from the site itself
 
 
 class WebCartIn(BaseModel):

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
-import { Plus, Trash2, CheckCircle2, ImagePlus, Link2, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Plus, Trash2, CheckCircle2, ImagePlus, Link2, Sparkles } from "lucide-react";
 import { useAuthedApi, apiError } from "@/lib/api";
 import { shrinkPhoto } from "@/lib/photo";
 import CartEditor, { SitePicker } from "@/components/preorder/CartEditor";
 import CartReview from "@/components/preorder/CartReview";
-import { SITES, cartBody, cartProblem, emptyCart, isCartLink, isLink, linkIn } from "@/lib/webCarts";
+import { CartStepper, useCartSteps } from "@/components/preorder/CartSteps";
+import { cartBody, emptyCart, isCartLink, isLink, linkIn } from "@/lib/webCarts";
 import PreorderContact, { usePreorderContact } from "@/components/preorder/PreorderContact";
 
 const MAX_ITEMS = 10;
@@ -41,8 +42,9 @@ export default function WebPreorder() {
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(null); // { key, shot } of the article being read, from its link or a screenshot
   const [done, setDone] = useState(null);
-  const [review, setReview] = useState(false); // the table of the cart, shown before anything is sent
-  useEffect(() => { window.scrollTo(0, 0); }, [done, review]);
+  const steps = useCartSteps(site, carts[site]);
+  const step = site === "autre" ? 0 : steps.step; // 0: the articles of any other site, on a single page
+  useEffect(() => { window.scrollTo(0, 0); }, [done]);
 
   const set = (key, field) => (e) => setItems(items.map((i) => (i.key === key ? { ...i, [field]: e.target.value, ...(field === "url" && i.info?.source !== "shot" ? { info: null } : {}) } : i)));
   const patch = (key, url, values) => setItems((prev) => prev.map((i) => (i.key === key && (url === null || i.url === url) ? { ...i, ...values } : i))); // not if the link changed meanwhile
@@ -75,13 +77,12 @@ export default function WebPreorder() {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (step > 0 && steps.justMoved()) return undefined;
+    if (step === 1 || step === 2) return steps.next();
     if (!phoneOk) return toast.error("Numéro de téléphone invalide");
     const cart = carts[site];
-    const problem = cart && cartProblem(site, cart);
-    if (problem) return toast.error(problem);
     const bad = cart ? -1 : items.findIndex((i) => !isLink(i.url));
     if (bad >= 0) return toast.error(`Article ${bad + 1} : colle le lien complet, qui commence par https://`);
-    if (cart?.items.length && !review) return setReview(true);
     setBusy(true);
     try {
       setDone(await api("post", "/preorders/web", {
@@ -101,16 +102,15 @@ export default function WebPreorder() {
     </div>
   );
 
-  if (review) return <CartReview site={site} cart={carts[site]} contact={contact} note={note} busy={busy} onBack={() => setReview(false)} onConfirm={submit} />;
-
   return (
     <div className="wrap" style={{ maxWidth: 860, paddingTop: 56 }} data-testid="web-preorder-page">
       <span className="eyebrow">Demande de devis</span>
       <h1 className="section-title">SHEIN, Amazon ou un autre site</h1>
-      <p className="text-[color:var(--texte-2)] mb-6">Partage ton panier ou colle le lien d'un article : nous l'achetons pour toi. Tu vois le tableau des articles et des prix avant d'envoyer, puis nous te répondons avec le prix exact et une date de réception. Rien n'est commandé tant que tu n'as pas accepté l'offre.</p>
+      <p className="text-[color:var(--texte-2)] mb-6">Partage ton panier ou colle le lien d'un article : nous l'achetons pour toi. Tu vois chaque article et son prix avant d'envoyer ta demande, puis nous te répondons avec le prix exact et une date de réception. Rien n'est commandé tant que tu n'as pas accepté l'offre.</p>
       <form onSubmit={submit} className="grid gap-4">
-        <SitePicker site={site} onChange={setSite} />
-        {site !== "autre" && <div className="panel"><CartEditor key={site} site={site} cart={carts[site]} onChange={(change) => setCarts((all) => ({ ...all, [site]: change(all[site]) }))} onShein={(url) => { setCarts((all) => ({ ...all, shein: { ...all.shein, url: all.shein.url.trim() || url } })); setSite("shein"); }} /></div>}
+        {step > 0 && <CartStepper step={step} />}
+        {step < 2 && <SitePicker site={site} onChange={setSite} />}
+        {site !== "autre" && <div className="panel" hidden={step === 3}>{step === 2 && <><h2 className="text-lg font-bold mb-1">Les articles de ton panier</h2><p className="meta mb-3">Vérifie la taille, la couleur et la quantité. Rien n'est encore envoyé.</p></>}<CartEditor key={site} part={["source", "items", "none"][step - 1]} onRead={steps.onRead} site={site} cart={carts[site]} onChange={(change) => setCarts((all) => ({ ...all, [site]: change(all[site]) }))} onShein={(url) => { setCarts((all) => ({ ...all, shein: { ...all.shein, url: all.shein.url.trim() || url } })); setSite("shein"); }} /></div>}
         {site === "autre" && items.map((i, k) => (
           <div className="panel" key={i.key} onPaste={pasteShot(i.key)} data-testid={`web-preorder-item-${k}`}>
             <div className="flex justify-between items-center mb-3">
@@ -134,12 +134,19 @@ export default function WebPreorder() {
           </div>
         ))}
         {site === "autre" && items.length < MAX_ITEMS && <button type="button" className="btn btn-ghost" onClick={add} data-testid="web-preorder-add"><Plus size={14} /> Ajouter un autre article</button>}
-        <div className="panel">
+        {step === 3 && <div className="panel"><CartReview site={site} cart={carts[site]} /></div>}
+        {(step === 0 || step === 3) && <div className="panel">
           <PreorderContact contact={contact} onChange={setContact} />
           <div className="field"><label htmlFor="web-note">Précisions (facultatif)</label><textarea id="web-note" className="input" maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} /></div>
-          {site !== "autre" && !carts[site].items.length && <p className="meta mb-3">{site === "shein" ? "Pas de capture ? Envoie seulement le lien : nous remplissons le tableau pour toi, et tu décides quand tu as vu les prix. Rien n'est commandé avant ton accord." : "Ajoute d'abord les articles du panier : tu verras ensuite le tableau des prix."}</p>}
-          <button className="btn btn-primary w-full" disabled={busy} data-testid="web-preorder-submit">{busy ? "Envoi…" : site === "autre" ? "Demander un devis" : carts[site].items.length ? "Voir le tableau et les prix" : "Demander les prix"}</button>
-        </div>
+          {step === 0 && <button className="btn btn-primary w-full" disabled={busy} data-testid="web-preorder-submit">{busy ? "Envoi…" : "Demander un devis"}</button>}
+          {step === 3 && <p className="meta">Nous vérifions ensuite les prix sur le site et t'envoyons l'offre finale, avec la date de réception. Tu peux encore la refuser.</p>}
+        </div>}
+        {step > 0 && <div className="flex gap-3 flex-wrap justify-between">
+          {step > 1 ? <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => steps.setStep(step === 3 && !carts[site].items.length ? 1 : step - 1)} data-testid="cart-step-back"><ArrowLeft size={14} /> Retour</button>
+            : site === "shein" && !carts[site].items.length && isCartLink(linkIn(carts[site].url)) ? <button type="button" className="btn btn-ghost" onClick={() => steps.next(true)} data-testid="cart-step-link">Envoyer seulement le lien</button> : <span />}
+          {step < 3 ? <button className="btn btn-primary" data-testid="cart-step-next">{step === 1 ? "Voir les articles" : "Continuer"} <ArrowRight size={14} /></button>
+            : <button className="btn btn-primary" disabled={busy} data-testid="web-preorder-submit"><Check size={14} /> {busy ? "Envoi…" : carts[site].items.length ? "Confirmer ma demande" : "Demander les prix"}</button>}
+        </div>}
       </form>
     </div>
   );

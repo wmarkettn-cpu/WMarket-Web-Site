@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { X, Search, Plus, Trash2, UserCheck } from "lucide-react";
+import { ArrowLeft, ArrowRight, X, Search, Plus, Trash2, UserCheck } from "lucide-react";
 import { useAuthedApi, tnd, imgUrl, GOUVERNORATS, apiError } from "@/lib/api";
 import ProductLink from "@/pages/admin/ProductLink";
 import CartEditor, { SitePicker } from "@/components/preorder/CartEditor";
-import { cartBody, cartProblem, emptyCart, linkIn } from "@/lib/webCarts";
+import CartReview from "@/components/preorder/CartReview";
+import { CartStepper, useCartSteps } from "@/components/preorder/CartSteps";
+import { cartBody, emptyCart, isLink, linkIn } from "@/lib/webCarts";
 
 const MAX_ITEMS = 10;
 const BLANK = { name: "", url: "", option: "", qty: 1 };
@@ -42,6 +44,8 @@ export default function NewPreorder({ onClose, onCreated }) {
   const [note, setNote] = useState("");
   const [adminNote, setAdminNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const steps = useCartSteps(site, cart, true);
+  const step = kind === "web" && site !== "autre" ? steps.step : 0; // 0: everything on a single page
   const products = useSearch("/products", q)?.filter((p) => p.available);
   const accounts = useSearch("/admin/preorders/clients", who);
 
@@ -56,10 +60,10 @@ export default function NewPreorder({ onClose, onCreated }) {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (step > 0 && steps.justMoved()) return undefined;
+    if (step === 1 || step === 2) return steps.next();
     if (kind === "stock" && !product) return toast.error("Choisis le produit à précommander");
     const web = kind === "web" && site !== "autre" ? { ...cart, url: linkIn(cart.url) } : null;
-    const problem = web && cartProblem(site, web, true);
-    if (problem) return toast.error(problem);
     if (!/^[0-9+\s]{8,20}$/.test(customer.phone)) return toast.error("Numéro de téléphone invalide");
     setBusy(true);
     try {
@@ -81,11 +85,12 @@ export default function NewPreorder({ onClose, onCreated }) {
           <button type="button" className="icon-btn" onClick={onClose} title="Fermer" aria-label="Fermer"><X size={16} /></button>
         </div>
         <div style={{ padding: "18px 22px" }} className="grid gap-4">
-          <div className="pills">
+          {step > 0 && <CartStepper step={step} last="Client" />}
+          {step < 2 && <div className="pills">
             {[["stock", "Produit de la boutique"], ["web", "Article à chercher (devis)"]].map(([k, label]) => (
               <button type="button" key={k} className={`pill ${kind === k ? "active" : ""}`} aria-pressed={kind === k} onClick={() => setKind(k)} data-testid={`new-preorder-kind-${k}`}>{label}</button>
             ))}
-          </div>
+          </div>}
 
           {kind === "stock" ? (
             <div className="od-box">
@@ -124,9 +129,11 @@ export default function NewPreorder({ onClose, onCreated }) {
             </div>
           ) : (
             <div className="od-box">
-              <p className="meta mb-3">Tu indiqueras les prix et la date de réception juste après, dans l'offre.</p>
-              <div className="mb-4"><SitePicker site={site} onChange={setSite} prefix="new-preorder" /></div>
-              {site !== "autre" && <CartEditor key={site} site={site} cart={cart} onChange={setCart} onShein={(url) => { setCart((c) => ({ ...c, url })); setSite("shein"); }} shop />}
+              {step < 2 && <><p className="meta mb-3">Tu indiqueras les prix et la date de réception juste après, dans l'offre.</p>
+              <div className="mb-4"><SitePicker site={site} onChange={setSite} prefix="new-preorder" /></div></>}
+              {step === 2 && <p className="meta mb-3">Vérifie avec le client la taille, la couleur et la quantité de chaque article.</p>}
+              {step === 3 && <CartReview site={site} cart={cart} shop />}
+              {site !== "autre" && <CartEditor key={site} part={["source", "items", "none"][step - 1]} onRead={steps.onRead} site={site} cart={cart} onChange={setCart} onShein={(url) => { setCart((c) => ({ ...c, url })); setSite("shein"); }} shop />}
               {site === "autre" && items.map((i, k) => (
                 <div key={k} className="mb-3 pb-2 border-b border-[var(--ligne)]">
                   <div className="flex justify-between items-center mb-2"><span className="eyebrow">Article {k + 1}</span>
@@ -143,7 +150,7 @@ export default function NewPreorder({ onClose, onCreated }) {
             </div>
           )}
 
-          <div className="od-box">
+          {(step === 0 || step === 3) && <div className="od-box">
             <label className="eyebrow" htmlFor="np-who">Client</label>
             {account ? (
               <div className="od-note mt-2 mb-3 flex items-center gap-2 flex-wrap" data-testid="new-preorder-account">
@@ -169,11 +176,14 @@ export default function NewPreorder({ onClose, onCreated }) {
             </div>
             <div className="field"><label htmlFor="np-note">Demande du client{account && " (visible par le client)"}</label><textarea id="np-note" className="input" maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} /></div>
             <div className="field"><label htmlFor="np-admin-note">Note interne (invisible pour le client)</label><textarea id="np-admin-note" className="input" maxLength={2000} value={adminNote} onChange={(e) => setAdminNote(e.target.value)} /></div>
-          </div>
+          </div>}
 
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 flex-wrap">
             <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>Annuler</button>
-            <button className="btn btn-primary btn-sm" disabled={busy} data-testid="new-preorder-submit">{busy ? "Création…" : "Créer la précommande"}</button>
+            {step === 1 && !cart.items.length && isLink(linkIn(cart.url)) && <button type="button" className="btn btn-ghost btn-sm" onClick={() => steps.next(true)} data-testid="cart-step-link">Continuer avec le lien seul</button>}
+            {step > 1 && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => steps.setStep(step === 3 && !cart.items.length ? 1 : step - 1)} data-testid="cart-step-back"><ArrowLeft size={13} /> Retour</button>}
+            {step === 1 || step === 2 ? <button className="btn btn-primary btn-sm" data-testid="cart-step-next">{step === 1 ? "Voir les articles" : "Continuer"} <ArrowRight size={13} /></button>
+              : <button className="btn btn-primary btn-sm" disabled={busy} data-testid="new-preorder-submit">{busy ? "Création…" : "Créer la précommande"}</button>}
           </div>
         </div>
       </form>

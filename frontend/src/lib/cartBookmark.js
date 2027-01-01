@@ -1,3 +1,5 @@
+import { photoOf } from "@/lib/webCarts";
+
 // « Copier le panier »: a bookmark the team, or the client on a computer, clicks on the page of a shared cart, opened in its own browser.
 // The site answers that browser as any visitor; the bookmark only copies the text already on the screen.
 const MARK = "WMARKET-PANIER";
@@ -13,8 +15,9 @@ var one=function(e,q){var x=e.querySelector(q);return x?(x.textContent||"").repl
 var goods=function(){var sold=0,items=[];document.querySelectorAll(".bsc-cart-item-share__wrap").forEach(function(e){
 var name=one(e,"[class*=goods-title__content]");if(!name)return;
 if(one(e,"[class*=goods-img__sold-center]")){sold++;return}
-items.push({name:name.slice(0,1000),option:one(e,"[class*=goods-sale-attr__text]"),price:one(e,"[class*=goods-price__sale-price]")})});
-return {items:items,sold:sold,currency:String((window.gbCommonInfo||{}).currency||"")}};
+var im=e.querySelector("[class*=goods-img__content] img"),src=im?im.getAttribute("data-src")||im.getAttribute("src")||"":"";
+items.push({image:src.slice(0,500),name:name.slice(0,1000),option:one(e,"[class*=goods-sale-attr__text]"),price:one(e,"[class*=goods-price__sale-price]")})});
+return {v:2,items:items,sold:sold,currency:String((window.gbCommonInfo||{}).currency||"")}};
 var top=window.scrollY,turn=0;
 var manual=function(text){var a=document.createElement("textarea");a.value=text;a.style.cssText="position:fixed;top:0;left:0;z-index:2147483647";document.body.appendChild(a);a.select();var ok=false;try{ok=document.execCommand("copy")}catch(e){}a.remove();return ok};
 var done=function(ok){alert(ok?"Panier copié. Retourne sur WMARKET et clique sur « Coller le panier copié ».":"La copie a été refusée par le navigateur. Clique une fois sur la page, puis recommence.")};
@@ -39,12 +42,12 @@ const shorten = (s, n) => (s.length <= n ? s : `${s.slice(0, n - 1).replace(/\s+
 const foundIn = (line) => {
   try {
     const g = JSON.parse(line.slice(5));
-    const items = g.items.map((i) => ({ name: shorten(String(i.name), 120), option: shorten(String(i.option || ""), 120), qty: 1, price: priceIn(String(i.price || ""), g.currency) })).filter((i) => i.name.length >= 2);
-    return items.length && /^[A-Z]{3}$/.test(g.currency) ? { items, currency: g.currency, sold: Number(g.sold) || 0 } : null;
+    const items = g.items.map((i) => ({ name: shorten(String(i.name), 120), option: shorten(String(i.option || ""), 120), qty: 1, image: photoOf(i.image), price: priceIn(String(i.price || ""), g.currency) })).filter((i) => i.name.length >= 2);
+    return items.length && /^[A-Z]{3}$/.test(g.currency) ? { items, currency: g.currency, sold: Number(g.sold) || 0, old: !g.v } : null;
   } catch { return null; }
 };
 
-/** What the bookmark copied: {url, found} when it knows the page (SHEIN), {url, text} to be read by the AI, or null for any other text. */
+/** What the bookmark copied: {url, found} when it knows the page (SHEIN; `found.old`: a bookmark saved before it copied the photos), {url, text} to be read by the AI, or null for any other text. */
 export const copiedCart = (raw) => {
   const [mark, url, ...lines] = raw.trim().split(/\r?\n/);
   return mark === MARK && /^https?:\/\//.test(url || "") ? { url, found: lines[0]?.startsWith("JSON ") ? foundIn(lines[0]) : null, text: lines.join("\n") } : null;

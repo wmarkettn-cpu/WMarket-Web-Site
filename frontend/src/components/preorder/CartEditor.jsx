@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Bookmark, ClipboardPaste, ImagePlus, Link2, Plus, Sparkles, Trash2 } from "lucide-react";
+import { Bookmark, Check, ClipboardPaste, ImagePlus, Link2, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { useAuthedApi, apiError, tnd } from "@/lib/api";
+import CartPhoto from "@/components/preorder/CartPhoto";
 import OpenCart from "@/components/preorder/OpenCart";
 import { cutLongShot, shrinkPhoto } from "@/lib/photo";
 import { readQr } from "@/lib/readQr";
@@ -9,7 +10,6 @@ import { MAX_CART, SITES, SITE_ICONS, cartItem, estimateOf, inDinars, shopPrice,
 import { COPY_CART, copiedCart, otherCart } from "@/lib/cartBookmark";
 
 const MAX_SHOTS = 5;
-const dt = (n) => (n == null ? "—" : tnd(n));
 const HELP = {
   shein: ["Dans l'application SHEIN, ouvre ton panier et touche « Partager ».", "Copie le lien et colle-le ici (le message entier convient aussi).", "Ajoute des captures de ton panier, avec les noms et les prix écrits : le tableau des articles et des prix se remplit. Une seule longue capture convient aussi."],
   amazon: ["Ouvre ton panier Amazon et fais une ou plusieurs captures.", "Ajoute-les ici : l'IA lit les articles et les prix.", "Amazon ne permet pas de partager un panier : si tu peux, ajoute aussi le lien de chaque article."],
@@ -65,17 +65,19 @@ export function Estimate({ e, shop, rules }) {
 }
 
 /** `onShein(link)`: a SHEIN share picture was given while another site was chosen.
+ *  `part`: "source" (where the cart is), "items" (its articles), "none" (kept for later), or both at once. `onRead()`: articles were just read.
  *  A cart of another site: its link, its articles read from screenshots or from the text of its page, and what it costs. */
-export default function CartEditor({ site, cart, onChange, shop, onShein }) {
+export default function CartEditor({ site, cart, onChange, shop, onShein, onRead, part }) {
   const api = useAuthedApi();
   const [rules, setRules] = useState(null);
   const [reading, setReading] = useState("");
   const [text, setText] = useState(null); // null: closed
   const [qr, setQr] = useState(false); // a share picture was given: a link, no price
+  const [editing, setEditing] = useState(() => new Set()); // keys of the articles whose details are being typed
   const [seen, setSeen] = useState(null); // total written on the page
   useEffect(() => { api("get", shop ? "/admin/preorders/pricing" : "/preorders/pricing").then(setRules).catch(() => {}); }, [api, shop]);
   const put = (values) => onChange((c) => ({ ...c, ...values }));
-  const setItem = (key, k) => (e) => { const v = e.target.value; onChange((c) => ({ ...c, items: c.items.map((i) => (i.key === key ? { ...i, [k]: v } : i)) })); };
+  const setItem = (key, k) => (e) => { const v = e.target.value; if (k !== "qty") setEditing((was) => new Set(was).add(key)); onChange((c) => ({ ...c, items: c.items.map((i) => (i.key === key ? { ...i, [k]: v } : i)) })); };
 
   /** Screenshots overlap: an article already there is not added twice. */
   const add = (found) => onChange((c) => {
@@ -84,11 +86,11 @@ export default function CartEditor({ site, cart, onChange, shop, onShein }) {
     const fresh = found.items.filter((i) => !known.has(id(i))).map((i) => cartItem({ ...i, price: i.price ?? "" }));
     // Cut at the edge of a screenshot, an article may be read without its price: the other reading completes it
     const same = (a, b) => [a, b].every((i) => i.name.trim()) && a.name.toLowerCase().trim() === b.name.toLowerCase().trim() && a.option.toLowerCase().trim() === b.option.toLowerCase().trim();
-    const items = [...c.items];
+    const items = c.items.map((x) => (x.image ? x : { ...x, image: found.items.find((i) => i.image && id(i) === id(x))?.image || "" })); // copied again, for its photo
     for (const i of fresh) {
       const at = items.findIndex((x) => same(x, i) && (!Number(x.price) || !Number(i.price)));
       if (at < 0) items.push(i);
-      else if (Number(i.price)) items[at] = { ...items[at], price: i.price };
+      else if (Number(i.price)) items[at] = { ...items[at], price: i.price, image: items[at].image || i.image };
     }
     return { ...c, currency: found.currency || c.currency, items: items.slice(0, MAX_CART) };
   });
@@ -125,7 +127,7 @@ export default function CartEditor({ site, cart, onChange, shop, onShein }) {
       } catch (err) { toast.error(`Capture ${k + 1} : ${link === null && err.response?.status === 422 ? "le lecteur de QR code ne s'est pas chargé. Recharge la page, puis recommence" : apiError(err, "lecture impossible")}`); if (err.response?.status === 429) break; }
     }
     setReading("");
-    if (read) toast.success("Articles lus : vérifie-les avant d'envoyer");
+    if (read) { toast.success("Articles lus : vérifie-les avant d'envoyer"); onRead?.(); }
   };
   const readText = async (raw) => {
     const copied = copiedCart(raw);
@@ -137,6 +139,8 @@ export default function CartEditor({ site, cart, onChange, shop, onShein }) {
       add(copied.found); setSeen(null); setText(null);
       if (!cart.url.trim()) put({ url: copied.url });
       toast.success(`${items.length} article(s) copié(s). Vérifie les quantités${shop ? " avec le client" : ""} : SHEIN ne les montre pas.`);
+      if (copied.found.old) toast.info("Ton favori est ancien : supprime-le et fais glisser à nouveau le bouton « Copier le panier » pour avoir aussi les photos");
+      onRead?.();
       if (sold) toast.warning(`${sold} article(s) épuisé(s) sur SHEIN : non copié(s)`);
       return;
     }
@@ -148,7 +152,7 @@ export default function CartEditor({ site, cart, onChange, shop, onShein }) {
       if (r.currency && r.currency !== cart.currency && cart.items.some((i) => i.price)) { toast.error(`Prix en ${r.currency} alors que le panier est en ${cart.currency} : retire d'abord les articles déjà saisis`); setReading(""); return; }
       add(r); setSeen(r.total ? { total: r.total, currency: r.currency } : null); setText(null);
       if (copied && !cart.url.trim()) put({ url: copied.url });
-      toast.success(`${r.items.length} article(s) lu(s) : vérifie-les avant d'envoyer`);
+      toast.success(`${r.items.length} article(s) lu(s) : vérifie-les avant d'envoyer`); onRead?.();
     } catch (err) { toast.error(apiError(err, "Lecture impossible")); }
     setReading("");
   };
@@ -161,8 +165,12 @@ export default function CartEditor({ site, cart, onChange, shop, onShein }) {
   };
   const paste = (e) => { const files = [...e.clipboardData.files]; if (files.some((f) => f.type.startsWith("image/"))) { e.preventDefault(); readShots(files); } };
 
+  const addByHand = () => { const i = cartItem(); setEditing((was) => new Set(was).add(i.key)); put({ items: [...cart.items, i] }); onRead?.(); };
+  const source = part !== "items";
+  if (part === "none") return null;
   return (
     <div onPaste={paste} data-testid="cart-editor">
+      {source && <>
       {!shop && HELP[site] && <ol className="cart-steps mb-4">{HELP[site].map((x) => <li key={x}>{x}</li>)}</ol>}
       <div className="field"><label htmlFor="cart-url">{site === "shein" ? "Lien du panier SHEIN partagé" : "Lien du panier ou de la liste (facultatif)"}</label>
         <div className="search" style={{ maxWidth: "none" }}><Link2 size={15} /><input id="cart-url" placeholder={site === "shein" ? "https://onelink.shein.com/…" : "https://…"} value={cart.url} onChange={(e) => put({ url: e.target.value.length > 2000 ? cart.url : e.target.value })} onBlur={() => put({ url: linkIn(cart.url) })} data-testid="cart-url" /></div></div>
@@ -174,35 +182,60 @@ export default function CartEditor({ site, cart, onChange, shop, onShein }) {
           <input type="file" className="sr-only" accept="image/*" multiple disabled={!!reading} onChange={(e) => { const f = [...e.target.files]; e.target.value = ""; readShots(f); }} data-testid="cart-shots" /></label>
         <button type="button" className="btn btn-ghost btn-sm" disabled={!!reading} onClick={() => setText(text === null ? "" : null)} data-testid="cart-text-open"><ClipboardPaste size={14} /> Coller le texte du panier</button>
       </div>
-      {reading ? <p className="y text-sm mb-3" role="status">{reading}</p> : <p className="meta mb-3">Jusqu'à {MAX_SHOTS} captures à la fois. Elles servent seulement à remplir la liste : elles ne sont pas gardées.</p>}
-      {qr && !cart.items.length && <div className="od-note mb-4" role="status" data-testid="cart-qr"><b>Panier SHEIN reconnu grâce au QR code.</b> {shop ? "Cette image ne contient ni nom ni prix. Pour avoir les articles et le total : « Ouvrir le panier », puis le favori « Copier le panier », puis « Coller le panier copié »." : "Cette image ne montre ni les noms ni les prix. Tu as deux choix : ajoute des captures de la page de ton panier, là où les prix sont écrits, pour voir le tableau tout de suite ; ou touche « Demander les prix » en bas, et nous remplissons le tableau pour toi. Rien n'est commandé avant ton accord."}</div>}
-      {text !== null && (
+      </>}
+      {reading ? <p className="y text-sm mb-3" role="status">{reading}</p> : source && <p className="meta mb-3">Jusqu'à {MAX_SHOTS} captures à la fois. Elles servent seulement à remplir la liste : elles ne sont pas gardées.</p>}
+      {source && qr && !cart.items.length && <div className="od-note mb-4" role="status" data-testid="cart-qr"><b>Panier SHEIN reconnu grâce au QR code.</b> {shop ? "Cette image ne contient ni nom ni prix. Pour avoir les articles et le total : « Ouvrir le panier », puis le favori « Copier le panier », puis « Coller le panier copié »." : "Cette image ne montre ni les noms ni les prix. Tu as deux choix : ajoute des captures de la page de ton panier, là où les prix sont écrits, pour voir le tableau tout de suite ; ou touche « Envoyer seulement le lien » en bas, et nous remplissons le tableau pour toi. Rien n'est commandé avant ton accord."}</div>}
+      {source && text !== null && (
         <div className="field"><label htmlFor="cart-text">Sur ordinateur : ouvre le panier, sélectionne toute la page (Ctrl+A), copie (Ctrl+C), puis colle ici</label>
           <textarea id="cart-text" className="input" rows={4} value={text} onChange={(e) => setText(e.target.value)} data-testid="cart-text" />
           <button type="button" className="btn btn-primary btn-sm mt-2" disabled={!!reading || text.trim().length < 10} onClick={() => readText(text)} data-testid="cart-text-read"><Sparkles size={14} /> Lire les articles</button></div>
       )}
 
+      {part !== "source" && <>
       {cart.items.length > 0 && (
         <div className="flex justify-between items-center gap-3 flex-wrap mt-4 mb-2"><b>{cart.items.length} article(s)</b>
           <label className="meta flex items-center gap-2">Prix en <select className="input orders-select" value={cart.currency} onChange={(e) => put({ currency: e.target.value })} data-testid="cart-currency">{[...new Set([...(rules?.currencies || ["EUR", "USD", "TND"]), cart.currency])].map((c) => <option key={c}>{c}</option>)}</select></label></div>
       )}
-      {cart.items.length > 0 && <div className={`cart-line cart-head ${shop ? "shop" : ""}`} aria-hidden="true"><span>Article</span><span>Taille, couleur</span><span>Qté</span><span>Prix {cart.currency}</span>{shop && <span>En dinars</span>}<span>Prix WMARKET</span><span /></div>}
-      {cart.items.map((i, k) => (
-        <div className={`cart-line ${shop ? "shop" : ""}`} key={i.key} data-testid={`cart-item-${k}`}>
-          <input className="input cart-name" required minLength={2} maxLength={200} placeholder="Nom de l'article" value={i.name} onChange={setItem(i.key, "name")} aria-label={`Nom de l'article ${k + 1}`} />
-          <input className="input cart-option" maxLength={120} placeholder="Taille, couleur" value={i.option} onChange={setItem(i.key, "option")} aria-label={`Taille ou couleur de l'article ${k + 1}`} />
-          <input className="input" type="number" required min={1} max={50} title="Quantité" value={i.qty} onChange={setItem(i.key, "qty")} aria-label={`Quantité de l'article ${k + 1}`} />
-          <input className="input" type="number" min="0.01" max={1000000} step="0.01" placeholder="Prix" title={`Prix d'une pièce en ${cart.currency}`} value={i.price} onChange={setItem(i.key, "price")} aria-label={`Prix d'une pièce de l'article ${k + 1}`} data-testid={`cart-price-${k}`} />
-          {shop && <span className="cart-dt" data-label="En dinars" title={`Prix d'une pièce au taux de change${rules?.exchange?.[cart.currency] ? ` : 1 ${cart.currency} = ${rules.exchange[cart.currency]} DT` : ""}`} data-testid={`cart-worth-${k}`}>{dt(inDinars(i.price, cart.currency, rules))}</span>}
-          <span className="cart-dt y" data-label="Prix WMARKET" title="Prix d'une pièce proposé par WMARKET" data-testid={`cart-shop-price-${k}`}>{dt(shopPrice(i.price, cart.currency, rules))}</span>
-          <button type="button" className="icon-btn sm" onClick={() => put({ items: cart.items.filter((x) => x.key !== i.key) })} title="Retirer cet article" aria-label={`Retirer l'article ${k + 1}`}><Trash2 size={13} /></button>
-          {site !== "shein" && <input className="input cart-link" type="url" maxLength={2000} placeholder="Lien de l'article (facultatif)" value={i.url} onChange={setItem(i.key, "url")} aria-label={`Lien de l'article ${k + 1}`} />}
-        </div>
-      ))}
-      {cart.items.length < MAX_CART && <button type="button" className="btn btn-ghost btn-sm mt-2" onClick={() => put({ items: [...cart.items, cartItem()] })} data-testid="cart-add"><Plus size={14} /> Ajouter un article à la main</button>}
+      {cart.items.map((i, k) => {
+        const open = editing.has(i.key) || i.name.trim().length < 2;
+        const price = shopPrice(i.price, cart.currency, rules), worth = shop ? inDinars(i.price, cart.currency, rules) : null;
+        return (
+          <div className="cart-card" key={i.key} data-testid={`cart-item-${k}`}>
+            <CartPhoto src={i.image} />
+            <div className="min-w-0">
+              {open ? (
+                <div className="grid sm:grid-cols-2 gap-2">
+                  <input className="input sm:col-span-2" required minLength={2} maxLength={200} placeholder="Nom de l'article" value={i.name} onChange={setItem(i.key, "name")} aria-label={`Nom de l'article ${k + 1}`} data-testid={`cart-name-${k}`} />
+                  <input className="input" maxLength={120} placeholder="Taille, couleur" value={i.option} onChange={setItem(i.key, "option")} aria-label={`Taille ou couleur de l'article ${k + 1}`} />
+                  <input className="input" type="number" min="0.01" max={1000000} step="0.01" placeholder={`Prix d'une pièce en ${cart.currency}`} value={i.price} onChange={setItem(i.key, "price")} aria-label={`Prix d'une pièce de l'article ${k + 1}, en ${cart.currency}`} data-testid={`cart-price-${k}`} />
+                  {site !== "shein" && <input className="input sm:col-span-2" type="url" maxLength={2000} placeholder="Lien de l'article (facultatif)" value={i.url} onChange={setItem(i.key, "url")} aria-label={`Lien de l'article ${k + 1}`} />}
+                </div>
+              ) : <>
+                <b className="cart-title">{i.name}</b>
+                {i.option && <div className="text-sm mt-1" data-testid={`cart-option-${k}`}>{i.option}</div>}
+                {isLink(i.url) && <a className="meta y" href={i.url.trim()} target="_blank" rel="noopener noreferrer nofollow">Voir l'article sur le site</a>}
+              </>}
+              <div className="cart-money">
+                {Number(i.price) > 0 ? <span>{siteMoney(i.price, cart.currency)} <span className="meta">la pièce{worth != null && <> · <span data-testid={`cart-worth-${k}`}>{tnd(worth)}</span> au change</>}</span></span> : <span className="meta">Prix à compléter</span>}
+                {price != null && <span className="y" data-testid={`cart-shop-price-${k}`}>{tnd(price)} <span className="meta">chez WMARKET</span></span>}
+              </div>
+              <div className="flex items-center gap-2 flex-wrap mt-2">
+                <label className="meta flex items-center gap-2">Quantité <input className="input cart-qty" type="number" required min={1} max={50} value={i.qty} onChange={setItem(i.key, "qty")} aria-label={`Quantité de l'article ${k + 1}`} data-testid={`cart-qty-${k}`} /></label>
+                {i.name.trim().length >= 2 && <button type="button" className="btn btn-ghost btn-sm" aria-expanded={open} onClick={() => setEditing((was) => { const now = new Set(was); if (!now.delete(i.key)) now.add(i.key); return now; })} data-testid={`cart-edit-${k}`}>{open ? <><Check size={13} /> Terminé</> : <><Pencil size={13} /> Modifier</>}</button>}
+                <button type="button" className="icon-btn sm" onClick={() => put({ items: cart.items.filter((x) => x.key !== i.key) })} title="Retirer cet article" aria-label={`Retirer l'article ${k + 1}`}><Trash2 size={13} /></button>
+                {price != null && Number(i.qty) > 0 && <b className="ml-auto whitespace-nowrap" data-testid={`cart-sum-${k}`}>{tnd(price * i.qty)}</b>}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+      {cart.items.length < MAX_CART && <button type="button" className="btn btn-ghost btn-sm mt-2" onClick={addByHand} data-testid="cart-add"><Plus size={14} /> Ajouter un article à la main</button>}
       {cart.items.length > 0 && <div className="od-box mt-4"><Estimate e={estimateOf(cart.items, cart.currency, rules)} shop={shop} rules={rules} />
         {!cart.items.some((i) => Number(i.price) > 0) && <p className="meta">Ajoute les prix pour voir le total.</p>}
         {seen && <p className="meta mt-1">Total écrit sur la page : {siteMoney(seen.total, seen.currency)} (réductions ou livraison du site comprises, selon la page).</p>}</div>}
+      </>}
+      {part === "source" && (cart.items.length ? <p className="od-note mt-2" role="status" data-testid="cart-ready">{cart.items.length} article(s) dans le panier : touche « Voir les articles » pour les vérifier.</p>
+        : <button type="button" className="btn btn-ghost btn-sm mt-2" disabled={!!reading} onClick={addByHand} data-testid="cart-add"><Plus size={14} /> Ajouter les articles à la main</button>)}
     </div>
   );
 }

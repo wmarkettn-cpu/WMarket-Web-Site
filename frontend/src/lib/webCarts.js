@@ -15,6 +15,9 @@ export const siteOf = (url) => {
 /** A SHEIN link to a whole cart, not to an article. */
 export const isCartLink = (url) => siteOf(url) === "shein" && /onelink\.|cart\/share|cart_share|sharejump\/appjump/i.test(url);
 
+/** The photo of an article of SHEIN, or "": the server refuses any other address (PHOTO_RX in backend/preorders.py). */
+export const photoOf = (url) => { const u = String(url || "").trim().replace(/^\/\//, "https://"); return u.length <= 500 && /^https:\/\/([a-z0-9-]+\.)*(ltwebstatic|shein)\.com\/[^\s"'<>\\]+$/.test(u) ? u : ""; };
+
 export const siteMoney = (n, currency) => `${Number(n).toLocaleString("fr-TN", { maximumFractionDigits: 2 })} ${currency}`;
 const round = (n, k) => Math.round((n + Number.EPSILON) * k) / k;
 /** What one piece is worth in dinars at the exchange rate (team only), and what the shop asks for it; null without a rate. */
@@ -31,15 +34,15 @@ export const estimateOf = (items, currency, rules) => {
 };
 
 let next = 1;
-export const cartItem = (values = {}) => ({ key: next++, name: "", option: "", qty: 1, price: "", url: "", ...values });
+export const cartItem = (values = {}) => ({ key: next++, name: "", option: "", qty: 1, price: "", url: "", image: "", ...values });
 export const emptyCart = () => ({ url: "", currency: "EUR", items: [] });
 /** The cart of a request already sent, to be corrected by the shop. */
 export const cartOf = (p) => ({ url: p.cart_url || "", currency: p.items.find((i) => i.site_currency)?.site_currency || "EUR",
-  items: p.items.map((i) => cartItem({ name: i.name, option: i.option, qty: i.qty, price: i.site_price ?? "", url: i.url })) });
+  items: p.items.map((i) => cartItem({ name: i.name, option: i.option, qty: i.qty, price: i.site_price ?? "", url: i.url, image: i.image || "" })) });
 /** What the server expects. Without any article, the link alone: the shop opens the cart itself. */
 export const cartBody = (site, cart) => ({
   site, cart_url: cart.url.trim(),
-  items: cart.items.length ? cart.items.map((i) => ({ name: i.name.trim(), option: i.option.trim(), qty: Number(i.qty), url: i.url.trim(),
+  items: cart.items.length ? cart.items.map((i) => ({ name: i.name.trim(), option: i.option.trim(), qty: Number(i.qty), url: i.url.trim(), image: photoOf(i.image),
     ...(Number(i.price) > 0 ? { site_price: Number(i.price), site_currency: cart.currency } : {}) })) : [{ name: `Panier ${SITES[site]} partagé`, qty: 1 }],
 });
 /** What is wrong with a cart before it is sent, or "". `shop`: entered by the team, a link is then not required. */

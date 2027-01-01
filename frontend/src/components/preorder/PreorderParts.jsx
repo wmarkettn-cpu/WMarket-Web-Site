@@ -1,4 +1,5 @@
 import { ExternalLink } from "lucide-react";
+import CartPhoto from "@/components/preorder/CartPhoto";
 import OpenCart from "@/components/preorder/OpenCart";
 import { Estimate } from "@/components/preorder/CartEditor";
 import { SITES, siteMoney } from "@/lib/webCarts";
@@ -18,7 +19,7 @@ export function PreorderItems({ preorder: p, offer }) {
     return (
       <div key={k} className="line items-center gap-3">
         <span className="flex items-center gap-3 min-w-0">
-          {i.image && <img src={imgUrl(i.image)} alt="" className="w-11 h-11 object-cover rounded-sm bg-white shrink-0" />}
+          {i.image && (p.kind === "web" ? <CartPhoto src={i.image} small /> : <img src={imgUrl(i.image)} alt="" className="w-11 h-11 object-cover rounded-sm bg-white shrink-0" />)}
           <span className="min-w-0">{i.name}{i.option && ` · ${i.option}`} × {i.qty}
             {i.url && <a className="meta y block" href={i.url} target="_blank" rel="noopener noreferrer nofollow">{host(i.url)} <ExternalLink size={11} className="inline" /></a>}
             {i.site_price && <span className="meta block">{siteMoney(i.site_price, i.site_currency)} la pièce sur le site</span>}

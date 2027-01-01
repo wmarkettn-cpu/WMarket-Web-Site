@@ -229,3 +229,10 @@ def test_the_estimate_rounds_as_the_browser():
     prices = [15.12, 15.02, 22.99, 24.49, 16.99, 13.18]
     e = preorders.estimate([{**BAG, "site_price": p} for p in prices], {"rates": {"EUR": 5}, "service_percent": 0, "delivery_fee": 8})
     assert e["prices"] == [75.6, 75.1, 115, 122.5, 84.9, 65.9] and e["total"] == 547
+
+
+def test_the_photo_of_an_article_is_kept_only_from_its_site(api):
+    photo = "https://img.ltwebstatic.com/images3_pi/2024/11/08/87/1_thumbnail_240x.avif"
+    assert send(api, {**DRESS, "image": photo}, BAG, site="shein", cart_url=CART)["items"][0]["image"] == photo
+    for bad in ("http://img.ltwebstatic.com/a.jpg", "https://evil.example/a.jpg", "https://img.ltwebstatic.com.evil.example/a.jpg", "https://evil.example@shein.com/a", "javascript:x", "/api/files/1"):
+        send(api, {**DRESS, "image": bad}, code=422, site="shein", cart_url=CART)
