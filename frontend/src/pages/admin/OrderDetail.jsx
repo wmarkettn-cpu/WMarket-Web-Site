@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { X, Phone, MessageCircle, Package, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2, CreditCard } from "lucide-react";
+import { X, Phone, MessageCircle, Package, Mail, Copy, Printer, ExternalLink, Check, Send, Ban, RotateCcw, Award, Undo2, Trash2, CreditCard, Link2 } from "lucide-react";
 import { useAuthedApi, tnd, cashDue, pts, imgUrl, STATUS_LABELS, CREDIT_STATUS_LABELS, addressLine, apiError, can } from "@/lib/api";
 import { FLOW, NEXT_STEP, nextLabel, itemRef, waLink, fmtDate, printSlips, notifFailures, notifSentVia } from "@/pages/admin/orderUtils";
+import { CreditPicker } from "@/pages/admin/AttachCredit";
 import RiskBadge from "@/pages/admin/RiskBadge";
 import DiscountPanel from "@/pages/admin/DiscountPanel";
 import CollectPanel from "@/pages/admin/CollectPanel";
@@ -181,6 +182,7 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
     finally { setBusy(false); }
   };
 
+  const [attaching, setAttaching] = useState(false); // choosing a credit made without order
   const startCredit = async () => {
     setBusy(true);
     try { onCredit((await api("post", "/admin/credits", { order_id: o.id })).id); }
@@ -302,7 +304,10 @@ export default function OrderDetail({ order: o, me, notifyDefault, onClose, onUp
             {o.credit_request && <div className="od-note mt-2" data-testid="admin-order-credit-request">Le client demande à payer {o.credit_request.split ? `en ${o.credit_request.split} fois` : "à crédit"} : en attente de ta réponse.{" "}
               {onCredit && <button className="y" onClick={() => onCredit(o.credit_request.id)}>Répondre</button>}</div>}
             {onCredit && !o.credit_request && (o.credit ? <button className="btn btn-ghost btn-sm mt-2" onClick={() => onCredit(o.credit.id)}><CreditCard size={13} /> Ouvrir le crédit</button>
-              : o.status !== "annulee" && !o.cash_collected && <button className="btn btn-ghost btn-sm mt-2" disabled={busy} onClick={startCredit} data-testid="admin-order-credit"><CreditCard size={13} /> Vendre à crédit</button>)}
+              : o.status !== "annulee" && !o.cash_collected && <button className="btn btn-ghost btn-sm mt-2 mr-2" disabled={busy} onClick={startCredit} data-testid="admin-order-credit"><CreditCard size={13} /> Vendre à crédit</button>)}
+            {can(me, "credits.manage") && !o.credit && !o.credit_request && o.status !== "annulee" && !o.cash_collected && (
+              <button className="btn btn-ghost btn-sm mt-2" aria-expanded={attaching} onClick={() => setAttaching(!attaching)} data-testid="admin-order-attach-credit"><Link2 size={13} /> Rattacher un crédit existant</button>)}
+            {attaching && !o.credit && <CreditPicker order={o} onAttached={(credit) => { setAttaching(false); onUpdated({ ...o, credit }); }} />}
             {can(me, "orders.discount") && <DiscountPanel key={`d-${o.id}`} order={o} onUpdated={onUpdated} />}
             {can(me, "finance.view") && <CollectPanel key={o.id} order={o} notify={notifyClient} onUpdated={onUpdated} />}
           </div>

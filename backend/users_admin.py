@@ -68,7 +68,7 @@ AUDIT_ACTIONS = ("user.role", "user.block", "user.unblock", "user.note", "user.s
                  "stock.receive", "stock.adjust", "stock.inventory", "settlement.settings", "settlement.create", "settlement.delete",
                  "closing.create", "closing.delete", "closing.paid", "closing.unpaid", "order.collected", "order.discount", "expense.create", "expense.update", "expense.decision", "expense.settings", "expense.delete", "promo.create", "promo.update", "promo.delete",
                  "category.create", "category.update", "category.delete",
-                 "credit.client_message", "credit.campaign", "credit.create", "credit.accept", "credit.refuse", "credit.plan", "credit.payment", "credit.payment_cancel", "credit.waive", "credit.cancel", "credit.delete",
+                 "credit.client_message", "credit.campaign", "credit.create", "credit.attach", "credit.detach", "credit.accept", "credit.refuse", "credit.plan", "credit.payment", "credit.payment_cancel", "credit.waive", "credit.cancel", "credit.delete",
                  "credit.file_delete", "credit.client", "credit.settings", "credit.import",
                  "preorder.create", "preorder.status", "preorder.note", "preorder.offer",
                  "whatsapp.command_denied", "whatsapp.delete")

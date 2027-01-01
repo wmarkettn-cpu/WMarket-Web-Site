@@ -6,7 +6,8 @@
   `open_areas` of the settings, or collected at the shop, unless they are blocked. The team can always enter a request.
 - A credit comes from an order, one at a time per order (`active_order_id`), except those taken from the shop's old Excel file
   (credit_import.py) and those entered for an article that is not on the site (open_direct): they have no order (`order_id`
-  None), and `article` says what was sold. An order's credit starts as a request (« demande »);
+  None), and `article` says what was sold. They can be attached to an order of the site made before or after (attach_order), and
+  taken off it again (detach_order): `article` stays. An order's credit starts as a request (« demande »);
   `split`: the client asked for 2, 3 or 4 payments, among what the settings offer; the team sets the real dates.
   Once accepted, `orders.credit` holds the part of the order that is not collected at delivery (settlements.cash_due).
 - balance = amount − waived − paid, kept on the document. A payment is never deleted alone: a mistake is cancelled, with its
@@ -371,15 +372,28 @@ ORDER_FIELDS = {"_id": 0, "id": 1, "number": 1, "status": 1, "total": 1, "create
                 "cash_collected": 1, "whatsapp_consent": 1, "pickup_point": 1}
 
 
-async def eligible_orders(db, q: str) -> List[dict]:
+def same_client(order: dict, client: dict) -> bool:
+    """Is it an order of this client? By the account, or the phone number."""
+    key = phone_key((order.get("customer") or {}).get("phone"))
+    return bool(order.get("user_id") and order["user_id"] == client.get("user_id") or key and key == client.get("phone_key"))
+
+
+async def eligible_orders(db, q: str, client: Optional[dict] = None) -> List[dict]:
+    """`client`: without a search, the orders of this client only."""
     flt: dict = {"status": {"$ne": "annulee"}, "credit": None, "cash_collected": None, "total": {"$gt": 0}}
     if q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
         flt["$or"] = [{"number": rx}, {"customer.full_name": rx}, {"customer.phone": rx}]
+    elif client:
+        mine = [{k: client[k]} for k in ("user_id", "phone_key") if client.get(k)]
+        if not mine:
+            return []
+        flt["$or"] = mine
     found = await db.orders.find(flt, ORDER_FIELDS).sort("created_at", -1).to_list(40)
     taken = set(await db.credits.distinct("active_order_id", {"active_order_id": {"$in": [o["id"] for o in found]}}))
     return [{"id": o["id"], "number": o["number"], "status": o["status"], "total": o["total"], "created_at": o["created_at"],
-             "client": o["customer"]["full_name"], "phone": o["customer"]["phone"], "account": bool(o.get("user_id"))} for o in found if o["id"] not in taken][:20]
+             "client": o["customer"]["full_name"], "phone": o["customer"]["phone"], "account": bool(o.get("user_id")),
+             **({"same_client": same_client(o, client)} if client else {})} for o in found if o["id"] not in taken][:20]
 
 
 async def requests_of(db, order_ids: List[str]) -> Dict[str, dict]:
@@ -567,6 +581,82 @@ async def open_direct(db, sale: dict, plan: dict, by: str, today: str) -> dict:
            "rev": 1, "created_at": at, "accepted_at": at, "created_by": by, "history": history}
     await db.credits.insert_one(dict(doc))
     return doc
+
+
+async def attachable(db, order_id: str, q: str, today: str) -> List[dict]:
+    """The credits without order that could be attached to this one: those of its client, or those found by the search."""
+    order = await db.orders.find_one({"id": order_id}, ORDER_FIELDS)
+    if not order:
+        raise CreditError(404, "Commande introuvable")
+    found = [view(c, today) async for c in db.credits.find({"order_id": None, "status": {"$in": ["active", "soldee"]}}, {"_id": 0}).sort("created_at", -1)]
+    files = {x["id"]: x async for x in db.credit_clients.find({"id": {"$in": list({c["client_id"] for c in found})}}, {"_id": 0, "messages": 0})}
+    rows = [{**{k: c[k] for k in ("id", "rev", "number", "status", "article", "client_name", "client_phone", "amount", "paid", "balance", "created_at")},
+             "same_client": same_client(order, files.get(c["client_id"]) or {})} for c in found if not q.strip() or matches(c, q, today)]
+    return sorted((r for r in rows if q.strip() or r["same_client"]), key=lambda r: not r["same_client"])[:20]
+
+
+async def attach_order(db, credit_id: str, rev: int, order_id: str, other_client: bool, by: str) -> dict:
+    """A credit without order joins an order that exists: its amount is no longer collected at delivery. What was paid and the
+    dates do not move. `other_client`: the team confirmed that the order is under another name."""
+    c = await current(db, credit_id, rev, "active", "soldee")
+    if c["order_id"]:
+        raise CreditError(409, f"Ce crédit est déjà rattaché à la commande {c['order_number']}")
+    order = await db.orders.find_one({"id": order_id}, ORDER_FIELDS)
+    if not order:
+        raise CreditError(404, "Commande introuvable")
+    if order["status"] == "annulee":
+        raise CreditError(409, "Cette commande est annulée")
+    if order.get("cash_collected") is not None:
+        raise CreditError(409, "Cette commande est déjà encaissée : annule d'abord son encaissement")
+    if other := await db.credits.find_one({"active_order_id": order_id}, {"_id": 0, "number": 1}):
+        raise CreditError(409, f"Cette commande a déjà un crédit ou une demande ({other['number']})")
+    if c["amount"] > order["total"]:
+        raise CreditError(400, f"Le crédit ({dt(c['amount'])}) dépasse le total de la commande ({dt(order['total'])})")
+    client = await get_client(db, c["client_id"])
+    same = same_client(order, client)
+    if not same and not other_client:
+        raise CreditError(409, f"La commande est au nom de {order['customer'].get('full_name')}, le crédit au nom de {client['name']} : confirme le rattachement")
+    # The order as it was read, as in accept()
+    linked = await db.orders.find_one_and_update(
+        {"id": order_id, "total": order["total"], "status": order["status"], "credit": None, "cash_collected": None},
+        {"$set": {"credit": {"id": c["id"], "number": c["number"], "amount": c["amount"]}}}, projection=ORDER_FIELDS, return_document=ReturnDocument.AFTER)
+    if not linked:
+        raise CreditError(409, "La commande a changé ou vient d'être encaissée : recharge la page")
+    try:
+        await check_parcels(db, linked)
+        out = await save(db, c, {"order_id": order_id, "active_order_id": order_id, "order_number": order["number"], "order_total": order["total"]},
+                         event(by, "rattachement", note=f"Commande {order['number']}"))
+    except Exception as exc:
+        await db.orders.update_one({"id": order_id, "credit.id": c["id"]}, {"$unset": {"credit": ""}})
+        if isinstance(exc, DuplicateKeyError):
+            raise CreditError(409, "Cette commande a déjà un crédit ou une demande")
+        raise
+    # As in client_for(): the team joins the account of the order to a file made without one, so the client sees this credit
+    uid = order.get("user_id")
+    if same and uid and not client.get("user_id"):
+        try:
+            client = await save_client(db, {**{k: client[k] for k in ("name", "phone", "email")}, "user_id": uid}, by, client["id"])
+        except CreditError:  # this account has another file: the two stay apart
+            pass
+    if uid and uid == client.get("user_id") and out["user_id"] != uid:
+        await db.credits.update_one({"id": c["id"]}, {"$set": {"user_id": uid}})
+    return out
+
+
+async def detach_order(db, credit_id: str, rev: int, by: str) -> dict:
+    """Attached to the wrong order: the credit goes on without order, and the order is paid at delivery again."""
+    c = await current(db, credit_id, rev, "active", "soldee")
+    if not c["order_id"] or not c.get("article"):
+        raise CreditError(409, "Ce crédit vient de sa commande : il ne peut pas en être détaché")
+    order = await db.orders.find_one({"id": c["order_id"]}, ORDER_FIELDS)
+    if order and order.get("cash_collected") is not None:
+        raise CreditError(409, "Cette commande est déjà encaissée : annule d'abord son encaissement")
+    if order and order["status"] != "livree":  # once delivered, the carrier has nothing left to collect
+        await check_parcels(db, {**order, "credit": None})
+    out = await save(db, c, {"order_id": None, "order_number": "", "order_total": c["amount"]},
+                     event(by, "detachement", note=f"Commande {c['order_number']}"), unset=("active_order_id",))
+    await db.orders.update_one({"id": c["order_id"], "credit.id": c["id"]}, {"$unset": {"credit": ""}})
+    return out
 
 
 async def refuse(db, credit_id: str, rev: int, reason: str, by: str) -> dict:

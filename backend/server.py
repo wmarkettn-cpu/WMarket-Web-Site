@@ -3580,6 +3580,15 @@ class CreditCreateIn(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class CreditRevIn(BaseModel):
+    rev: int
+
+
+class CreditAttachIn(CreditRevIn):
+    order_id: str = Field(max_length=64)
+    other_client: bool = False  # confirmed: the order is under another name
+
+
 class CreditDirectIn(CreditPlanIn):
     """A credit without order: an existing client file, and an article that is not on the site."""
     client_id: str = Field(max_length=64)
@@ -3799,8 +3808,13 @@ async def set_credit_settings(body: CreditSettingsIn, admin: dict = Depends(cred
 
 
 @api_router.get(f"{CREDITS}/orders")
-async def credit_orders(q: str = Query("", max_length=80), _: dict = Depends(credits_only)):
-    return await credits.eligible_orders(db, q)
+async def credit_orders(q: str = Query("", max_length=80), client_id: str = Query("", max_length=64), _: dict = Depends(credits_only)):
+    return await credits.eligible_orders(db, q, await credits.get_client(db, client_id) if client_id else None)
+
+
+@api_router.get(f"{CREDITS}/attachable")
+async def attachable_credits(order_id: str = Query(max_length=64), q: str = Query("", max_length=80), _: dict = Depends(credits_only)):
+    return await credits.attachable(db, order_id, q, today_tn())
 
 
 @api_router.get(f"{CREDITS}/accounts")
@@ -4005,6 +4019,19 @@ async def import_credits(file: UploadFile = File(...), dry_run: bool = True, adm
 @api_router.get(f"{CREDITS}/{{credit_id}}")
 async def get_credit(credit_id: str, _: dict = Depends(credits_only)):
     return await credits.detail(db, await credits.get(db, credit_id), today_tn())
+
+
+@api_router.post(f"{CREDITS}/{{credit_id}}/order")
+async def attach_credit_order(credit_id: str, body: CreditAttachIn, admin: dict = Depends(credits_only)):
+    """Attaches a credit made without order to an order that exists."""
+    c = await credits.attach_order(db, credit_id, body.rev, body.order_id, body.other_client, _by(admin))
+    return await credit_done(admin, "credit.attach", c, article=c["article"])
+
+
+@api_router.post(f"{CREDITS}/{{credit_id}}/order/detach")
+async def detach_credit_order(credit_id: str, body: CreditRevIn, admin: dict = Depends(credits_only)):
+    c = await credits.detach_order(db, credit_id, body.rev, _by(admin))
+    return await credit_done(admin, "credit.detach", c, order=c["history"][-1]["note"])
 
 
 @api_router.post(f"{CREDITS}/{{credit_id}}/accept")

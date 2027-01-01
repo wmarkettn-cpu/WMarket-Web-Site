@@ -567,6 +567,73 @@ def test_credit_without_order_for_an_article_not_on_the_site(api):
     direct(403)
 
 
+def test_credit_without_order_attached_to_an_order(api):
+    def direct(f, **body):
+        return ok(api.post(f"{URL}/direct", json={"client_id": f["id"], "article": "Montre", "amount": 100, "mode": "libre", "notify": False, **body}), 201)
+
+    def attach(c, o, code=200, **body):
+        return do(api, c, "order", code, order_id=o["id"], **body)
+
+    def found(o, **params):
+        return [(x["number"], x["same_client"]) for x in ok(api.get(f"{URL}/attachable", params={"order_id": o["id"], **params}))]
+    hela = ok(api.post(f"{URL}/clients", json={"name": "Hela", "phone": "+216 22 333 444"}), 201)
+    sami = ok(api.post(f"{URL}/clients", json={"name": "Sami", "phone": "55666777"}), 201)
+    c, other = direct(hela, advance=40, mode="echeancier", installments=rows((30, 60))), direct(sami)
+    p = api.product(stock=50)["id"]
+    o, second = api.order((p, 1)), api.order((p, 1), full_name="Nour", phone="99888777")  # 108 DT each
+    # Each side offers what belongs to the same client, and everything else by searching
+    assert found(o) == [(c["number"], True)] and found(second) == [] and found(o, q="sami") == [(other["number"], False)]
+    listed = ok(api.get(f"{URL}/orders", params={"client_id": hela["id"]}))
+    assert [(x["number"], x["same_client"]) for x in listed] == [(o["number"], True)]
+    assert [x["same_client"] for x in ok(api.get(f"{URL}/orders", params={"client_id": hela["id"], "q": "nour"}))] == [False]
+
+    assert "confirme" in attach(c, second, 409)["detail"] and ok(api.get(f"/api/admin/orders/{second['id']}")).get("credit") is None
+    done = attach(c, o)
+    assert (done["order_number"], done["order_total"], done["article"], done["order"]["cash_due"]) == (o["number"], 108, "Montre", 8)
+    assert (done["status"], done["paid"], done["balance"], done["rows"][0]["due"]) == ("active", 40, 60, d(30))  # nothing else moves
+    assert ok(api.get(f"/api/admin/orders/{o['id']}"))["credit"] == {"id": c["id"], "number": c["number"], "amount": 100}
+    attach(c, o, 409)  # a double click
+    attach(done, second, 409, other_client=True)  # one order per credit
+    assert "déjà un crédit" in attach(other, o, 409, other_client=True)["detail"]  # one credit per order
+    assert found(o) == [] and api.status(o, "annulee", 409)  # paid in part: refund first
+    back = do(api, done, "order/detach")
+    assert (back["order"], back["order_number"], back["order_total"], back["paid"], back["balance"]) == (None, "", 100, 40, 60)
+    assert ok(api.get(f"/api/admin/orders/{o['id']}")).get("credit") is None
+    do(api, back, "order/detach", 409)
+    assert attach(back, second, other_client=True)["order_number"] == second["number"]
+    assert [h["action"] for h in ok(api.get(f"{URL}/{c['id']}"))["history"]][-3:] == ["rattachement", "detachement", "rattachement"]
+
+    # Refused: too small, cancelled, collected, a parcel that asks for the whole price, a request already made
+    big = direct(sami, amount=108.001)
+    assert "dépasse" in attach(big, o, 400, other_client=True)["detail"]
+    cancelled = api.status(api.order((p, 1), full_name="Sami", phone="55666777"), "annulee")
+    attach(other, cancelled, 409)
+    paid = api.order((p, 1), full_name="Sami", phone="55666777")
+    api.status(paid, "livree")
+    ok(api.post(f"/api/admin/finance/orders/{paid['id']}/collected", json={"collected": True, "method": "especes"}))
+    assert "encaissée" in attach(other, paid, 409)["detail"]
+    shipped = api.order((p, 1), full_name="Sami", phone="55666777")
+    api.parcel(shipped, 0)
+    assert "transporteur" in attach(other, shipped, 409)["detail"] and ok(api.get(f"/api/admin/orders/{shipped['id']}")).get("credit") is None
+    asked = new(api, full_name="Sami", phone="55666777")
+    assert asked["number"] in attach(other, {"id": asked["order_id"]}, 409)["detail"]
+    do(api, accept(api, asked), "order/detach", 409)  # born with its order
+    attach(other, {"id": "x"}, 404)
+    api.as_(PREP)
+    assert api.get(f"{URL}/attachable", params={"order_id": o["id"]}).status_code == 403
+    attach(other, o, 403)
+
+
+def test_attached_credit_is_seen_by_the_account_of_the_order(api):
+    f = ok(api.post(f"{URL}/clients", json={"name": "Hela", "phone": "22333444"}), 201)
+    c = ok(api.post(f"{URL}/direct", json={"client_id": f["id"], "article": "Montre", "amount": 100, "mode": "libre", "notify": False}), 201)
+    o = api.order((api.product()["id"], 1))
+    api.set("orders", {"id": o["id"]}, {"user_id": CLIENT["user_id"]})
+    done = do(api, c, "order", order_id=o["id"])
+    assert done["client"]["user_id"] == done["user_id"] == CLIENT["user_id"]
+    assert [x["number"] for x in ok(api.as_(CLIENT).get("/api/credits/me"))["items"]] == [c["number"]]
+
+
 def three(api):
     """Late and due again soon (Hela), due today (Sami), no date (Nour), and a settled credit of Hela."""
     late = backdate(api, accept(api, new(api), mode="echeancier", installments=rows((10, 54), (40, 54))), (-40, 54), (5, 54))

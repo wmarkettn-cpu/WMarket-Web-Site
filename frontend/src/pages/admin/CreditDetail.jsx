@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Ban, CalendarClock, Check, Download, FileText, MessageCircle, Paperclip, Percent, Phone, Plus, Receipt, Send, Trash2, X } from "lucide-react";
+import { AlertTriangle, Ban, CalendarClock, Check, Download, FileText, Link2, MessageCircle, Paperclip, Percent, Phone, Plus, Receipt, Send, Trash2, X } from "lucide-react";
 import { useAuthedApi, apiError, fmtDate, fmtDateTime, tnd, todayTn, CREDIT_DOC_LABELS, CREDIT_ROW_LABELS, CREDIT_ROW_TONES, CREDIT_STATUS_LABELS, CREDIT_TONES, PAYMENT_LABELS, STATUS_LABELS } from "@/lib/api";
+import { OrderPicker } from "@/pages/admin/AttachCredit";
 import CreditPlan, { milli, newPlan, planBody } from "@/pages/admin/CreditPlan";
 import { notifFailures, notifSentVia, waPhone } from "@/pages/admin/orderUtils";
 
@@ -10,6 +11,7 @@ const FILE_TYPES = "application/pdf,image/jpeg,image/png,image/webp,image/gif,im
 const ACTIONS = {
   demande: "Demande créée", acceptation: "Crédit accepté", refus: "Demande refusée", echeancier: "Échéancier modifié", paiement: "Paiement reçu", paiement_annule: "Paiement annulé",
   import: "Repris du fichier Excel", solde: "Crédit soldé", remise: "Remise accordée", annulation: "Crédit annulé", document_ajoute: "Document ajouté", document_retire: "Document retiré",
+  rattachement: "Rattaché à une commande", detachement: "Détaché de la commande",
 };
 const MESSAGE_KINDS = { acceptation: "Accord", refus: "Refus", paiement: "Paiement reçu", echeancier: "Nouvelles dates", rappel: "Rappel", retard: "Retard", bilan: "Bilan des crédits", libre: "Message" };
 
@@ -151,7 +153,7 @@ export default function CreditDetail({ id, onClose, onChanged, onClient, canDele
   const api = useAuthedApi();
   const [c, setC] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState(""); // payments | all | plan | waive
+  const [panel, setPanel] = useState(""); // payments | all | plan | waive | order
   const [kind, setKind] = useState("facture");
   const url = `${CREDITS_URL}/${id}`;
   const load = useCallback(() => api("get", url).then(setC).catch((e) => { toast.error(apiError(e)); onClose(); }), [api, url]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -219,7 +221,7 @@ export default function CreditDetail({ id, onClose, onChanged, onClient, canDele
       <div className="overlay" onClick={onClose} />
       <aside className="drawer order-drawer" data-testid="credit-detail">
         <div className="drawer-head">
-          <div><h3 className="mono y">{c?.number || "…"}</h3>{c && <div className="meta">{c.order_number ? `Commande ${c.order_number}` : c.article} · {fmtDate(c.created_at)}</div>}</div>
+          <div><h3 className="mono y">{c?.number || "…"}</h3>{c && <div className="meta">{[c.order_number && `Commande ${c.order_number}`, c.article].filter(Boolean).join(" · ")} · {fmtDate(c.created_at)}</div>}</div>
           <div className="flex gap-2">
             {canDelete && c && <button className="icon-btn" disabled={busy} onClick={erase} title="Supprimer le crédit (super admin)" data-testid="credit-delete"><Trash2 size={16} /></button>}
             <button className="icon-btn" onClick={onClose} title="Fermer"><X size={16} /></button>
@@ -238,6 +240,10 @@ export default function CreditDetail({ id, onClose, onChanged, onClient, canDele
                 {[["Montant initial", c.amount], ["Réglé", c.paid], ["Solde restant", c.balance]].map(([k, v]) => <div className="stat" key={k} style={{ padding: 14 }}><div className="k">{k}</div><div className="v po-v" style={{ fontSize: 20 }}>{tnd(v)}</div></div>)}
               </div>
             )}
+            {["active", "soldee"].includes(c.status) && c.article && (c.order_id
+              ? <button className="btn btn-ghost btn-sm mt-3" onClick={() => window.confirm(`Détacher ce crédit de la commande ${c.order_number} ? Les ${tnd(c.amount)} redeviennent à encaisser avec la commande. Le crédit et ses paiements restent.`) && act("order/detach", {}, "Crédit détaché de la commande")} data-testid="credit-detach-order"><X size={13} /> Détacher de la commande</button>
+              : <button className="btn btn-ghost btn-sm mt-3" aria-expanded={panel === "order"} onClick={() => setPanel(panel === "order" ? "" : "order")} data-testid="credit-open-order"><Link2 size={13} /> Rattacher à une commande</button>)}
+            {panel === "order" && !c.order_id && <OrderPicker c={c} onPick={(o, other_client) => act("order", { order_id: o.id, other_client }, `Crédit rattaché à ${o.number}`)} />}
             {c.waived > 0 && <div className="meta mt-2">Remises accordées : {tnd(c.waived)}</div>}
             {c.status === "refusee" && <div className="od-note mt-3">Motif du refus : {c.refusal}</div>}
 
