@@ -142,3 +142,24 @@ def test_the_report_only_has_the_products_asked(api, shop):  # noqa: F811
     assert report("open", shop["belt"]).status_code == 404 and report("all", shop["bag"], kind="pdf").content.startswith(b"%PDF")
     api.as_(PREP)
     assert report("all", shop["bag"]).status_code == 403
+
+
+def test_paid_closings(api, shop):  # noqa: F811
+    a, b = cash(api, shop["bag"]), cash(api, shop["belt"])
+    today = server.today_tn()
+
+    def pay(*ids, code=200, **kw):
+        return ok(api.post(f"{URL}/paid", json={"ids": list(ids), **kw}), code)
+
+    def paid():
+        return {x["id"]: x.get("paid") for x in ok(api.get(URL))["items"]}
+    assert pay(a["id"], a["id"], "nope", date=today) == {"changed": 1}
+    p = paid()
+    assert (p[a["id"]]["date"], p[a["id"]]["user_id"], p[a["id"]]["email"]) == (today, "a1", "admin@x.tn") and not p[b["id"]]
+    assert pay(a["id"], b["id"], date="2026-01-02") == {"changed": 1}  # the first payment keeps its day
+    assert [paid()[x["id"]]["date"] for x in (a, b)] == [today, "2026-01-02"]
+    assert "payée" in ok(api.delete(f"{URL}/{a['id']}"), 409)["detail"] and ok(api.get(f"{URL}/{a['id']}"))["paid"]
+    pay(a["id"], code=400, date="2999-01-01")
+    assert pay(a["id"]) == {"changed": 1} and pay(a["id"]) == {"changed": 0} and not paid()[a["id"]]
+    ok(api.delete(f"{URL}/{a['id']}"))
+    assert api.as_(PREP).post(f"{URL}/paid", json={"ids": [b["id"]], "date": today}).status_code == 403

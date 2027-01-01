@@ -3230,6 +3230,23 @@ async def create_closing(body: ClosingIn, admin: dict = Depends(finance_only)):
     return doc
 
 
+class ClosingsPaidIn(BaseModel):
+    ids: List[str] = Field(min_length=1, max_length=500)
+    date: Optional[str] = Field(default=None, pattern=DATE_RX)  # none: not paid after all
+
+
+@api_router.post("/admin/closings/paid")
+async def pay_closings(body: ClosingsPaidIn, admin: dict = Depends(finance_only)):
+    """Marks closings as paid (day, account), or takes this mark off."""
+    day = valid_day(body.date) if body.date else None
+    if day and day > today_tn():
+        raise HTTPException(status_code=400, detail="La date du paiement est dans le futur")
+    changed = await closings.set_paid(db, body.ids, day, admin)
+    for c in changed:
+        await users_admin.log(db, admin, "closing.paid" if day else "closing.unpaid", details={"label": f"{c['number']} · bénéfice {c['totals']['net']:g} DT"})
+    return {"changed": len(changed)}
+
+
 @api_router.get("/admin/closings/{closing_id}")
 async def get_closing(closing_id: str, _: dict = Depends(finance_only)):
     doc = await db.closings.find_one({"id": closing_id}, {"_id": 0})

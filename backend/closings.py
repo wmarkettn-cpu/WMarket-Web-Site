@@ -6,6 +6,7 @@
   therefore comes back as a negative line in the next one.
 - Only delivered orders and sales outside the site are taken, up to the date of the closing; confirmed orders only on request.
 - A product without a purchase price, or sold outside the site at an unknown price, cannot be cashed in: its profit is unknown.
+- A closing is marked as paid when the profit was handed over: the day, and the account that did it. Paid, it can no longer be undone.
 - The profit of a period (finance.py) does not depend on the closings: it stays the history of the shop.
 """
 import re
@@ -188,10 +189,24 @@ async def create(db, plan: dict, info: dict, by: str) -> dict:
 async def undo(db, closing_id: str) -> Optional[dict]:
     """Its sales are to be cashed in again."""
     doc = await db.closings.find_one({"id": closing_id}, {"_id": 0})
+    if doc and doc.get("paid"):
+        raise ClosingError(409, f"La clôture {doc['number']} est payée : annule d'abord son paiement")
     if doc:
         await db.closing_items.delete_many({"closing_id": closing_id})
         await db.closings.delete_one({"id": closing_id})
     return doc
+
+
+async def set_paid(db, ids: List[str], day: Optional[str], member: dict) -> List[dict]:
+    """Marks closings as paid on `day`, or as still to be paid (None). The ones already so are left as they are; returns the ones changed."""
+    paid = {"date": day, "at": datetime.now(timezone.utc).isoformat(), "user_id": member.get("user_id"), "email": member.get("email") or "",
+            "name": (member.get("name") or "").strip()} if day else None
+    changed = []
+    for closing_id in dict.fromkeys(ids):
+        doc = await db.closings.find_one_and_update({"id": closing_id, "paid": None if day else {"$ne": None}}, {"$set": {"paid": paid}}, {"_id": 0, "lines": 0})
+        if doc:
+            changed.append(doc)
+    return changed
 
 
 async def defaults(db, member: dict) -> dict:
