@@ -12,6 +12,11 @@
       "installCommand": "yarn install --frozen-lockfile",
       "buildCommand": "yarn build",
       "outputDirectory": "build"
+    },
+    "mobile": {
+      "root": "mobile/back/",
+      "framework": "fastapi",
+      "entrypoint": "main:app"
     }
   },
   "crons": [
@@ -31,6 +36,12 @@
       "source": "/api/(.*)",
       "destination": {
         "service": "backend"
+      }
+    },
+    {
+      "source": "/mobile/(.*)",
+      "destination": {
+        "service": "mobile"
       }
     },
     {

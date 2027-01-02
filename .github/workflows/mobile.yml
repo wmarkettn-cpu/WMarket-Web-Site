@@ -1,0 +1,69 @@
+# Builds the WMARKET phone app (mobile/front).
+# Android: an APK signed with the shop's key (secret ANDROID_KEY), published in the release « application-android »: the link of wmarket.tn/application.
+# iPhone: compiled only, to know that it still works. Publishing it needs an Apple Developer account (see mobile/README.md).
+name: Application mobile
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, application-mobile]
+    paths: ["mobile/front/**", ".github/workflows/mobile.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: mobile/front
+env:
+  EXPO_NO_TELEMETRY: "1"
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write # the release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: mobile/front/package-lock.json }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - name: Version number
+        run: node -e "const f='app.json',a=require('./'+f);a.expo.android.versionCode=${{ github.run_number }};require('fs').writeFileSync(f,JSON.stringify(a))"
+      - run: npx expo prebuild --platform android --no-install
+      - name: Build
+        working-directory: mobile/front/android
+        run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
+      - name: Sign and publish
+        if: github.ref == 'refs/heads/main'
+        env:
+          ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$ANDROID_KEY" ]; then echo "::warning::Secret ANDROID_KEY absent : l'application n'est pas publiée."; exit 0; fi
+          key="$RUNNER_TEMP/key.p12"
+          trap 'rm -f "$key"' EXIT
+          printf %s "$ANDROID_KEY" | base64 -d > "$key"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          # The file is the secret, not its password
+          "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias wmarket --ks-pass pass:wmarket --out wmarket.apk android/app/build/outputs/apk/release/app-release.apk
+          "$tools/apksigner" verify --print-certs wmarket.apk
+          gh release view application-android >/dev/null 2>&1 || gh release create application-android --target "$GITHUB_SHA" --title "Application WMARKET pour Android" --notes "Téléchargement : https://www.wmarket.tn/application"
+          gh release upload application-android wmarket.apk --clobber
+
+  iphone:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: mobile/front/package-lock.json }
+      - run: npm ci
+      - run: npx expo prebuild --platform ios
+      - name: Compile for the simulator
+        working-directory: mobile/front/ios
+        run: set -o pipefail; xcodebuild -workspace WMARKET.xcworkspace -scheme WMARKET -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build | tail -60
