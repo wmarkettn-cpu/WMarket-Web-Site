@@ -46,7 +46,7 @@ Il contient `https://www.wmarket.tn/links?qr`. Le `?qr` ouvre la même page et s
   automatiquement après la fin de la journée. Une personne est donc comptée une fois **par jour**.
 - Provenance : `?qr`, sinon `?utm_source=nom-de-campagne`, sinon le site d'origine, sinon « Accès direct ».
 - Les robots connus ne sont pas comptés. Chaque ouverture ou rechargement de la page compte pour une visite.
-- Google Analytics, si `REACT_APP_GA_MEASUREMENT_ID` est défini : consentement refusé d'office sur cette page, donc aucun cookie.
+- Google Analytics, si `REACT_APP_GA_MEASUREMENT_ID` est défini : consentement refusé d'office sur tout le site, donc aucun cookie ni bandeau.
   Événement envoyé : `links_click` (`link_id`, `traffic_source`).
 
 ## Déploiement

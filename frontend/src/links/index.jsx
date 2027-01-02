@@ -5,7 +5,7 @@ import "@/links/links.css";
 import LinksPage from "@/links/LinksPage";
 import { initAnalytics, trackPageView } from "@/lib/analytics";
 
-initAnalytics({ cookies: false });
+initAnalytics();
 trackPageView(window.location.pathname + window.location.search);
 
 ReactDOM.createRoot(document.getElementById("root")).render(<React.StrictMode><LinksPage /></React.StrictMode>);

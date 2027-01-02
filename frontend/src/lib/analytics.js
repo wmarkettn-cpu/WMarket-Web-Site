@@ -6,13 +6,20 @@ let ready = false;
 
 const excluded = (path) => path.startsWith("/admin");
 
-/** `cookies: false`: consent refused from the start, so Google writes no cookie (page /links, opened without any banner). */
-export function initAnalytics({ cookies = true } = {}) {
+// Cookies written before 2027-01-02, when Google Analytics still used them
+const forgetCookies = () => document.cookie.split(";").map((c) => c.split("=")[0].trim()).filter((n) => /^_ga(_|$)/.test(n)).forEach((n) => {
+  const { hostname } = window.location;
+  ["", hostname, hostname.split(".").slice(-2).join(".")].forEach((d) => { document.cookie = `${n}=; path=/; max-age=0${d && `; domain=${d}`}`; });
+});
+
+/** Consent is refused from the start: Google writes no cookie, so the site needs no cookie banner (see /confidentialite, « Cookies »). */
+export function initAnalytics() {
   if (!ID || ready || typeof window === "undefined") return;
   ready = true;
   window.dataLayer = window.dataLayer || [];
   window.gtag = function gtag() { window.dataLayer.push(arguments); }; // eslint-disable-line prefer-rest-params
-  if (!cookies) window.gtag("consent", "default", { ad_storage: "denied", ad_user_data: "denied", ad_personalization: "denied", analytics_storage: "denied" });
+  forgetCookies();
+  window.gtag("consent", "default", { ad_storage: "denied", ad_user_data: "denied", ad_personalization: "denied", analytics_storage: "denied" });
   window.gtag("js", new Date());
   window.gtag("config", ID, { send_page_view: false });
   const s = document.createElement("script");
