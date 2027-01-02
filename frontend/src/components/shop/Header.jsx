@@ -29,6 +29,9 @@ const NavLinks = () => (
   </>
 );
 
+// Header search box, hidden for now: the catalogue filters do the job. Put true to show it again.
+const SHOW_SEARCH = false;
+
 export default function Header() {
   const { count, setOpen } = useCart();
   const me = useMe();
@@ -48,10 +51,10 @@ export default function Header() {
     <header className="site-header" data-testid="site-header">
       <div className="wrap inner">
         <Logo />
-        <form className="search" onSubmit={submit}>
+        {SHOW_SEARCH && <form className="search" onSubmit={submit}>
           <Search size={15} />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher..." data-testid="header-search-input" />
-        </form>
+        </form>}
         <nav className="nav"><NavLinks /></nav>
         <div className="header-actions">
           {can(me, "admin.access") && (

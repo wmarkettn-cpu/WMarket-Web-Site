@@ -45,7 +45,7 @@
 /* Hero */
 .hero { padding: 72px 0 56px; }
 .hero-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 48px; align-items: center; }
-.hero h1 { font-family: var(--display); font-weight: 700; font-size: clamp(46px, 6.4vw, 78px); line-height: .98; text-transform: uppercase; margin: 18px 0 22px; letter-spacing: -0.01em; }
+.hero h1 { font-family: var(--display); font-weight: 700; font-size: clamp(46px, 6.4vw, 78px); line-height: 1.16; text-transform: uppercase; margin: 18px 0 22px; letter-spacing: -0.01em; }
 .stroke { color: transparent; -webkit-text-stroke: 1.5px var(--jaune); }
 .hero p { color: var(--texte-2); font-size: 16px; line-height: 1.7; max-width: 380px; }
 .hero-cta { display: flex; gap: 12px; margin-top: 30px; flex-wrap: wrap; }
