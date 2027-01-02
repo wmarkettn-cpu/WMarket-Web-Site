@@ -1,5 +1,6 @@
 import { Instagram, Facebook, MessageCircle, MapPin } from "lucide-react";
 import { Link } from "react-router-dom";
+import WMark from "@/components/shop/WMark";
 
 export default function Footer() {
   return (
@@ -7,7 +8,7 @@ export default function Footer() {
       <div className="wrap">
         <div className="foot-top">
           <div>
-            <div className="logo"><img src="/logo-96.png" alt="" width="40" height="40" className="logo-mark" /><span className="logo-text"><span className="y">W</span>MARKET</span></div>
+            <div className="logo"><img src="/logo-96.png" alt="" width="40" height="40" className="logo-mark" /><span className="sr-only">WMARKET</span><span className="logo-text" aria-hidden="true"><span className="y"><WMark /></span>MARKET</span></div>
             <div className="tag">Ça y est, WMarket Kelibia débarque ! · wmarket.tn</div>
           </div>
           <div className="socials">

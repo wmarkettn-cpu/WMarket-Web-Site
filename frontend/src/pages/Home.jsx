@@ -4,6 +4,7 @@ import axios from "axios";
 import { Truck } from "lucide-react";
 import { API } from "@/lib/api";
 import Marquee from "@/components/shop/Marquee";
+import WMark from "@/components/shop/WMark";
 import CategoryCard from "@/components/shop/CategoryCard";
 import Catalogue from "@/components/shop/Catalogue";
 import Reviews from "@/components/shop/Reviews";
@@ -15,7 +16,7 @@ const Hero = () => (
     <div className="wrap hero-grid">
       <div>
         <span className="eyebrow">Nouveau · livraison partout en Tunisie</span>
-        <h1>Ça y est,<br /><span className="stroke">WMarket</span><br />débarque !</h1>
+        <h1>Ça y est,<br /><span className="sr-only">WMarket</span><span className="stroke" aria-hidden="true"><WMark outline />Market</span><br />débarque !</h1>
         <p>Tout ce qu'il te faut, au même endroit. Électronique, mode, maison, beauté — des prix en dinars, livrés chez toi et payés à la livraison.</p>
         <div className="hero-cta">
           {/* <a href="#catalogue" className="btn btn-primary" data-testid="hero-catalogue-button"><ShoppingBag size={15} /> Voir le catalogue</a> */}

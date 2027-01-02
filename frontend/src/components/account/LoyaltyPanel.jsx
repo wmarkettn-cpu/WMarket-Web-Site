@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Copy, Gift, Hourglass, TrendingDown, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 import { useAuthedApi, tnd, pts, fmtDateTime } from "@/lib/api";
+import WMark from "@/components/shop/WMark";
 
 // US-05.5: balance, points earned and used, history and the digital loyalty card
 export default function LoyaltyPanel() {
@@ -20,7 +21,7 @@ export default function LoyaltyPanel() {
       <div className="grid gap-4 h-fit">
         <div className="loyalty-card" data-testid="loyalty-card">
           <div className="flex justify-between items-start">
-            <span className="lc-brand"><b>W</b>MARKET</span>
+            <span className="lc-brand"><span className="sr-only">WMARKET</span><span aria-hidden="true"><WMark />MARKET</span></span>
             <span className="lc-tag">Carte fidélité</span>
           </div>
           <div className="lc-balance" data-testid="loyalty-balance">{Number(acc.balance).toLocaleString("fr-TN")}<small> points</small></div>

@@ -6,6 +6,7 @@ import { CUSTOM_THEME, PRESETS, STYLES, contrast, isHex, resolveTheme } from "@/
 import { useTheme } from "@/context/ThemeContext";
 import AiSettings from "@/pages/admin/AiSettings";
 import PickupSettings from "@/pages/admin/PickupSettings";
+import WMark from "@/components/shop/WMark";
 
 const ThemePreview = ({ resolved }) => {
   const { colors: c, style } = resolved;
@@ -13,7 +14,7 @@ const ThemePreview = ({ resolved }) => {
   return (
     <div className="theme-preview" style={{ background: c.bg, color: c.text, borderColor: c.border }} aria-hidden="true">
       <div className="tp-bar" style={{ background: c.surface, borderBottom: `1px solid ${c.border}`, fontFamily: s.fonts.display }}>
-        <span><b style={{ color: c.accent }}>W</b>MARKET</span>
+        <span><b style={{ color: c.accent }}><WMark /></b>MARKET</span>
         <span style={{ width: 16, height: 16, borderRadius: "50%", border: `1px solid ${c.border2}` }} />
       </div>
       <div className="tp-body">

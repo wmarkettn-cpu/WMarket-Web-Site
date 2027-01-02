@@ -7,12 +7,13 @@ import { useMe } from "@/hooks/useMe";
 import { can } from "@/lib/api";
 import { useWishlist } from "@/context/WishlistContext";
 import NotificationBell from "@/components/shop/NotificationBell";
+import WMark from "@/components/shop/WMark";
 import PhoneForm from "@/components/account/PhoneForm";
 
 export const Logo = () => (
   <Link to="/" className="logo" data-testid="header-logo" aria-label="WMARKET - accueil">
     <img src="/logo-96.png" alt="" width="40" height="40" className="logo-mark" />
-    <span className="logo-text"><b>W</b>MARKET</span>
+    <span className="logo-text"><b><WMark /></b>MARKET</span>
   </Link>
 );
 

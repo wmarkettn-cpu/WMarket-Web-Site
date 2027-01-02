@@ -25,6 +25,10 @@
 .logo { font-family: var(--display); font-weight: 700; font-size: 24px; letter-spacing: -0.01em; color: var(--blanc); white-space: nowrap; display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
 .logo-mark { width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0; box-shadow: 0 0 0 1px var(--ligne); }
 .logo b { color: var(--jaune); font-weight: 700; }
+/* W of the logo: a quarter taller than the capitals beside it, centred on them */
+.w-mark { display: inline-block; height: .875em; height: 1.25cap; width: auto; aspect-ratio: 361 / 226; vertical-align: -.0875em; vertical-align: -.125cap; margin-right: .05em; fill: currentColor; overflow: visible; }
+.w-mark.outline-only { fill: none; stroke: var(--jaune); stroke-width: 1.5px; }
+.w-mark.outline-only path { vector-effect: non-scaling-stroke; }
 .search { flex: 1; min-width: 0; max-width: 320px; position: relative; }
 .search input { width: 100%; background: var(--noir-2); border: 1px solid var(--ligne); color: var(--blanc); padding: 11px 12px 11px 36px; border-radius: 2px; font-size: 15px; outline: none; transition: border-color .2s; }
 .search input:focus { border-color: var(--jaune); }
