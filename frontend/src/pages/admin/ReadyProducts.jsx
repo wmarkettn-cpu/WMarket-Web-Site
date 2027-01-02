@@ -6,7 +6,8 @@ import { GridBar, HiddenTicks, add, useGrid } from "@/pages/admin/Grid";
 import OrderLink from "@/pages/admin/OrderLink";
 import ProductLink from "@/pages/admin/ProductLink";
 import SortTh, { sorted } from "@/pages/admin/SortTh";
-import { fmtDate, tnd, STATUS_LABELS } from "@/lib/api";
+import { toast } from "sonner";
+import { apiError, fmtDate, tnd, useAuthedApi, STATUS_LABELS } from "@/lib/api";
 
 const OUTSIDE = "hors_site"; // as in closings.py
 const STATES = [["ready", "À encaisser"], ["unpaid", "Pas payé en entier"], ["waiting", "Pas encore livré"], ["blocked", "À compléter"], ["fix", "Correction"]];
@@ -18,6 +19,28 @@ const costOf = (rows) => add(rows.filter((r) => !r.p.blocked), (r) => r.cost);
 const profitOf = (rows) => add(rows.filter((r) => !r.p.blocked), (r) => r.amount - r.cost);
 const owed = (r) => (r.credit?.rest || 0) + (r.cash || 0);
 
+/** Deletes the corrections of an order: nothing is taken off the next closing for them. `list`: its rows in state « fix ». */
+function DropFixes({ list, onClose, onDone }) {
+  const api = useAuthedApi();
+  const [busy, setBusy] = useState(false);
+  const name = list[0].number || "ventes hors site", total = add(list, (r) => r.amount);
+  const save = async () => {
+    setBusy(true);
+    try { await api("delete", "/admin/closings/corrections", { sales: list.map((r) => ({ product_id: r.p.id, order_id: r.order_id })), expected: total }); toast.success(`${name} : correction supprimée`); onDone(); }
+    catch (err) { toast.error(apiError(err, "Suppression impossible")); setBusy(false); }
+  };
+  return (
+    <div className="modal"><div className="modal-box" data-testid="drop-fixes">
+      <div className="modal-head"><h3>Supprimer la correction {name}</h3><button type="button" onClick={onClose} title="Fermer"><X size={20} /></button></div>
+      <div style={{ padding: 22 }}>
+        {list.map((r) => <div className="line" key={r.key}><span>{r.p.name} <span className="meta">{r.why}{r.closing && ` après la clôture ${r.closing}`}</span></span><b className="mono">{tnd(r.amount)}</b></div>)}
+        <div className="meta mt-3 mb-3">Ces ventes ne seront plus retirées de la prochaine clôture. La clôture déjà faite et les parts déjà partagées ne changent pas.</div>
+        <button type="button" className="btn btn-primary btn-sm mr-2" disabled={busy} onClick={save} data-testid="drop-fixes-save"><Trash2 size={13} /> Supprimer</button>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onClose}>Fermer</button>
+      </div></div></div>
+  );
+}
+
 /** The products sold and still to be cashed in, under the order they were sold in. `products`, `orders`: `ready` and `orders` of /admin/closings. */
 export default function ReadyProducts({ products, orders, me, onChanged }) {
   const [picked, setPicked] = useState(new Set());
@@ -25,6 +48,7 @@ export default function ReadyProducts({ products, orders, me, onChanged }) {
   const [cashing, setCashing] = useState(false);
   const [paying, setPaying] = useState(null); // the order whose money is being recorded
   const [undoing, setUndoing] = useState(null); // the order whose money is being deleted
+  const [dropping, setDropping] = useState(null); // the corrections being deleted
   const rows = products.flatMap((p) => p.ready.rows.map((r) => ({ ...r, key: `${p.id}|${r.order_id}`, p, order: orders[r.order_id] })));
   const g = useGrid(rows, {
     search: (r) => [r.p.name, r.p.sku, r.p.brand, r.p.purchase_order, r.p.supplier, r.number, r.client, r.order?.customer?.phone, r.order?.money.credit?.number], value: () => null,
@@ -92,7 +116,7 @@ export default function ReadyProducts({ products, orders, me, onChanged }) {
                     {[add(sold, (r) => r.qty), tnd(add(sold, (r) => r.amount)), tnd(costOf(sold)), tnd(profitOf(sold))].map((v, i) => <td key={i} className={num} {...toggle}><b>{v}</b></td>)}
                     <td className={num} {...toggle}>{m?.credit ? tnd(m.credit.paid) : "—"}</td><td className={num} {...toggle}>{m?.credit ? tnd(m.credit.rest) : "—"}</td>
                     <td className={num} {...toggle}>{lack > 0 ? <b className="trend-bad">{tnd(lack)}</b> : "—"}</td>
-                    <td className="col-end whitespace-nowrap">{canCollect(m, me) && <button type="button" className="icon-btn sm pay" onClick={() => setPaying(order)} title={collect} aria-label={`${collect} ${name}`} data-testid={`ready-collect-${list[0].number}`}><Banknote size={15} /></button>}{canUncollect(m, me) && <button type="button" className="icon-btn sm ml-1" onClick={() => setUndoing(order)} title="Supprimer l'encaissement" aria-label={`Supprimer l'encaissement de ${name}`} data-testid={`ready-uncollect-${list[0].number}`}><Trash2 size={14} /></button>}</td>
+                    <td className="col-end whitespace-nowrap">{canCollect(m, me) && <button type="button" className="icon-btn sm pay" onClick={() => setPaying(order)} title={collect} aria-label={`${collect} ${name}`} data-testid={`ready-collect-${list[0].number}`}><Banknote size={15} /></button>}{canUncollect(m, me) && <button type="button" className="icon-btn sm ml-1" onClick={() => setUndoing(order)} title="Supprimer l'encaissement" aria-label={`Supprimer l'encaissement de ${name}`} data-testid={`ready-uncollect-${list[0].number}`}><Trash2 size={14} /></button>}{list.some((r) => r.state === "fix") && <button type="button" className="icon-btn sm ml-1" onClick={() => setDropping(list.filter((r) => r.state === "fix"))} title="Supprimer la correction" aria-label={`Supprimer la correction de ${name}`} data-testid={`ready-drop-fix-${list[0].number || id}`}><Trash2 size={14} /></button>}</td>
                   </tr>
                   {open && order && <tr data-testid={`ready-details-${list[0].number}`}><td></td><td colSpan={10} style={{ paddingLeft: 26 }}>
                     <div className="meta mb-1"><span className={`status ${order.status}`}>{STATUS_LABELS[order.status]}</span> {[fmtDate(order.created_at), `total ${tnd(order.total)}`, order.customer?.phone].filter(Boolean).join(" · ")}</div>
@@ -121,6 +145,7 @@ export default function ReadyProducts({ products, orders, me, onChanged }) {
         </table>
       </div>
       {cashing && <ClosingForm ids={[...mine]} sales={taken.map((r) => ({ product_id: r.p.id, order_id: r.order_id }))} onClose={() => setCashing(false)} onSaved={() => { setCashing(false); setPicked(new Set()); onChanged(); }} />}
+      {dropping && <DropFixes list={dropping} onClose={() => setDropping(null)} onDone={() => { setDropping(null); onChanged(); }} />}
       {undoing && <UncollectDialog order={undoing} me={me} onClose={() => setUndoing(null)} onDone={() => { setUndoing(null); onChanged(); }} />}
       {paying && <div className="modal"><div className="modal-box" data-testid="ready-collect">
         <div className="modal-head"><h3>Encaisser {paying.number}</h3><button type="button" onClick={() => setPaying(null)} title="Fermer"><X size={20} /></button></div>

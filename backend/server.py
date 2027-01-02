@@ -3441,6 +3441,11 @@ class ClosingPlanIn(BaseModel):
     shares: List[ShareIn] = Field(default=[], max_length=20)
 
 
+class CorrectionsIn(BaseModel):
+    sales: List[SaleIn] = Field(min_length=1, max_length=500)
+    expected: float  # their amount on the screen: refused if it changed since
+
+
 class ClosingIn(ClosingPlanIn):
     person: str = Field(min_length=1, max_length=80)
     label: str = Field(default="", max_length=120)
@@ -3630,6 +3635,18 @@ async def pay_closings(body: ClosingsPaidIn, admin: dict = Depends(finance_only)
     for c in changed:
         await users_admin.log(db, admin, "closing.paid" if day else "closing.unpaid", details={"label": f"{c['number']} · bénéfice {c['totals']['net']:g} DT"})
     return {"changed": len(changed)}
+
+
+@api_router.delete("/admin/closings/corrections", dependencies=SENSITIVE)
+async def delete_corrections(body: CorrectionsIn, admin: dict = Depends(finance_only)):
+    """Sales cashed in that changed since: not taken off the next closing after all. Declared before /{closing_id}."""
+    only: Dict[str, set] = {}
+    for s in body.sales:
+        only.setdefault(s.product_id, set()).add(s.order_id)
+    lines = await purchases.lines_of(db, {"id": {"$in": list(only)}})
+    done = await closings.dismiss(db, lines, only, body.expected, _by(admin))
+    await users_admin.log(db, admin, "closing.correction", details={"label": " · ".join([*sorted({m["number"] or "Ventes hors site" for m in done}), f"{sum(m['amount'] for m in done):g} DT"])})
+    return {"deleted": len(done)}
 
 
 @api_router.get("/admin/closings/{closing_id}")

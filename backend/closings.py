@@ -4,6 +4,8 @@
 - Each sale it takes is written in closing_items, one per product and order: a unit is never cashed in twice (unique index).
 - What is left is always « today's sales − what was cashed in ». An article returned after a closing, or an order cancelled,
   therefore comes back as a negative line in the next one (`corrections`, with the reason), at the cost it was cashed in with.
+- Such a correction can be deleted (`dismiss`): it is settled by an item marked `dismissed`, under the closing it follows. The closing and
+  its shares do not change, nothing is taken off the next one. Undoing that closing deletes the mark too.
 - A sale outside the site put in an order afterwards is the same sale (`moved`): cashed in once, it is neither cancelled nor sold again.
 - Only delivered orders and sales outside the site are taken, up to the date of the closing; confirmed orders only on request.
 - The sales of an order its client has not paid in full (`owed`: rest of a credit, cash not received yet) wait, whatever the options.
@@ -161,7 +163,7 @@ def split(line: dict, items: List[dict]) -> dict:
     ready["profit"] = money(ready["amount"] - ready["cost"])
     # Every unit sold and not cashed in yet, paid and delivered or not, at the product's purchase price
     ready["all"] = {"qty": due["open"]["qty"], "amount": money(due["open"]["amount"]), "cost": money(unit * due["open"]["qty"]), "profit": money(due["open"]["amount"] - unit * due["open"]["qty"])}
-    last = real[-1] if real else None
+    last = next((i for i in reversed(real) if not i.get("dismissed")), None)
     return {
         **line, "sales": sales, "finished": finished, "ready": ready,
         "blocked": "prix d'achat manquant" if line["unit_cost"] is None else "prix vendu manquant" if line["missing_sale_price"] else "",
@@ -263,9 +265,39 @@ async def undo(db, closing_id: str) -> Optional[dict]:
     if doc and doc.get("paid"):
         raise ClosingError(409, f"La clôture {doc['number']} est payée : annule d'abord son paiement")
     if doc:
+        first: Dict[tuple, int] = {}
+        async for i in db.closing_items.find({"closing_id": closing_id, "dismissed": {"$ne": True}}, {"_id": 0, "product_id": 1, "order_id": 1, "seq": 1}):
+            k = (i["product_id"], i["order_id"])
+            first[k] = min(i["seq"], first.get(k, i["seq"]))
         await db.closing_items.delete_many({"closing_id": closing_id})
+        # The corrections deleted after it were about these sales: kept alone, they would count as new sales
+        marks = await db.closing_items.find({"dismissed": True, "product_id": {"$in": list({p for p, _ in first})}}).to_list(None)
+        gone = [i["_id"] for i in marks if i["seq"] > first.get((i["product_id"], i["order_id"]), i["seq"])]
+        if gone:
+            await db.closing_items.delete_many({"_id": {"$in": gone}})
         await db.closings.delete_one({"id": closing_id})
     return doc
+
+
+async def dismiss(db, lines: List[dict], only: Dict[str, set], expected: float, by: str) -> List[dict]:
+    """Deletes the corrections of these sales ({product id: orders}): they are no longer taken off the next closing."""
+    items, at, marks = await items_of(db, list(only)), datetime.now(timezone.utc).isoformat(), []
+    for x in lines:
+        mine = items.get(x["id"], [])
+        for s in left(x, moved(x, mine), only=only.get(x["id"], set()))["sales"]:
+            if "why" not in s:
+                continue
+            real = [i for i in mine if not i.get("dismissed")]
+            last = ([i for i in real if i["order_id"] == s["order_id"]] or real)[-1]  # a sale outside the site, now in this order
+            marks.append({**{k: last[k] for k in ("closing_id", "number_closing", "date", "person")}, "at": at, "product_id": x["id"],
+                          **{k: s[k] for k in ("order_id", "seq", "number", "client", "qty", "amount", "cost")}, "dismissed": True, "by": by, "why": s["why"]})
+    if not marks or len(marks) != sum(len(v) for v in only.values()) or abs(sum(m["amount"] for m in marks) - expected) > 0.0005:
+        raise ClosingError(409, "Cette correction a changé entre-temps : actualise la page")
+    try:
+        await db.closing_items.insert_many([dict(m) for m in marks])
+    except BulkWriteError:  # the same one, deleted or cashed in by somebody else
+        raise ClosingError(409, "Cette correction vient d'être traitée par quelqu'un d'autre : actualise la page")
+    return marks
 
 
 async def set_paid(db, ids: List[str], day: Optional[str], member: dict) -> List[dict]:

@@ -6,12 +6,12 @@ import pytest
 
 try:
     from backend import closings, purchases, server
-    from backend.tests.mongo_api import PREP, api, ok  # noqa: F401
+    from backend.tests.mongo_api import ADMIN, PREP, api, ok  # noqa: F401
 except ModuleNotFoundError:
     import closings
     import purchases
     import server
-    from mongo_api import PREP, api, ok  # noqa: F401
+    from mongo_api import ADMIN, PREP, api, ok  # noqa: F401
 
 URL = "/api/admin/closings"
 
@@ -246,6 +246,43 @@ def test_what_is_taken_off_says_why_at_the_cost_cashed_in(api, shop):  # noqa: F
     assert r["all"] == {"qty": 1, "amount": 100, "cost": 75, "profit": 25}  # never negative
     assert [(c["why"], c["closing"], c["number"]) for c in r["corrections"]] == [("article retourné ou retiré de la commande", n, shop["first"]["number"])]
     assert cash(api, shop["bag"])["totals"]["cost"] == -60 and not ready_of(api, shop["bag"])["corrections"]
+
+
+def test_a_correction_is_deleted(api, shop):  # noqa: F811
+    def drop(amount, code=200, oid=shop["first"]["id"]):
+        return ok(api.request("DELETE", f"{URL}/corrections", json={"sales": [{"product_id": shop["bag"], "order_id": oid}], "expected": amount}), code)
+    n = cash(api, shop["bag"])
+    drop(0, 409)  # nothing changed yet
+    api.run(lambda: server.db.orders.delete_one({"id": shop["first"]["id"]}))
+    assert [(r["state"], r["amount"]) for r in ready_of(api, shop["bag"])["rows"] if r["number"] == shop["first"]["number"]] == [("fix", -300)]
+    drop(-200, 409), drop(-300, 409, shop["second"]["id"])
+    api.as_(PREP)
+    drop(-300, 403)
+    api.as_(ADMIN)
+    assert drop(-300) == {"deleted": 1}
+    drop(-300, 409)  # a double click
+    r = ready_of(api, shop["bag"])
+    assert (r["corrections"], r["waiting"], len(r["rows"])) == ([], 1, 1)
+    assert books(api, shop)[1] == (0, 0, 0, 0) and ok(api.get(f"{URL}/{n['id']}"))["totals"] == n["totals"]  # the closing does not change
+    deliver(api, shop["second"])
+    assert cash(api, shop["bag"])["totals"]["amount"] == 100  # nothing taken off
+    ok(api.delete(f"{URL}/{n['id']}"))
+    assert ready_of(api, shop["bag"]) is None  # no sale appears from the mark left alone
+
+
+def test_a_deleted_correction_follows_its_closing(api, shop):  # noqa: F811
+    first = {"id": shop["first"]["id"], "items.product_id": shop["bag"]}
+    a = cash(api, shop["bag"])
+    api.set("orders", first, {"items.$.returned_qty": 1})
+    ok(api.request("DELETE", f"{URL}/corrections", json={"sales": [{"product_id": shop["bag"], "order_id": first["id"]}], "expected": -100}))
+    assert ready_of(api, shop["bag"])["rows"][0]["state"] == "waiting"
+    api.set("orders", first, {"items.$.returned_qty": 0})  # sold after all: to be cashed in again, once
+    b = cash(api, shop["bag"])
+    assert b["totals"]["qty"] == 1
+    ok(api.delete(f"{URL}/{b['id']}"))
+    assert ready_of(api, shop["bag"])["qty"] == 1  # the mark was there before this closing: it stays
+    ok(api.delete(f"{URL}/{a['id']}"))
+    assert ready_of(api, shop["bag"])["qty"] == 3
 
 
 def test_articles_added_after_a_closing_wait_for_the_money_and_credits_are_shown(api, shop):  # noqa: F811
