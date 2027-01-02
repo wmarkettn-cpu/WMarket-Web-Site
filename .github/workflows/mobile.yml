@@ -43,7 +43,8 @@ jobs:
       - name: Why it failed
         if: failure()
         run: |
-          why=$(grep -nE "error:|Error:|FAILED|What went wrong" -A6 "$RUNNER_TEMP/build.log" | head -c 3500)
+          why=$(grep -nE "error:|Error:|FAILED|What went wrong" -A16 "$RUNNER_TEMP/build.log" | head -c 3500)
+          for u in https://plugins.gradle.org/m2 https://repo.maven.apache.org/maven2 https://dl.google.com/dl/android/maven2; do why="$why"$'\n'"$u $(curl -sIL -m 20 -o /dev/null -w "%{http_code} %{url_effective}" $u/org/gradle/toolchains/foojay-resolver-convention/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin/1.0.0/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin-1.0.0.pom)"; done
           why="${why//'%'/'%25'}"; echo "::error::${why//$'\n'/'%0A'}"
       - name: Sign and publish
         if: github.ref == 'refs/heads/main'
