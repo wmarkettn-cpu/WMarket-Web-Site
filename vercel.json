@@ -18,6 +18,14 @@
     { "path": "/api/cron/first-delivery", "schedule": "0 5 * * *" },
     { "path": "/api/cron/whatsapp", "schedule": "30 5 * * *" }
   ],
+  "redirects": [
+    {
+      "source": "/(.*)",
+      "has": [{ "type": "host", "value": "admin.wmarket.tn" }],
+      "destination": "https://www.wmarket.tn/admin",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/(.*)",
