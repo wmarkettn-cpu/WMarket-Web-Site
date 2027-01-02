@@ -13,7 +13,7 @@ import { trackBeginCheckout, trackPurchase } from "@/lib/analytics";
 const Field = ({ label, children }) => <div className="field"><label>{label}</label>{children}</div>;
 
 export default function Checkout() {
-  const { items, subtotal, clear } = useCart();
+  const { items, subtotal, clear, refresh } = useCart();
   const { user } = useUser();
   const api = useAuthedApi();
   const [profilePhone, setProfilePhone] = useState("");
@@ -40,6 +40,8 @@ export default function Checkout() {
   const pick = (a) => { setForm((f) => ({ ...f, ...(a ? addressToCustomer(a) : blank) })); setPicked(a ? a.id : ""); };
 
   useEffect(() => { if (items.length) trackBeginCheckout(items, subtotal); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { refresh(); }, [refresh]); // what was sold to somebody else leaves the cart before ordering
 
   // Saved addresses: the default one fills the form
   useEffect(() => {
@@ -95,6 +97,7 @@ export default function Checkout() {
       if (err.response?.status === 403 && asking) { setCredit({ open: false, areas: [] }); setOnCredit(false); } // taken off the list in the meantime
       if (err.response?.status === 409 && !home) choice.reload(); // the place is no longer offered
       toast.error(err.response?.data?.detail?.toString() || "Erreur lors de la commande");
+      if (err.response?.status === 400) refresh(); // the stock may be short
     } finally { setLoading(false); }
   };
 

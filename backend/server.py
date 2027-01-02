@@ -1074,6 +1074,15 @@ async def get_product(product_id: str):
     return public_view(p)
 
 
+@api_router.get("/cart")
+async def cart_state(response: Response, id: List[str] = Query([], max_length=60)):
+    """Today's price and stock of the products of a cart (carts live in the clients' browsers and phones: each one asks, then drops
+    what was sold to somebody else). A product that is not in the answer no longer exists."""
+    response.headers["Cache-Control"] = "no-store"
+    found = await db.products.find({"id": {"$in": id}, **NOT_ARCHIVED}, {"_id": 0}).to_list(60)
+    return {p["id"]: {"price": p["price"], "stock": max(0, p["stock"] or 0)} for p in map(public_view, found)}
+
+
 # Uploaded files are served from the site's own domain: anything but these image types (SVG, HTML...) could
 # run scripts with the visitor's session, so they are refused on upload and never served as such.
 IMAGE_TYPES = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "image/avif": "avif"}

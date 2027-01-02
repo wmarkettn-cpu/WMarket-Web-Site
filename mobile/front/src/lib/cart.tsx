@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AppState } from 'react-native';
+import { useToast } from '@/ui/Toast';
 import { get } from './api';
 import type { Product } from './types';
 
@@ -14,6 +16,24 @@ type Cart = {
 const KEY = 'wm-cart';
 const Context = createContext<Cart>(null as unknown as Cart);
 const same = (a: CartItem, id: string, option: string) => a.id === id && a.option === option;
+
+/** Sold-out articles leave the cart, quantities follow the stock left, prices are today's (same rule as frontend/src/lib/cartStock.js). */
+function syncCart(items: CartItem[], asked: string[], live: Live) {
+  const left: Record<string, number> = {}, gone: CartItem[] = [], reduced: CartItem[] = [];
+  const next = items.flatMap((i) => {
+    if (!asked.includes(i.id)) return [i]; // added since the question was asked
+    const { stock, price } = live[i.id] || { stock: 0, price: i.price };
+    const free = left[i.id] ?? stock; // the same product in two options shares one stock
+    const qty = Math.min(i.qty, free);
+    if (qty <= 0) { gone.push(i); return []; }
+    left[i.id] = free - qty;
+    if (qty < i.qty) reduced.push(i);
+    return [{ ...i, qty, price, stock }];
+  });
+  const names = (list: CartItem[]) => [...new Set(list.map((i) => i.name))].join(', ');
+  const notice = [gone.length && `Épuisé, retiré de ton panier : ${names(gone)}`, reduced.length && `Quantité réduite au stock restant : ${names(reduced)}`].filter(Boolean).join('. ');
+  return { items: next, notice };
+}
 
 export function CartProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
@@ -36,13 +56,25 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const clear = useCallback(() => setItems([]), []);
 
   const ids = [...new Set(items.map((i) => i.id))].join(',');
-  // Prices and stock as they are now: the cart may have been filled days ago
+  const toast = useToast();
+  const latest = useRef(items);
+  useEffect(() => { latest.current = items; }, [items]);
+  // Prices and stock as they are now: the cart may have been filled days ago, and its articles sold to somebody else
   const refresh = useCallback(async () => {
     if (!ids) return;
-    const live = await get<Live>(`/cart?${ids.split(',').map((id) => `id=${encodeURIComponent(id)}`).join('&')}`);
-    setItems((all) => all.map((i) => (live[i.id]
-      ? { ...i, price: live[i.id].price, stock: live[i.id].stock, qty: Math.max(1, Math.min(i.qty, live[i.id].stock || i.qty)) } : ids.split(',').includes(i.id) ? { ...i, stock: 0 } : i)));
-  }, [ids]);
+    const asked = ids.split(',').slice(0, 60);
+    const live = await get<Live>(`/cart?${asked.map((id) => `id=${encodeURIComponent(id)}`).join('&')}`);
+    const { notice } = syncCart(latest.current, asked, live);
+    setItems((all) => syncCart(all, asked, live).items);
+    if (notice) toast(notice, true);
+  }, [ids, toast]);
+  // Also when the app is opened or comes back on screen
+  useEffect(() => {
+    if (!ready) return;
+    refresh().catch(() => {});
+    const sub = AppState.addEventListener('change', (state) => { if (state === 'active') refresh().catch(() => {}); });
+    return () => sub.remove();
+  }, [ready, refresh]);
 
   const value = {
     ready, items, add, setQty, remove, clear, refresh,

@@ -49,6 +49,9 @@ def site(monkeypatch):
             return httpx.Response(200, content=PNG if "ok" in path else b"<html>")
         if path in fixed:
             return httpx.Response(200, json=fixed[path])
+        if path == "/cart":
+            ids = request.url.params.get_list("id")
+            return httpx.Response(200, json={p["id"]: {"price": p["price"], "stock": p["stock"]} for p in PRODUCTS if p["id"] in ids})
         if m := re.fullmatch(r"/products/(\w+)", path):
             found = [p for p in PRODUCTS if p["id"] == m[1]]
             return httpx.Response(200, json=found[0]) if found else httpx.Response(404, json={"detail": "x"})

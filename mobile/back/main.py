@@ -167,9 +167,9 @@ async def product(product_id: str):
 
 @api.get("/cart")
 async def cart(id: Annotated[List[str], Query(max_length=60)] = []):
-    """Today's price and stock of the products of a cart. One that is not listed is no longer on sale."""
-    wanted = set(id)
-    return {p["id"]: {"price": p["price"], "stock": p["stock"] if p.get("available") else 0} for p in (await shop())["products"] if p["id"] in wanted}
+    """Today's price and stock of the products of a cart, asked to the site each time: the app drops what is sold out.
+    One that is not listed is no longer on sale."""
+    return await fetch("/cart", id=id) if id else {}
 
 
 # ---------- Pictures ----------
