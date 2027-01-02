@@ -2,6 +2,9 @@ import { Instagram, Facebook, MessageCircle, MapPin } from "lucide-react";
 import { Link } from "react-router-dom";
 import WMark from "@/components/shop/WMark";
 
+// Also when the link leads to the page already open
+const toTop = () => window.scrollTo(0, 0);
+
 export default function Footer() {
   return (
     <footer className="site-footer" id="contact" data-testid="site-footer">
@@ -23,8 +26,8 @@ export default function Footer() {
             <ul>
               <li><Link to="/#categories">Catégories</Link></li>
               <li><Link to="/#catalogue">Catalogue</Link></li>
-              <li><Link to="/precommande">Commander sur SHEIN, Amazon…</Link></li>
-              <li><Link to="/compte?tab=commandes">Mes commandes</Link></li>
+              <li><Link to="/precommande" onClick={toTop}>Commander sur SHEIN, Amazon…</Link></li>
+              <li><Link to="/compte?tab=commandes" onClick={toTop}>Mes commandes</Link></li>
               <li><a href="/confidentialite">Confidentialité</a></li>
               <li><a href="/conditions">Conditions d'utilisation</a></li>
             </ul>

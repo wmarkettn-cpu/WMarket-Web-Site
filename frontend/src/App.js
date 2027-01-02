@@ -11,6 +11,7 @@ import { WishlistProvider } from "@/context/WishlistContext";
 import { ThemeProvider, useTheme } from "@/context/ThemeContext";
 import Header from "@/components/shop/Header";
 import Footer from "@/components/shop/Footer";
+import ScrollToTop from "@/components/shop/ScrollToTop";
 import CartDrawer from "@/components/shop/CartDrawer";
 import Home from "@/pages/Home";
 import ProductPage from "@/pages/ProductPage";
@@ -68,6 +69,7 @@ function App() {
   return (
     <BrowserRouter>
       <PageViews />
+      <ScrollToTop />
       <ThemeProvider>
       <ClerkAuthProvider>
         <CartProvider>

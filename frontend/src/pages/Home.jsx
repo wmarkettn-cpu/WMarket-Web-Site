@@ -88,14 +88,14 @@ export default function Home() {
   // A new search starts without filters
   const filters = view.q === q ? view.filters : NO_FILTERS;
   const { sort } = view;
-  const { hash } = useLocation();
+  const { hash, key } = useLocation();
   const navigate = useNavigate();
 
   useEffect(() => { saved = view; }, [view]);
   useEffect(() => { axios.get(`${API}/categories`).then((r) => setCats(r.data)); }, []);
   useEffect(() => {
     if (hash) setTimeout(() => document.querySelector(hash)?.scrollIntoView({ behavior: "smooth" }), 80);
-  }, [hash, q]);
+  }, [hash, q, key]); // key: a second click on the same link scrolls again
 
   const setFilters = (next) => setView((v) => ({
     ...v, q, filters: typeof next === "function" ? next(v.q === q ? v.filters : NO_FILTERS) : next,
