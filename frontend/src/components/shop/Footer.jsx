@@ -1,7 +1,6 @@
 import { Instagram, Facebook, MessageCircle, MapPin } from "lucide-react";
 import { Link } from "react-router-dom";
 import WMark from "@/components/shop/WMark";
-import AppBadge from "@/components/shop/AppBadge";
 
 export default function Footer() {
   return (
@@ -17,11 +16,6 @@ export default function Footer() {
             <a href="https://www.facebook.com/profile.php?id=61595207801679" target="_blank" rel="noreferrer" data-testid="footer-facebook"><Facebook size={15} /> Facebook</a>
             <a href="https://wa.me/21626500936" target="_blank" rel="noreferrer" data-testid="footer-whatsapp"><MessageCircle size={15} /> WhatsApp</a>
           </div>
-        </div>
-        <div className="foot-apps" data-testid="footer-apps">
-          <h5>L'application WMARKET</h5>
-          <AppBadge phone="android" testid="footer-app-android" />
-          <AppBadge phone="iphone" testid="footer-app-iphone" />
         </div>
         <div className="foot-cols">
           <div>
