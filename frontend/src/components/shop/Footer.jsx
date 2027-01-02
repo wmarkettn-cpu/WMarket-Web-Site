@@ -1,7 +1,7 @@
-import { Instagram, Facebook, MessageCircle, MapPin, Smartphone } from "lucide-react";
+import { Instagram, Facebook, MessageCircle, MapPin } from "lucide-react";
 import { Link } from "react-router-dom";
 import WMark from "@/components/shop/WMark";
-import { MOBILE_APPS } from "@/lib/mobileApps";
+import AppBadge from "@/components/shop/AppBadge";
 
 export default function Footer() {
   return (
@@ -20,11 +20,8 @@ export default function Footer() {
         </div>
         <div className="foot-apps" data-testid="footer-apps">
           <h5>L'application WMARKET</h5>
-          {[["android", "Android"], ["iphone", "iPhone"]].map(([k, name]) => (
-            <Link key={k} to="/application" className="btn btn-ghost btn-sm" data-testid={`footer-app-${k}`}>
-              <Smartphone size={15} /> {MOBILE_APPS[k] ? `Télécharger pour ${name}` : `${name} : bientôt`}
-            </Link>
-          ))}
+          <AppBadge phone="android" testid="footer-app-android" />
+          <AppBadge phone="iphone" testid="footer-app-iphone" />
         </div>
         <div className="foot-cols">
           <div>

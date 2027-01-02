@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { Link, useLocation, useSearchParams, useNavigate } from "react-router-dom";
+import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
 import axios from "axios";
-import { Smartphone, Truck } from "lucide-react";
+import { Truck } from "lucide-react";
 import { API } from "@/lib/api";
 import Marquee from "@/components/shop/Marquee";
 import WMark from "@/components/shop/WMark";
 import CategoryCard from "@/components/shop/CategoryCard";
 import Catalogue from "@/components/shop/Catalogue";
+import AppBadge from "@/components/shop/AppBadge";
 import Reviews from "@/components/shop/Reviews";
 import { NO_FILTERS } from "@/lib/filters";
 
@@ -70,7 +71,7 @@ const AppBanner = () => (
     <div className="wrap">
       <div className="app-banner" data-testid="app-banner">
         <div><h3>WMARKET dans ton téléphone</h3><p>L'application de la boutique, pour Android et iPhone.</p></div>
-        <Link to="/application" className="btn btn-primary" data-testid="app-banner-button"><Smartphone size={16} /> Télécharger l'application</Link>
+        <div className="app-badges"><AppBadge phone="android" testid="app-banner-android" /><AppBadge phone="iphone" testid="app-banner-iphone" /></div>
       </div>
     </div>
   </section>
