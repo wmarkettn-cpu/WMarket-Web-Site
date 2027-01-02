@@ -23,6 +23,8 @@ from pymongo.errors import DuplicateKeyError
 SETTINGS_ID = "digital_links"
 SHOP_ID = "boutique"  # the main button: always the shop, not editable
 SHOP_TITLE = "Découvrir notre boutique"
+APP_ID = "application"  # the phone app (wmarket.tn/application): fixed too, written in LinksPage.jsx
+APP_TITLE = "Application mobile"
 MAX_LINKS = 20
 MAX_SOURCES = 40  # distinct sources kept per day: anyone can write one in the address
 EVENTS_PER_MINUTE = 300  # per IP: mobile operators put many phones behind one address
@@ -162,7 +164,7 @@ async def record(db, kind: str, link: Optional[str], source: Optional[str], agen
     """Counts a page opened or a button pressed. False when nothing is counted (robot, unknown link)."""
     if not agent or BOT.search(agent):
         return False
-    if kind == "click" and link != SHOP_ID and link not in {i["id"] for i in (await load(db))["items"]}:
+    if kind == "click" and link not in (SHOP_ID, APP_ID) and link not in {i["id"] for i in (await load(db))["items"]}:
         return False
     day, source, device = today(), clean_source(source), device_of(agent, touch)
     if source not in ("qr", "direct") and not await db.links_stats.find_one({"day": day, "source": source}, {"_id": 1}) \
@@ -207,7 +209,8 @@ async def stats(db, start: str, end: str) -> dict:
         point["clicks"] += pressed
         for k, v in r.get("clicks", {}).items():
             clicks[k] = clicks.get(k, 0) + v
-    links = [{"id": SHOP_ID, "title": SHOP_TITLE, "platform": "site", "state": "main", "clicks": clicks.pop(SHOP_ID, 0)}]
+    links = [{"id": SHOP_ID, "title": SHOP_TITLE, "platform": "site", "state": "main", "clicks": clicks.pop(SHOP_ID, 0)},
+             {"id": APP_ID, "title": APP_TITLE, "platform": "application", "state": "active", "clicks": clicks.pop(APP_ID, 0)}]
     links += [{"id": i["id"], "title": i["title"], "platform": i["platform"], "state": "active" if i["active"] else "hidden",
                "clicks": clicks.pop(i["id"], 0)} for i in s["items"]]
     links += [{"id": k, "title": s["names"].get(k, "Lien"), "platform": "autre", "state": "deleted", "clicks": v} for k, v in clicks.items()]

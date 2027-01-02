@@ -113,16 +113,16 @@ def test_visits_clicks_sources_and_devices(api):
     event(api, source="qr")
     event(api, ANDROID, "2.2.2.2", source="flyer")
     event(api, WINDOWS, "3.3.3.3")
-    for link in ("whatsapp", "whatsapp", "boutique", "site", "inconnu", None, "a.b"):
+    for link in ("whatsapp", "whatsapp", "boutique", "application", "site", "inconnu", None, "a.b"):
         event(api, type="click", link=link, source="qr")
     event(api, "Googlebot/2.1", "4.4.4.4")
     event(api, type="autre", code=422)
     s = stats(api)
-    assert (s["views"], s["visitors"], s["clicks"], s["shop_clicks"], s["qr"]) == (4, 3, 4, 2, 2)
-    assert {x["id"]: x["clicks"] for x in s["links"]} == {"boutique": 1, "instagram": 0, "facebook": 0, "tiktok": 0, "whatsapp": 2, "site": 1}
-    assert s["sources"] == [{"source": "qr", "views": 2, "clicks": 4}, {"source": "direct", "views": 1, "clicks": 0}, {"source": "flyer", "views": 1, "clicks": 0}]
+    assert (s["views"], s["visitors"], s["clicks"], s["shop_clicks"], s["qr"]) == (4, 3, 5, 2, 2)
+    assert {x["id"]: x["clicks"] for x in s["links"]} == {"boutique": 1, "application": 1, "instagram": 0, "facebook": 0, "tiktok": 0, "whatsapp": 2, "site": 1}
+    assert s["sources"] == [{"source": "qr", "views": 2, "clicks": 5}, {"source": "direct", "views": 1, "clicks": 0}, {"source": "flyer", "views": 1, "clicks": 0}]
     assert {x["device"]: x["views"] for x in s["devices"]} == {"mobile": 3, "tablette": 0, "desktop": 1}
-    assert s["series"] == [{"date": dl.today(), "views": 4, "clicks": 4}]
+    assert s["series"] == [{"date": dl.today(), "views": 4, "clicks": 5}]
 
 
 def test_nothing_personal_is_kept(api):

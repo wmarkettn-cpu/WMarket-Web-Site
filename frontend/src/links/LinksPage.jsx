@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import PlatformIcon from "@/links/PlatformIcon";
 import defaults from "@/links/defaults.json";
+import { MOBILE_APPS } from "@/lib/mobileApps";
 import { countClick, countView, fetchLinks } from "@/links/track";
 
 const SLOGAN = "Ça y est WMarket débarque !";
 const SHOP = { id: "boutique", title: "Découvrir notre boutique", url: "https://www.wmarket.tn" };
+const APP = { id: "application", title: "Application mobile", url: "https://www.wmarket.tn/application" };
 const PATIENCE = 3000; // ms: after that, the official links of the bundle are shown while the answer is awaited
 
 const Arrow = () => (
@@ -35,8 +37,15 @@ export default function LinksPage() {
         <a className="lk-shop" href={SHOP.url} onClick={() => countClick(SHOP)} data-testid="links-shop">{SHOP.title}<Arrow /></a>
         <nav aria-label="Nos plateformes" aria-busy={!links}>
           <ul className="lk-list">
+            <li>
+              <a className="lk-link" href={APP.url} onClick={() => countClick(APP)} data-testid="links-application">
+                <span className="lk-icon"><PlatformIcon platform="application" /></span>
+                <span className="lk-text"><b>{APP.title}</b><small>{MOBILE_APPS.iphone ? "Téléchargez-la sur Android et iPhone." : "Disponible sur Android, bientôt sur iPhone."}</small></span>
+                <Arrow />
+              </a>
+            </li>
             {links ? links.map((l, i) => (
-              <li key={l.id} style={{ "--i": Math.min(i, 8) }}>
+              <li key={l.id} style={{ "--i": Math.min(i + 1, 8) }}>
                 <a className="lk-link" href={l.url} onClick={() => countClick(l)} data-testid={`links-${l.id}`}>
                   <span className="lk-icon"><PlatformIcon platform={l.platform} /></span>
                   <span className="lk-text"><b>{l.title}</b>{l.description && <small>{l.description}</small>}</span>
