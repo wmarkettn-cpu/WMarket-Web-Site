@@ -128,6 +128,19 @@
 .step h4 { font-family: var(--display); font-weight: 700; font-size: 22px; text-transform: uppercase; margin: 10px 0 8px; }
 .step p { color: var(--gris); font-size: 14px; line-height: 1.55; }
 
+/* Phone apps (/application) */
+.app-intro { color: var(--gris); max-width: 60ch; line-height: 1.6; margin: -12px 0 28px; }
+.app-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
+.app-card, .app-banner { background: var(--noir-2); border: 1px solid var(--ligne); border-radius: 4px; padding: 28px 24px; }
+.app-card h2, .app-banner h3 { font-family: var(--display); font-weight: 700; font-size: 26px; line-height: 1.1; }
+.app-card h2 { margin-bottom: 16px; }
+.app-card p, .app-steps, .app-banner p { color: var(--gris); font-size: 14px; line-height: 1.6; }
+.app-card p { margin-top: 18px; }
+.app-steps { list-style: decimal; padding-left: 20px; margin-top: 14px; }
+.app-soon { cursor: default; pointer-events: none; }
+.app-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 20px; }
+@media (max-width: 700px) { .app-grid { grid-template-columns: 1fr; } .app-card .btn, .app-banner .btn { width: 100%; padding-left: 12px; padding-right: 12px; } }
+
 /* Footer */
 .site-footer { margin-top: 100px; border-top: 1px solid var(--ligne); padding: 40px 0; }
 .foot-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; padding-bottom: 24px; border-bottom: 1px solid var(--ligne); flex-wrap: wrap; }

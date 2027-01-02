@@ -1,4 +1,4 @@
-import { Instagram, Facebook, MessageCircle, MapPin } from "lucide-react";
+import { Instagram, Facebook, MessageCircle, MapPin, Smartphone } from "lucide-react";
 import { Link } from "react-router-dom";
 
 export default function Footer() {
@@ -14,6 +14,7 @@ export default function Footer() {
             <a href="https://www.instagram.com/w_market.tn" target="_blank" rel="noreferrer" data-testid="footer-instagram"><Instagram size={15} /> Instagram</a>
             <a href="https://www.facebook.com/profile.php?id=61595207801679" target="_blank" rel="noreferrer" data-testid="footer-facebook"><Facebook size={15} /> Facebook</a>
             <a href="https://wa.me/21626500936" target="_blank" rel="noreferrer" data-testid="footer-whatsapp"><MessageCircle size={15} /> WhatsApp</a>
+            <Link to="/application" data-testid="footer-application"><Smartphone size={15} /> Application Android et iPhone</Link>
           </div>
         </div>
         <div className="foot-cols">

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
+import { Link, useLocation, useSearchParams, useNavigate } from "react-router-dom";
 import axios from "axios";
-import { Truck } from "lucide-react";
+import { Smartphone, Truck } from "lucide-react";
 import { API } from "@/lib/api";
 import Marquee from "@/components/shop/Marquee";
 import CategoryCard from "@/components/shop/CategoryCard";
@@ -64,6 +64,17 @@ const Steps = () => (
   </section>
 );
 
+const AppBanner = () => (
+  <section className="section">
+    <div className="wrap">
+      <div className="app-banner" data-testid="app-banner">
+        <div><h3>WMARKET dans ton téléphone</h3><p>L'application de la boutique, pour Android et iPhone.</p></div>
+        <Link to="/application" className="btn btn-primary" data-testid="app-banner-button"><Smartphone size={16} /> Télécharger l'application</Link>
+      </div>
+    </div>
+  </section>
+);
+
 // Kept while the client browses the site, so that coming back from a product page finds the same list
 let saved = { q: "", filters: NO_FILTERS, sort: "new" };
 
@@ -104,6 +115,7 @@ export default function Home() {
         setSort={(next) => setView((v) => ({ ...v, sort: next }))} onClearSearch={() => navigate("/#catalogue")} />
       <Reviews />
       <Steps />
+      <AppBanner />
     </div>
   );
 }
