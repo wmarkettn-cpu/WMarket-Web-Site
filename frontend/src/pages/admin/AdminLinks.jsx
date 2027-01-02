@@ -125,6 +125,28 @@ function QrCode() {
   );
 }
 
+/** Ready to print: drawn by docs/qr-code/affiche.html. */
+function Poster() {
+  return (
+    <div className="panel grid md:grid-cols-[280px_1fr] gap-6 items-start mt-6" data-testid="links-poster">
+      <img src="/links/affiche-wmarket.png" alt="Affiche de la boutique avec le QR Code" width="280" height="396" loading="lazy" style={{ width: "100%", maxWidth: 280, height: "auto", borderRadius: 8 }} />
+      <div>
+        <h3 className="display mb-3" style={{ fontSize: 20 }}>L'affiche pour la boutique</h3>
+        <p className="mb-3" style={{ fontSize: 14, lineHeight: 1.6 }}>Prête à imprimer en A4, avec le même QR Code permanent.</p>
+        <div className="flex gap-2 flex-wrap mb-4">
+          <a className="btn btn-primary btn-sm" href="/links/affiche-wmarket.pdf" download="affiche-wmarket.pdf" data-testid="poster-pdf"><Download size={14} /> PDF à imprimer</a>
+          <a className="btn btn-ghost btn-sm" href="/links/affiche-wmarket.png" download="affiche-wmarket.png" data-testid="poster-png"><Download size={14} /> Image PNG</a>
+        </div>
+        <ul className="meta" style={{ lineHeight: 1.8, listStyle: "disc", paddingLeft: 18 }}>
+          <li>Imprime le PDF en couleur, sur du papier épais. Il reste net en A3.</li>
+          <li>Colle-la à hauteur des yeux, près de la caisse ou sur la vitrine.</li>
+          <li>Préfère un papier ou un plastique mat : les reflets gênent le scan.</li>
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 /** The public page /links (src/links): its buttons, its visits and its QR code. */
 export default function AdminLinks({ me, view, onView }) {
   return (
@@ -134,7 +156,7 @@ export default function AdminLinks({ me, view, onView }) {
       </div>
       {view === "links" && <LinksEditor />}
       {view === "stats" && <LinkStats />}
-      {view === "qr" && <QrCode />}
+      {view === "qr" && <><QrCode /><Poster /></>}
     </div>
   );
 }

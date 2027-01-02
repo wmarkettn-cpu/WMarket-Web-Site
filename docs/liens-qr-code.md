@@ -14,6 +14,7 @@ Elle se gère dans **Admin > Liens & QR Code** (permission `settings.manage`, do
 | Serveur | `backend/digital_links.py`, routes dans `backend/server.py` |
 | QR Code, logo, image de partage | `frontend/public/links/` |
 | Dessin du QR Code | `docs/qr-code/build_qr.py` |
+| Affiche A4 de la boutique | `docs/qr-code/affiche.html`, rendue dans `frontend/public/links/affiche-wmarket.pdf` et `.png` |
 | Tests | `backend/tests/test_digital_links.py`, `frontend/src/links/track.test.js` |
 
 La page a son propre fichier JavaScript (65 Ko compressés, contre environ 500 Ko pour la boutique) et ne charge ni Clerk ni la
@@ -38,6 +39,12 @@ Il contient `https://www.wmarket.tn/links?qr`. Le `?qr` ouvre la même page et s
 
 - PNG : 2952 × 2952 px (25 cm à 300 dpi). SVG : vectoriel, pour l'imprimeur.
 - Correction d'erreur de niveau H (30 %), contraste supérieur à 17:1. Taille minimale conseillée : 2,5 cm.
+
+Affiche : modifier `affiche.html`, puis refaire les deux fichiers avec Chrome, depuis la racine du projet
+(`<adresse>` = adresse `file:///` complète de `affiche.html`, chemins de sortie complets sous Windows) :
+
+    chrome --headless=new --no-pdf-header-footer --virtual-time-budget=8000 --print-to-pdf=affiche-wmarket.pdf <adresse>
+    chrome --headless=new --hide-scrollbars --window-size=794,1123 --force-device-scale-factor=3.125 --virtual-time-budget=8000 --screenshot=affiche-wmarket.png <adresse>
 
 ## Statistiques et vie privée
 
