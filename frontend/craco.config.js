@@ -71,6 +71,18 @@ if (config.enableHealthCheck) {
   healthPluginInstance = new WebpackHealthPlugin();
 }
 
+// The links page (/links, src/links) is a second small page with its own bundle: it opens fast after a scan of the QR code, its
+// title and share preview are in its HTML, and the shop's page is built as before. Vercel serves build/links/index.html at /links.
+function addLinksPage(webpackConfig) {
+  const page = webpackConfig.plugins.find((p) => p.constructor.name === "HtmlWebpackPlugin");
+  const html = (options) => new page.constructor({ ...page.userOptions, ...options });
+  webpackConfig.plugins.splice(webpackConfig.plugins.indexOf(page), 1, html({ chunks: ["main"] }),
+    html({ chunks: ["links"], filename: "links/index.html", template: path.resolve(__dirname, "src/links/index.html") }));
+  webpackConfig.entry = { main: webpackConfig.entry, links: path.resolve(__dirname, "src/links/index.jsx") };
+  // CRA's development build names its only file bundle.js: two pages need two names
+  if (webpackConfig.output.filename === "static/js/bundle.js") webpackConfig.output.filename = "static/js/[name].js";
+}
+
 let webpackConfig = {
   eslint: {
     configure: {
@@ -104,6 +116,8 @@ let webpackConfig = {
       if (config.enableHealthCheck && healthPluginInstance) {
         webpackConfig.plugins.push(healthPluginInstance);
       }
+
+      addLinksPage(webpackConfig);
 
       return webpackConfig;
     },

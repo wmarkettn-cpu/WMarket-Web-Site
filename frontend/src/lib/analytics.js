@@ -6,11 +6,13 @@ let ready = false;
 
 const excluded = (path) => path.startsWith("/admin");
 
-export function initAnalytics() {
+/** `cookies: false`: consent refused from the start, so Google writes no cookie (page /links, opened without any banner). */
+export function initAnalytics({ cookies = true } = {}) {
   if (!ID || ready || typeof window === "undefined") return;
   ready = true;
   window.dataLayer = window.dataLayer || [];
   window.gtag = function gtag() { window.dataLayer.push(arguments); }; // eslint-disable-line prefer-rest-params
+  if (!cookies) window.gtag("consent", "default", { ad_storage: "denied", ad_user_data: "denied", ad_personalization: "denied", analytics_storage: "denied" });
   window.gtag("js", new Date());
   window.gtag("config", ID, { send_page_view: false });
   const s = document.createElement("script");
@@ -28,6 +30,9 @@ export const trackPageView = (path) => {
   if (excluded(path)) return;
   send("page_view", { page_path: path, page_location: window.location.href, page_title: document.title });
 };
+
+// A button of the /links page; `source`: qr, direct or the name of the campaign
+export const trackLinkClick = (link, source) => send("links_click", { link_id: link.id, link_title: link.title, link_url: link.url, traffic_source: source });
 
 const toItem = (p, option = "", qty = 1) => ({
   item_id: p.id, item_name: p.name, item_brand: p.brand || undefined, item_category: p.category || undefined,

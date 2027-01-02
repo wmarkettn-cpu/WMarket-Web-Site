@@ -38,7 +38,7 @@ try:
     from backend import categories as shop_categories
     from backend import closings, settlements, finance, expenses, catalogue_stats, reorder, risk, promos, preorders, pickup_points
     from backend import credits, credit_export, credit_import, account_summary, link_reader, order_edit
-    from backend import discounts
+    from backend import digital_links, discounts
     from backend import import_products as product_imports
     from backend import stock, users_admin, rate_limit, purchases, purchase_export, purchase_report, whatsapp, wa_commands, wa_inbox, product_vision
 except ModuleNotFoundError:
@@ -66,6 +66,7 @@ except ModuleNotFoundError:
     import order_edit
     import account_summary
     import link_reader
+    import digital_links
     import discounts
     import preorders
     import pickup_points
@@ -257,6 +258,9 @@ INDEXES: dict[str, list[IndexModel]] = {
     ],
     "relay_points": [IndexModel([("id", ASCENDING)], name="id", unique=True)],
     "categories": [IndexModel([("slug", ASCENDING)], name="slug", unique=True)],
+    # Links page (digital_links.py): counters per day; the visitors of a day are forgotten once it is over
+    "links_stats": [IndexModel([("day", ASCENDING), ("source", ASCENDING)], name="day_source")],
+    "links_visitors": [IndexModel([("expires_at", ASCENDING)], name="expires", expireAfterSeconds=0)],
     "promo_codes": [
         IndexModel([("id", ASCENDING)], name="id", unique=True),
         IndexModel([("code", ASCENDING)], name="code", unique=True),
@@ -2629,6 +2633,69 @@ async def update_relay_point(relay_id: str, body: RelayPointIn, admin: dict = De
 async def delete_relay_point(relay_id: str, admin: dict = Depends(pickup_settings_only)):
     r = await pickup_points.delete_relay(db, relay_id)
     return await pickup_saved(admin, f"Point relais supprimé : {r['name']} ({r['gouvernorat']})")
+
+
+# ---------- Links page and its QR code (digital_links.py) ----------
+class DigitalLinkIn(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=40)
+    platform: str = Field(max_length=20)
+    title: str = Field(min_length=1, max_length=40)
+    description: str = Field(default="", max_length=120)
+    url: str = Field(min_length=1, max_length=500)
+    active: bool = True
+
+
+class DigitalLinksIn(BaseModel):
+    items: List[DigitalLinkIn] = Field(max_length=digital_links.MAX_LINKS)
+    version: int = Field(ge=0)  # the one the list was read with
+
+
+class LinkEventIn(BaseModel):
+    type: Literal["view", "click"]
+    link: Optional[str] = Field(default=None, max_length=40)
+    source: Optional[str] = Field(default=None, max_length=100)
+    touch: bool = False
+
+
+@api_router.get("/links")
+async def public_links(response: Response):
+    links = await digital_links.public(db)
+    # Served by Vercel's cache: the page opens at once after a scan, and a change shows within a minute or so
+    response.headers["Cache-Control"] = "public, max-age=0, s-maxage=30, stale-while-revalidate=600"
+    return links
+
+
+@api_router.post("/links/event", status_code=204)
+async def link_event(body: LinkEventIn, request: Request):
+    ip = rate_limit.client_ip(request)
+    await rate_limit.enforce(db, f"links:{ip}", digital_links.EVENTS_PER_MINUTE)
+    await digital_links.record(db, body.type, body.link, body.source, request.headers.get("user-agent", "")[:400], ip, body.touch)
+    return Response(status_code=204)
+
+
+@api_router.get("/admin/links")
+async def admin_links(_: dict = Depends(require_permission("settings.manage"))):
+    return await digital_links.overview(db)
+
+
+@api_router.put("/admin/links")
+async def save_links(body: DigitalLinksIn, admin: dict = Depends(require_permission("settings.manage"))):
+    saved = await digital_links.save(db, [i.model_dump() for i in body.items], body.version)
+    shown = [i["title"] for i in saved["items"] if i["active"]]
+    await users_admin.log(db, admin, "settings.update", details={"label": f"Page de liens : {', '.join(shown) or 'aucun lien affiché'}"})
+    return saved
+
+
+@api_router.get("/admin/links/stats")
+async def links_stats(start: str = Query(pattern=DATE_RX), end: str = Query(pattern=DATE_RX),
+                      _: dict = Depends(require_permission("settings.manage"))):
+    try:
+        days = (datetime.strptime(end, "%Y-%m-%d") - datetime.strptime(start, "%Y-%m-%d")).days
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Date invalide")
+    if not 0 <= days <= 1100:
+        raise HTTPException(status_code=400, detail="Choisis une période de trois ans au plus")
+    return await digital_links.stats(db, start, end)
 
 
 # ---------- Discount given by the shop (discounts.py) ----------

@@ -9,6 +9,7 @@ const VIEWS = {
     ["config", "Configuration", "carrier.config"]],
   credits: [["credits", "Crédits"], ["clients", "Fiches clients"], ["campaigns", "Relances"], ["allowed", "Clients autorisés"], ["stats", "Statistiques"], ["settings", "Réglages"]],
   finance: [["profit", "Bénéfices"], ["expenses", "Dépenses"], ["settlements", "Encaissements"], ["closings", "Clôtures"]],
+  links: [["links", "Liens"], ["stats", "Statistiques"], ["qr", "QR Code"]],
   users: [["list", "Utilisateurs"], ["roles", "Rôles et permissions"], ["audit", "Journal d'activité", "users.audit"]],
 };
 

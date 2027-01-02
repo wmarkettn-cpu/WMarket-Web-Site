@@ -1,8 +1,8 @@
 import { Fragment, useState } from "react";
-import { BarChart3, ChevronDown, ClipboardList, CreditCard, Gift, LayoutDashboard, Link2, MessageCircle, Package, PanelLeftClose, PanelLeftOpen, Settings, Star, TicketPercent, Truck, Users } from "lucide-react";
+import { BarChart3, ChevronDown, ClipboardList, CreditCard, Gift, LayoutDashboard, Link2, MessageCircle, Package, PanelLeftClose, PanelLeftOpen, QrCode, Settings, Star, TicketPercent, Truck, Users } from "lucide-react";
 
 const ICONS = { dashboard: LayoutDashboard, products: Package, orders: ClipboardList, preorders: Link2, messages: MessageCircle, shipping: Truck, credits: CreditCard,
-  finance: BarChart3, promos: TicketPercent, loyalty: Gift, reviews: Star, users: Users, settings: Settings };
+  finance: BarChart3, promos: TicketPercent, loyalty: Gift, reviews: Star, users: Users, links: QrCode, settings: Settings };
 const KEY = "wm-admin-nav-collapsed"; // the choice is kept on this device
 
 const readCollapsed = () => { try { return localStorage.getItem(KEY) === "1"; } catch { return false; } };

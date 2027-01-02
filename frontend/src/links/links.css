@@ -1,0 +1,54 @@
+/* /links: beige, black and a discreet gold, whatever theme the shop wears. Same logo and same typeface as the shop. */
+:root { --beige: #f4ecdf; --sable: #e6d9c3; --noir: #12100d; --or: #c8a45c; --or-clair: #e3c88f; --brun: #6b5b43; color-scheme: light; }
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--beige); -webkit-text-size-adjust: 100%; }
+body { margin: 0; color: var(--noir); font-family: "Poppins", "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; -webkit-tap-highlight-color: transparent; }
+a:focus-visible { outline: 3px solid var(--noir); outline-offset: 3px; }
+
+.lk-page { min-height: 100vh; min-height: 100svh; max-width: 488px; margin: 0 auto; display: flex; flex-direction: column;
+    padding: calc(28px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left)); }
+
+.lk-head { text-align: center; animation: lk-in .5s ease-out both; }
+.lk-logo { display: block; margin: 0 auto 14px; border-radius: 50%; box-shadow: 0 0 0 4px var(--beige), 0 0 0 5px var(--or), 0 14px 30px rgba(18, 16, 13, .18); }
+h1 { margin: 0; font-size: 27px; line-height: 1.2; font-weight: 700; letter-spacing: .06em; }
+h1 span { font-weight: 500; color: var(--brun); }
+.lk-slogan { margin: 6px 0 0; font-size: 17px; line-height: 1.4; font-weight: 600; }
+.lk-intro { margin: 4px 0 0; font-size: 14px; line-height: 1.5; color: var(--brun); }
+
+.lk-shop, .lk-link { display: flex; align-items: center; text-decoration: none; border-radius: 18px;
+    transition: transform .18s ease-out, box-shadow .18s ease-out, background-color .18s ease-out; }
+.lk-shop { justify-content: center; gap: 12px; min-height: 68px; margin: 22px 0 14px; padding: 14px 20px; text-align: center; font-size: 18px; font-weight: 700;
+    color: var(--noir); background: linear-gradient(135deg, var(--or-clair), var(--or)); box-shadow: 0 12px 26px rgba(168, 128, 52, .34); animation: lk-in .5s .06s ease-out both; }
+.lk-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 11px; }
+.lk-list li { animation: lk-in .45s calc(.05s * var(--i, 0)) ease-out both; }
+.lk-list .lk-wait { height: 70px; border-radius: 18px; background: var(--sable); animation: lk-wait 1.2s ease-in-out infinite alternate; }
+.lk-link { gap: 14px; min-height: 70px; padding: 11px 18px 11px 13px; color: #fbf6ec; background: var(--noir); box-shadow: 0 6px 16px rgba(18, 16, 13, .16); }
+.lk-icon { flex: none; width: 46px; height: 46px; display: grid; place-items: center; border-radius: 13px; color: var(--or-clair); background: #26211a; transition: color .18s, background-color .18s; }
+.lk-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.lk-text b { display: block; font-size: 16px; line-height: 1.35; font-weight: 600; }
+.lk-text small { display: block; font-size: 13px; line-height: 1.4; color: #cfc4b1; }
+.lk-arrow { flex: none; transition: transform .18s ease-out; }
+.lk-link .lk-arrow { color: var(--or); }
+
+@media (hover: hover) {
+    .lk-shop:hover { transform: translateY(-2px); box-shadow: 0 16px 32px rgba(168, 128, 52, .44); }
+    .lk-link:hover { transform: translateY(-2px); background: #1f1b15; box-shadow: 0 12px 24px rgba(18, 16, 13, .24); }
+    .lk-link:hover .lk-icon { color: var(--noir); background: var(--or); }
+    .lk-shop:hover .lk-arrow, .lk-link:hover .lk-arrow { transform: translateX(4px); }
+}
+.lk-shop:active, .lk-link:active { transform: scale(.97); transition-duration: .05s; }
+.lk-link:active .lk-icon { color: var(--noir); background: var(--or); transition-duration: .05s; }
+
+.lk-foot { margin-top: auto; padding-top: 30px; display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; font-size: 13px; line-height: 1.5; }
+.lk-foot img { border-radius: 50%; margin-bottom: 6px; }
+.lk-foot b { letter-spacing: .06em; }
+.lk-foot small { font-size: 12px; color: var(--brun); }
+.lk-foot small:first-of-type { margin-top: 6px; }
+.lk-foot a { display: inline-block; padding: 8px 12px; }
+
+@media (min-width: 700px) { .lk-page { padding-top: 48px; } .lk-logo { width: 128px; height: 128px; } h1 { font-size: 32px; } .lk-slogan { font-size: 19px; } .lk-intro { font-size: 15px; } }
+
+@keyframes lk-in { from { opacity: 0; transform: translateY(10px); } }
+@keyframes lk-wait { to { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

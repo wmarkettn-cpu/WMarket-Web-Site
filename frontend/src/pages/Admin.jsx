@@ -11,6 +11,7 @@ import AdminPreorders from "@/pages/admin/AdminPreorders";
 import AdminWhatsapp from "@/pages/admin/AdminWhatsapp";
 import AdminUsers from "@/pages/admin/AdminUsers";
 import SiteSettings from "@/pages/admin/SiteSettings";
+import AdminLinks from "@/pages/admin/AdminLinks";
 import AdminLoyalty from "@/pages/admin/AdminLoyalty";
 import AdminReviews from "@/pages/admin/AdminReviews";
 import AdminCredits from "@/pages/admin/AdminCredits";
@@ -23,7 +24,7 @@ import { ProductProvider } from "@/pages/admin/ProductLink";
 const TABS = [["dashboard", "Tableau de bord"], ["products", "Stocks", "stock.manage"], ["orders", "Commandes", "orders.manage"],
   ["preorders", "Précommandes", "orders.manage"], ["shipping", "Livraisons", "shipping.manage"], ["credits", "Crédits", "credits.manage"], ["finance", "Finances", "finance.view"],
   ["messages", "WhatsApp", "messages.manage"], ["promos", "Codes promo", "promos.manage"], ["loyalty", "Fidélité", "loyalty.view"],
-  ["reviews", "Avis", "reviews.manage"], ["users", "Utilisateurs", "users.view"], ["settings", "Paramètres du site", "settings.manage"]];
+  ["reviews", "Avis", "reviews.manage"], ["users", "Utilisateurs", "users.view"], ["links", "Liens & QR Code", "settings.manage"], ["settings", "Paramètres du site", "settings.manage"]];
 
 const Stats = () => {
   const api = useAuthedApi();
@@ -132,6 +133,7 @@ const Panel = () => {
           {shown === "loyalty" && <AdminLoyalty me={me} />}
           {shown === "reviews" && <AdminReviews />}
           {shown === "users" && <AdminUsers {...inner} />}
+          {shown === "links" && <AdminLinks {...inner} />}
           {shown === "settings" && <SiteSettings />}
         </div>
       </div>

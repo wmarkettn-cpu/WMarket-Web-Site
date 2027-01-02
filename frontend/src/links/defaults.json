@@ -1,0 +1,37 @@
+[
+  {
+    "id": "instagram",
+    "platform": "instagram",
+    "title": "Instagram",
+    "description": "Suivez nos nouveautés et nos produits.",
+    "url": "https://www.instagram.com/w_market.tn?knvt=MTNpdG15bzU1Z2xkaQ=="
+  },
+  {
+    "id": "facebook",
+    "platform": "facebook",
+    "title": "Facebook",
+    "description": "Retrouvez nos actualités et promotions.",
+    "url": "https://www.facebook.com/share/1AJZAUrBNV/"
+  },
+  {
+    "id": "tiktok",
+    "platform": "tiktok",
+    "title": "TikTok",
+    "description": "Découvrez nos vidéos et nouveautés.",
+    "url": "https://www.tiktok.com/@wwwmarket0?_r=1&_t=ZS-9Cjdoh4QIm9"
+  },
+  {
+    "id": "whatsapp",
+    "platform": "whatsapp",
+    "title": "WhatsApp",
+    "description": "Contactez directement notre équipe.",
+    "url": "https://wa.me/21626500936"
+  },
+  {
+    "id": "site",
+    "platform": "site",
+    "title": "Site Web",
+    "description": "Découvrez notre boutique en ligne.",
+    "url": "https://www.wmarket.tn"
+  }
+]
